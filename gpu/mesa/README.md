@@ -1,0 +1,31 @@
+# Mesa user-mode stack
+
+`q2q-mesa.patch` holds all our Mesa changes as one patch against upstream Mesa
+`62f1e49a1eb3a408f748725326fe53447887f97d`. It includes the WDDM backend from
+[topaz-woa](https://github.com/MakrSas/topaz-woa) (`src/freedreno/drm/wddm`, `tu_knl_wddm.cc`,
+`topaz_wddm.cpp`) and our changes on top: A660 support, MSAA, ARM64EC, buffer renaming and flush
+fixes in the D3D10/11 frontend, the turnip Win32 WSI (vsync pacing, cacheable present buffers),
+zink fixes.
+
+```sh
+git clone https://gitlab.freedesktop.org/mesa/mesa.git
+cd mesa
+git checkout 62f1e49a1eb3a408f748725326fe53447887f97d
+git apply ../q2q-mesa.patch
+```
+
+## Builds
+
+All builds use clang-cl, `--buildtype=release -Ddebug=true -Dplatforms=windows -Db_vscrt=mt
+-Dzlib:default_library=static -Dllvm=disabled -Dzstd=disabled -Dshader-cache=disabled -Dgles1=disabled
+-Dgles2=disabled -Dbuild-tests=false`, plus:
+
+| Library | Options |
+| --- | --- |
+| D3D10/11 UMD (`q2q_a660_d3d10`) | `-Dgallium-drivers=freedreno -Dgallium-d3d10umd=true -Dgallium-d3d10-dll-name=q2q_a660_d3d10 -Dvulkan-drivers= -Dshared-glapi=enabled -Dopengl=false` |
+| Vulkan (turnip) | `-Dgallium-drivers=freedreno -Dgallium-d3d10umd=false -Dvulkan-drivers=freedreno -Dshared-glapi=enabled -Dopengl=false` |
+| OpenGL (zink, WGL) | `-Dgallium-drivers=zink -Dgallium-d3d10umd=false -Dvulkan-drivers= -Dshared-glapi=disabled -Dopengl=true -Dgallium-wgl-dll-name=q2qa660gl -Dmicrosoft-clc=disabled -Dspirv-to-dxil=false` |
+
+Each library is built for ARM64, ARM64EC (`--cross-file cross-arm64ec.ini`, with
+`arwrap_arm64ec.py` as the static library tool) and x86. The ARM64 and ARM64EC builds are linked
+into one ARM64X DLL so that native and emulated x64 processes load the same file.

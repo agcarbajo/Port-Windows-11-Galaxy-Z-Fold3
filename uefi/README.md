@@ -52,9 +52,22 @@ The first run downloads ~5 GB of sources. Output in `uefi/out/`:
 ## Current state
 
 `build.py` reproduces the base UEFI: Windows boot, main touch, Wi-Fi, buttons and multi-LUN Mass
-Storage. The current RELEASE image also carries the ACPI changes for the GPU driver, sensors, mobile
-data and the USB-C display, and the two SSDTs in `acpi/ssdt/`; those changes are not folded into
-`build.py` yet.
+Storage. The image in daily use comes from a newer build of the same tree (with the ACPI changes
+for the GPU driver and the displays) and adds these SSDTs:
+
+| SSDT | Purpose |
+| --- | --- |
+| `Q2QBATD`, `Q2QVBUS` | Battery driver; USB VBUS / USB-C role of the same driver |
+| `Q2QBTUR` | Bluetooth UART and QCA6490 |
+| `Q2QUSBH` | USB host (xHCI) |
+| `Q2QCTBB` | Cover touch controller |
+| `Q2QSSDD`, `Q2QGLNK`, `Q2QARPC`, `Q2QSCSN`, `Q2QSEN2` | Sensor DSP (SLPI): PIL, GLINK, FastRPC, sensor devices |
+| `Q2QAMSS`, `Q2QMDSM`, `Q2QMDEP`, `Q2QMRFS`, `Q2QPDSR`, `Q2QIPA`, `Q2QPIPA` | Modem and IPA (mobile data) |
+| `Q2QL1W` | LDO1_B vote for the USB-C DisplayPort PHY, with a one-name DSDT edit so the PEP loads it |
+
+`tools/q2q_release_uefi.py` inserts compiled SSDTs into a built image (and replaces the DSDT when
+needed); `tools/q2q_uefi_l1_candidate.py` applies the `Q2QL1W` step. Folding these into `build.py`
+is pending.
 
 The SSDTs compile with `iasl` and are added to the image as extra ACPI tables. Bluetooth also needs a
 PEP with corrected clock data for the UART (`gcc_qupv3_wrap2_s4_clk`): with the BSP PEP, opening the

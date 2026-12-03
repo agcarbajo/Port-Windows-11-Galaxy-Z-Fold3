@@ -2,6 +2,11 @@
 
 ## 2026-12-03
 
+- Published the sources: GPU / display kernel driver (`drivers/src/q2qa660`, Qualcomm firmware
+  generated locally with `tools/gen_kmd_firmware.py`), Mesa patch (`gpu/mesa`), touch driver for
+  both panels, battery and USB-C driver with DisplayPort alt mode, fold agent, data and sensor
+  services, USB-C display service, clean install scripts, dual boot app and the SSDTs of the
+  current UEFI image.
 - Status updated: external display over USB-C (DisplayPort alt mode), cover touch, fold detection,
   auto-rotation, inner auto-brightness, proximity, mobile data, USB host, Bluetooth and battery
   working; charging and GPS not working.

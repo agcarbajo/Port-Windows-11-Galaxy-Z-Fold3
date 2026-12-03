@@ -1,5 +1,8 @@
 ; q2qbatt.inf - own KMDF battery miniclass for SM-F926B (q2q): MAX77705 fuel gauge + charger status + S2ASL01
-; per-pack diagnostics over SPB (I2C), strictly read-only on the buses. Device: ACPI\Q2QC0B01 (SSDT Q2QBATD).
+; per-pack diagnostics over SPB (I2C), read-only on the buses. Device: ACPI\Q2QC0B01 (SSDT Q2QBATD).
+; 0.3.0.0: VBS0 has only the USB-C connection 0x25; the VBUS logic uses BAT0's charger/gauge connections (BAT0 declares them Exclusive).
+; 0.2.0.0: ACPI\Q2QC0B02 (SSDT Q2QVBUS, VBS0) = the same driver in the USB VBUS role (MAX77705 OTG boost for an
+; attached unpowered USB device, Samsung max77705_set_otg logic; the only bus writes of the driver).
 
 [Version]
 Signature   = "$WINDOWS NT$"
@@ -7,7 +10,7 @@ Class       = Battery
 ClassGuid   = {72631e54-78a4-11d0-bcf7-00aa00b7b32a}
 Provider    = %ProviderName%
 CatalogFile = q2qbatt.cat
-DriverVer   = 11/17/2026,0.1.0.1
+DriverVer   = 11/30/2026,0.3.11.0
 PnpLockdown = 1
 
 [DestinationDirs]
@@ -24,6 +27,7 @@ q2qbatt.sys = 1
 
 [Q2Q.NTARM64.10.0...16299]
 %DeviceDesc% = Q2qBatt_Inst, ACPI\Q2QC0B01
+%VbusDesc%   = Q2qVbus_Inst, ACPI\Q2QC0B02
 
 [Q2qBatt_Inst.NT]
 CopyFiles = Q2qBatt_Files
@@ -37,6 +41,21 @@ AddReg = Q2qBatt_HW_AddReg
 [Q2qBatt_HW_AddReg]
 ; Nominal pack voltage used for mAh -> mWh (typical Li-ion nominal; not in the DT).
 HKR,, NominalVoltage_mV, 0x00010001, 3880
+
+[Q2qVbus_Inst.NT]
+CopyFiles = Q2qBatt_Files
+
+[Q2qVbus_Inst.NT.HW]
+AddReg = Q2qVbus_HW_AddReg
+
+[Q2qVbus_HW_AddReg]
+HKR,, Q2qRole, 0x00010001, 1
+
+[Q2qVbus_Inst.NT.Services]
+AddService = q2qbatt, 0x00000002, Q2qBatt_Service
+
+[Q2qVbus_Inst.NT.Wdf]
+KmdfService = q2qbatt, Q2qBatt_WdfSect
 
 [Q2qBatt_Inst.NT.Services]
 AddService = q2qbatt, 0x00000002, Q2qBatt_Service
@@ -59,3 +78,4 @@ ProviderName = "q2q WOA project"
 DiskName     = "q2q battery driver"
 DeviceDesc   = "q2q dual-pack battery (MAX77705)"
 ServiceDesc  = "q2q battery miniclass"
+VbusDesc     = "q2q USB VBUS (MAX77705 OTG boost)"

@@ -1,0 +1,1476 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * q2qfold (2026-11-27): Android-like display policy for the two panels of the Samsung Galaxy Z Fold3 (q2q) under Windows.
+ *
+ * The display miniport already reports the inner panel disconnected while the phone is folded and connected again when it
+ * opens (hot-plug from the fold sensor). What Windows does not do on its own:
+ *   1. open  -> only the inner panel shows the desktop. Windows remembers the last topology of the pair inner + cover
+ *      (Extend the first time), and with two active monitors the shell hides the rotation lock (AR_MULTIMON).
+ *   2. closed -> the cover panel follows the device orientation. Windows auto-rotates one integrated panel only.
+ *
+ * This program is one executable with two roles:
+ *   q2qfold.exe            Win32 service "Q2qFold" (LocalSystem). It keeps one agent alive in the active console session
+ *                          (SetDisplayConfig is refused outside the console session).
+ *   q2qfold.exe --agent    the agent. Every change of the set of connected project panels (boot, fold, unfold, cover panel
+ *                          arriving or leaving) applies the default once: with inner and cover both connected, "PC screen only"
+ *                          (SDC_TOPOLOGY_INTERNAL = the inner panel). After that the user's choice in Settings > Display stays
+ *                          until the next change of the set. While only the cover panel is connected (folded) it rotates the
+ *                          cover panel from the accelerometer, unless rotation is locked (the same value the Windows rotation
+ *                          lock writes: HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AutoRotation\Enable = 0).
+ *   q2qfold.exe --state    read-only: prints what the agent sees (run it in the console session).
+ *
+ * Panels are recognised by the EDID product ids the miniport gives them (monitor device path DISPLAY#QJQ0660# inner,
+ * DISPLAY#QJQ0661# cover). When any other monitor is connected (USB-C video) the agent changes nothing.
+ *
+ * Frames. The accelerometer reaches Windows in the frame of the inner panel's native (landscape) mode: gW. The cover panel's
+ * native mode is portrait with the hinge on its left; in that frame (x right, y up, z out of the cover glass):
+ *     gC = ( gW.y, -gW.x, gW.z )                when the IMU sits in the half that carries the rear cameras (default), or
+ *     gC = (-gW.y, -gW.x, -gW.z)                when it sits in the half that carries the cover panel (CoverFrame bit 0).
+ * CoverFrame bit 1 turns the result by 180 degrees (a cover panel scanned upside down). Windows convention: gravity along -y is
+ * the native orientation, along +x DMDO_90, along +y DMDO_180, along -x DMDO_270. 1.0.8: measured on the device (user test of
+ * 2026-11-29: Windows itself showed the inner panel at DMDO_90, simple orientation 3, with gW.x = +0.88; 1.0.0-1.0.7 had the
+ * x sign the other way round, so both cover landscapes came out 180 degrees off while portrait was right).
+ *
+ * Parameters (HKLM\SYSTEM\CurrentControlSet\Services\Q2qFold\Parameters, written by the INF, all REG_DWORD):
+ *   Topology (1)  apply the default topology        Rotation (1)  rotate the cover panel while folded
+ *   CoverFrame (0) see above                         Log (1)       journal to %ProgramData%\Q2qFold\q2qfold.log
+ *   Tray (1)      rotation-lock icon in the notification area while folded
+ *
+ * Rotation lock while folded (1.0.2). Windows reports AR_NOSENSOR for the cover panel, so its own rotation-lock tile and switch
+ * do not exist while the phone is closed. The lock itself is one value (AutoRotation\Enable) and this agent already obeys it,
+ * so a lock set while open keeps holding when closed. To change it while closed the agent shows a notification-area icon only
+ * in that posture: one tap toggles the same value, the icon and its tooltip show the state. Open, the icon goes away and the
+ * Windows controls show the state the user left.
+ *
+ * Zero-path recovery (1.0.3, after fold4). Folded from "PC screen only", the miniport disconnects the inner panel and Windows
+ * commits a configuration with no path at all; it does not light the cover by itself. Two faults kept 1.0.1 from lighting it:
+ *   - with no active path GetDisplayConfigBufferSizes(QDC_ALL_PATHS) reports 0 mode elements (modes exist only for active
+ *     paths) and QueryDisplayConfig rejects a zero element count with ERROR_INVALID_PARAMETER (87). Every query, including the
+ *     one inside the explicit path call, failed before any SetDisplayConfig: query_all() now passes at least 1 for each count;
+ *   - the miniport accepts a path only from source N to target N (q2q_disp_is_supported_vidpn), while QDC_ALL_PATHS also lists
+ *     each panel behind the other source: the explicit call now takes the path whose source id equals its target id.
+ * With no active path for ZERO_SETTLE_MS the agent lights the panel the policy wants (inner if connected, else cover): for the
+ * cover its own path first, then SDC_TOPOLOGY_EXTERNAL (Windows classes the cover as external, so SDC_TOPOLOGY_INTERNAL fails
+ * with 31 there); for the inner SDC_TOPOLOGY_INTERNAL first, then its own path. Every attempt is journaled.
+ *
+ * 1.0.4 (after fold5). In the empty state the size query reported 0 paths and 0 modes, and QueryDisplayConfig refused the 1/1
+ * that 1.0.3 passed with ERROR_INSUFFICIENT_BUFFER (122), so the query still failed and 1.0.3's recovery (which needed it) never
+ * ran. Now: the counts passed have a floor (32 paths, 64 modes, x4 on 122); a failing query is the empty state too when
+ * QDC_ONLY_ACTIVE_PATHS counts no active path; the panels are taken from the list and from the present monitor devices; the
+ * path of each panel from source N to target N is remembered from earlier queries and used when the list does not give it;
+ * the GDI attach of that source is a third kind of attempt; and the path list is journaled once per episode.
+ *
+ * 1.0.5 (after fold6): once per unfold, after the default is in place, the inner panel's rotation is compared with the
+ * database entry of the configuration; a difference is corrected only when the phone gives no orientation (flat or no
+ * accelerometer) and rotation is not locked (inner_rotation_check).
+ *
+ * 1.2.0 (2026-12-03, H4d): an external monitor (USB-C DP alt mode, VidPN target 2 of the miniport h4) next to the panels.
+ * Before, any other monitor made the agent change nothing, and Windows applied its own database: folded with the external
+ * connected it committed cover + external extended ({1->1, 2->2}, pdl23), and the user found the external stuck. Now, with
+ * Parameters\External (bit 0 folded, bit 1 open; default 3), every change of the connected set applies once, as the panel
+ * default does (corrected for ENFORCE_MS, then the user's choice stays):
+ *   folded + external (set 6): the external only (cover off; the external is the primary at its own preferred mode);
+ *   open + external   (set 7): the inner panel and the external extended (cover off).
+ * The paths are taken from QDC_ALL_PATHS, each from source N to target N (the miniport refuses other pairings, except its own
+ * inner clone 0->2 next to 0->0), first as SDC_TOPOLOGY_SUPPLIED (the database's modes), then as SDC_USE_SUPPLIED_DISPLAY_CONFIG
+ * with SDC_ALLOW_CHANGES (Windows picks modes and positions). External = 0 gives back the 1.1.1 behaviour.
+ */
+#pragma warning(disable: 4201 4214 4005)
+#define COBJMACROS
+#include <windows.h>
+#include <initguid.h>
+#include <propkeydef.h>
+#include <sensorsapi.h>
+#include <sensors.h>
+#include <propvarutil.h>
+#include <strsafe.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <shellapi.h>
+#include <cfgmgr32.h>
+#pragma comment(lib, "cfgmgr32.lib") /* 1.0.4: monitor presence */
+#include <powrprof.h>
+#pragma comment(lib, "powrprof.lib") /* 1.1.0: user brightness and the adaptive-brightness switch */
+
+DEFINE_GUID(Q2Q_CONSOLE_DISPLAY_STATE, 0x6fe69556, 0x704a, 0x47a0, 0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47);
+DEFINE_GUID(Q2Q_MONITOR_INTERFACE, 0xe6f07b5f, 0xee97, 0x4a90, 0xb0, 0x76, 0x33, 0xf5, 0x7b, 0xf4, 0xea, 0xa7); /* GUID_DEVINTERFACE_MONITOR */
+
+#define SVC_NAME L"Q2qFold"
+#define PARAM_KEY L"SYSTEM\\CurrentControlSet\\Services\\Q2qFold\\Parameters"
+#define STATE_KEY L"SYSTEM\\CurrentControlSet\\Services\\Q2qFold\\State"
+#define AUTOROT_KEY L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AutoRotation"
+#define TICK_MS 200
+#define SETTLE_MS 700        /* quiet time after the last display change before the default is applied */
+#define ENFORCE_MS 6000      /* window after a set change in which Windows' own late re-configuration is corrected */
+#define ZERO_SETTLE_MS 500   /* 1.0.3: no active path for this long -> the agent lights a panel (Windows commits within ~0.2 s) */
+#define ZERO_GAP_MS 400      /* 1.0.3: between two recovery attempts */
+#define ZERO_TRIES 8         /* 1.0.3: recovery attempts per episode */
+
+static DWORD p_topology = 1, p_rotation = 1, p_frame = 0, p_log = 1, p_tray = 1, p_covbr = 1, p_external = 3; /* 1.2.0: External */
+static const char *role = "svc";
+
+/* ---- journal ---- */
+static void logf_(const char *fmt, ...)
+{
+    WCHAR dir[MAX_PATH], path[MAX_PATH], old[MAX_PATH];
+    char line[600], text[500];
+    SYSTEMTIME st;
+    DWORD written, n;
+    HANDLE f;
+    LARGE_INTEGER size;
+    va_list ap;
+    if (!p_log) return;
+    n = GetEnvironmentVariableW(L"ProgramData", dir, ARRAYSIZE(dir));
+    if (!n || n >= ARRAYSIZE(dir)) return;
+    if (FAILED(StringCchCatW(dir, ARRAYSIZE(dir), L"\\Q2qFold"))) return;
+    CreateDirectoryW(dir, NULL);
+    if (FAILED(StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\q2qfold.log", dir))) return;
+    f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    if (GetFileSizeEx(f, &size) && size.QuadPart > 512 * 1024) { /* keep one previous file */
+        CloseHandle(f);
+        if (SUCCEEDED(StringCchPrintfW(old, ARRAYSIZE(old), L"%s\\q2qfold.old.log", dir))) MoveFileExW(path, old, MOVEFILE_REPLACE_EXISTING);
+        f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f == INVALID_HANDLE_VALUE) return;
+    }
+    va_start(ap, fmt);
+    (void)StringCchVPrintfA(text, ARRAYSIZE(text), fmt, ap);
+    va_end(ap);
+    GetLocalTime(&st);
+    if (SUCCEEDED(StringCchPrintfA(line, ARRAYSIZE(line), "%04u-%02u-%02uT%02u:%02u:%02u.%03u up %llu.%03llu %s %s\r\n", st.wYear, st.wMonth, st.wDay,
+            st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetTickCount64() / 1000, GetTickCount64() % 1000, role, text)))
+        WriteFile(f, line, (DWORD)strlen(line), &written, NULL);
+    CloseHandle(f);
+}
+
+static DWORD reg_dword(HKEY root, const WCHAR *key, const WCHAR *name, DWORD fallback)
+{
+    DWORD v = 0, size = sizeof(v), type = 0;
+    if (RegGetValueW(root, key, name, RRF_RT_REG_DWORD, &type, &v, &size) != ERROR_SUCCESS) return fallback;
+    return v;
+}
+
+static void read_params(void)
+{
+    p_log = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"Log", 1);
+    p_tray = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"Tray", 1);
+    p_topology = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"Topology", 1);
+    p_rotation = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"Rotation", 1);
+    p_frame = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverFrame", 0);
+    p_covbr = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverBrightness", 1); /* 1.1.0 */
+    p_external = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"External", 3); /* 1.2.0 */
+}
+
+/* ---- displays ---- */
+typedef struct { BOOL present, active; WCHAR gdi[CCHDEVICENAME]; } MON;
+typedef struct { MON inner, cover; int others, othersActive, active; LONG error; int call; UINT32 paths, sizeP, sizeM, passP, passM; } DISPLAYS; /* 1.2.0: othersActive */
+
+/* 1.0.3/1.0.4: every display query goes through here.
+ * fold4 (1.0.1): with no active path the size query reported 0 modes and QueryDisplayConfig refused the zero count (87).
+ * fold5 (1.0.3): in the same state the size query reported 0 paths AND 0 modes, and QueryDisplayConfig refused the 1/1 that
+ * 1.0.3 passed with ERROR_INSUFFICIENT_BUFFER (122): it has more to return than the size query says. So the counts passed are
+ * never below a floor, and the floor grows 4x on 122 (the size query need not grow with it). call: 1 the size query failed,
+ * 2 QueryDisplayConfig failed, 0 allocation; sizeP/sizeM what the size query reported, passP/passM the counts last passed. */
+#define Q2Q_QDC_FLOOR_PATHS 32
+#define Q2Q_QDC_FLOOR_MODES 64
+typedef struct { DISPLAYCONFIG_PATH_INFO *paths; DISPLAYCONFIG_MODE_INFO *modes; UINT32 np, nm, sizeP, sizeM, passP, passM; int call; } ALLPATHS;
+
+static void query_free(ALLPATHS *q) { free(q->paths); free(q->modes); q->paths = NULL; q->modes = NULL; }
+
+static LONG query_paths(UINT32 flags, ALLPATHS *q)
+{
+    LONG rc = ERROR_SUCCESS;
+    UINT32 floorP = Q2Q_QDC_FLOOR_PATHS, floorM = Q2Q_QDC_FLOOR_MODES;
+    int tries;
+    ZeroMemory(q, sizeof(*q));
+    for (tries = 0; tries < 4; ++tries) { /* floors 32/64, 128/256, 512/1024, 2048/4096 */
+        UINT32 np = 0, nm = 0;
+        rc = GetDisplayConfigBufferSizes(flags, &np, &nm);
+        if (rc != ERROR_SUCCESS) { q->call = 1; return rc; }
+        q->sizeP = np; q->sizeM = nm;
+        if (np < floorP) np = floorP;
+        if (nm < floorM) nm = floorM;
+        q->passP = np; q->passM = nm;
+        q->paths = (DISPLAYCONFIG_PATH_INFO *)calloc(np, sizeof(*q->paths));
+        q->modes = (DISPLAYCONFIG_MODE_INFO *)calloc(nm, sizeof(*q->modes));
+        if (!q->paths || !q->modes) { query_free(q); q->call = 0; return ERROR_OUTOFMEMORY; }
+        rc = QueryDisplayConfig(flags, &np, q->paths, &nm, q->modes, NULL);
+        if (rc == ERROR_SUCCESS) { q->np = np; q->nm = nm; return rc; }
+        query_free(q);
+        if (rc != ERROR_INSUFFICIENT_BUFFER) break;
+        floorP = q->passP * 4; floorM = q->passM * 4;
+    }
+    q->call = 2;
+    return rc;
+}
+
+static LONG query_all(ALLPATHS *q) { return query_paths(QDC_ALL_PATHS, q); }
+
+static const char *query_call_name(int call)
+{
+    return call == 1 ? "GetDisplayConfigBufferSizes" : call == 2 ? "QueryDisplayConfig" : "allocation";
+}
+
+/* 1.0.4: active paths by QDC_ONLY_ACTIVE_PATHS (the fold4/fold5 observer read 0 this way while QDC_ALL_PATHS failed); -1 when
+ * this query fails too. */
+static int active_count(LONG *rc)
+{
+    ALLPATHS q;
+    UINT32 i;
+    int n = 0;
+    *rc = query_paths(QDC_ONLY_ACTIVE_PATHS, &q);
+    if (*rc != ERROR_SUCCESS) return -1;
+    for (i = 0; i < q.np; ++i) if (q.paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE) ++n;
+    query_free(&q);
+    return n;
+}
+
+/* 1.0.4: which project monitors exist for Plug and Play (present monitor interfaces), independent of the display configuration
+ * database. The miniport's disconnect removes the monitor device (fold4: the inner path's target lost its QJQ0660 name). */
+static CONFIGRET monitors_present(BOOL *inner, BOOL *cover)
+{
+    GUID g = Q2Q_MONITOR_INTERFACE;
+    ULONG len = 0;
+    WCHAR *list, *p;
+    CONFIGRET cr;
+    *inner = *cover = FALSE;
+    cr = CM_Get_Device_Interface_List_SizeW(&len, &g, NULL, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+    if (cr != CR_SUCCESS || len < 2) return cr;
+    list = (WCHAR *)calloc(len, sizeof(WCHAR));
+    if (!list) return CR_OUT_OF_MEMORY;
+    cr = CM_Get_Device_Interface_ListW(&g, NULL, list, len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+    if (cr == CR_SUCCESS)
+        for (p = list; p < list + len && *p; p += wcslen(p) + 1) {
+            CharUpperBuffW(p, (DWORD)wcslen(p));
+            if (wcsstr(p, L"#QJQ0660#")) *inner = TRUE;
+            else if (wcsstr(p, L"#QJQ0661#")) *cover = TRUE;
+        }
+    free(list);
+    return cr;
+}
+
+/* 1.0.4: the last path seen for each panel from source N to target N (0 inner, 1 cover) and the GDI name of its source, kept
+ * from every successful query, so the panel can still be lit when the empty state hides it from QDC_ALL_PATHS. */
+typedef struct { BOOL valid; DISPLAYCONFIG_PATH_INFO path; WCHAR gdi[CCHDEVICENAME]; } KNOWN;
+static KNOWN known[2];
+
+static BOOL same_path(const DISPLAYCONFIG_PATH_INFO *a, const DISPLAYCONFIG_PATH_INFO *b)
+{
+    return a->sourceInfo.adapterId.LowPart == b->sourceInfo.adapterId.LowPart && a->sourceInfo.adapterId.HighPart == b->sourceInfo.adapterId.HighPart &&
+        a->targetInfo.adapterId.LowPart == b->targetInfo.adapterId.LowPart && a->targetInfo.adapterId.HighPart == b->targetInfo.adapterId.HighPart &&
+        a->sourceInfo.id == b->sourceInfo.id && a->targetInfo.id == b->targetInfo.id;
+}
+
+static void known_note(int panel, const DISPLAYCONFIG_PATH_INFO *p)
+{
+    KNOWN *k = &known[panel];
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME sn;
+    if (k->valid && same_path(&k->path, p)) return;
+    k->path = *p;
+    k->valid = TRUE;
+    k->gdi[0] = 0;
+    ZeroMemory(&sn, sizeof(sn));
+    sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    sn.header.size = sizeof(sn);
+    sn.header.adapterId = p->sourceInfo.adapterId;
+    sn.header.id = p->sourceInfo.id;
+    if (DisplayConfigGetDeviceInfo(&sn.header) == ERROR_SUCCESS) (void)StringCchCopyW(k->gdi, ARRAYSIZE(k->gdi), sn.viewGdiDeviceName);
+    logf_("%s path known: source %u -> target %u, adapter %08lx:%08lx, GDI %ls", panel ? "cover" : "inner", p->sourceInfo.id, p->targetInfo.id,
+        (unsigned long)p->sourceInfo.adapterId.HighPart, (unsigned long)p->sourceInfo.adapterId.LowPart, k->gdi[0] ? k->gdi : L"?");
+}
+
+static void query_displays(DISPLAYS *d)
+{
+    ALLPATHS q;
+    UINT32 i;
+    LONG rc;
+    WCHAR seen[16][160];
+    int nseen = 0, k;
+    ZeroMemory(d, sizeof(*d));
+    rc = query_all(&q);
+    d->call = q.call; d->sizeP = q.sizeP; d->sizeM = q.sizeM; d->passP = q.passP; d->passM = q.passM;
+    if (rc != ERROR_SUCCESS) { d->error = rc; return; }
+    d->paths = q.np;
+    for (i = 0; i < q.np; ++i) {
+        const DISPLAYCONFIG_PATH_INFO *paths = q.paths;
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tn;
+        MON *m = NULL;
+        BOOL act = (paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE) != 0;
+        if (act) ++d->active; /* 1.0.3: counted before any filter; 0 = nothing lit at all */
+        if (!paths[i].targetInfo.targetAvailable && !act) continue;
+        ZeroMemory(&tn, sizeof(tn));
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tn.header.size = sizeof(tn);
+        tn.header.adapterId = paths[i].targetInfo.adapterId;
+        tn.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tn.header) != ERROR_SUCCESS) continue;
+        CharUpperBuffW(tn.monitorDevicePath, (DWORD)wcsnlen(tn.monitorDevicePath, ARRAYSIZE(tn.monitorDevicePath)));
+        if (wcsstr(tn.monitorDevicePath, L"#QJQ0660#")) m = &d->inner;
+        else if (wcsstr(tn.monitorDevicePath, L"#QJQ0661#")) m = &d->cover;
+        if (!m) { /* another monitor: count each target once */
+            if (act) ++d->othersActive; /* 1.2.0: active paths to another monitor */
+            for (k = 0; k < nseen; ++k) if (!wcsncmp(seen[k], tn.monitorDevicePath, 159)) break;
+            if (k == nseen && nseen < 16) { (void)StringCchCopyNW(seen[nseen], 160, tn.monitorDevicePath, 159); ++nseen; ++d->others; }
+            continue;
+        }
+        m->present = TRUE;
+        if (paths[i].sourceInfo.id == paths[i].targetInfo.id) known_note(m == &d->inner ? 0 : 1, &paths[i]); /* 1.0.4 */
+        if (act) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME sn;
+            m->active = TRUE;
+            ZeroMemory(&sn, sizeof(sn));
+            sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            sn.header.size = sizeof(sn);
+            sn.header.adapterId = paths[i].sourceInfo.adapterId;
+            sn.header.id = paths[i].sourceInfo.id;
+            if (DisplayConfigGetDeviceInfo(&sn.header) == ERROR_SUCCESS) (void)StringCchCopyW(m->gdi, ARRAYSIZE(m->gdi), sn.viewGdiDeviceName);
+        }
+    }
+    query_free(&q);
+}
+
+/* Display changes run on a thread attached to the input desktop, so they also work on the lock and sign-in screens. */
+typedef struct { int op; WCHAR gdi[CCHDEVICENAME]; DWORD orientation; LONG result; HDESK desk; } CALL;
+
+/* 1.0.3: which of a panel's candidate paths to use. The miniport accepts a path only from source N to target N
+ * (q2q_disp_is_supported_vidpn, scripts/q2q_wddm_disp_w34.inc), and QDC_ALL_PATHS also lists each panel behind the other
+ * source. other FALSE: the first candidate whose source id equals its target id, else the first candidate. other TRUE: the
+ * first whose ids differ (only for the SDC_VALIDATE check). -1 when there is none. */
+static int pick_candidate(const UINT32 *src, const UINT32 *tgt, int n, BOOL other)
+{
+    int i;
+    for (i = 0; i < n; ++i) if ((src[i] == tgt[i]) != (other != FALSE)) return i;
+    return other || n <= 0 ? -1 : 0;
+}
+
+/* Makes the wanted project panel (tag "#QJQ0660#" inner or "#QJQ0661#" cover) the only active one from the list of all paths,
+ * first with the modes Windows remembers for it (SDC_TOPOLOGY_SUPPLIED), then letting Windows choose them.
+ * 1.0.3: the query cannot fail on zero counts any more, the path is chosen by pick_candidate, every call is journaled, and
+ * validateOther only runs SDC_VALIDATE on the panel's path from another source (evidence for the miniport question, changes
+ * nothing).
+ * 1.0.4: panel 0 inner, 1 cover. When the list does not name the panel (no monitor name, or the query fails as in fold5), the
+ * known path of that panel is used: the same entry from the list if it is there ("listed by id"), else the copy ("known"). */
+static LONG explicit_only(int panel, BOOL validateOther)
+{
+    static const WCHAR *tags[2] = { L"#QJQ0660#", L"#QJQ0661#" };
+    ALLPATHS q;
+    UINT32 i, total = 0, idx[16], src[16], tgt[16];
+    DISPLAYCONFIG_PATH_INFO pick;
+    const char *name = panel ? "cover" : "inner", *from = "listed";
+    int n = 0, k = -1;
+    LONG rc = query_all(&q), rcTopo;
+    ZeroMemory(&pick, sizeof(pick));
+    if (rc != ERROR_SUCCESS) {
+        logf_("%s path: %s(QDC_ALL_PATHS) error %ld (size query %u paths %u modes, passed %u/%u)", name, query_call_name(q.call), rc, q.sizeP, q.sizeM,
+            q.passP, q.passM);
+    } else {
+        for (i = 0; i < q.np && n < 16; ++i) {
+            DISPLAYCONFIG_TARGET_DEVICE_NAME tn;
+            if (!q.paths[i].targetInfo.targetAvailable) continue;
+            ZeroMemory(&tn, sizeof(tn));
+            tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            tn.header.size = sizeof(tn);
+            tn.header.adapterId = q.paths[i].targetInfo.adapterId;
+            tn.header.id = q.paths[i].targetInfo.id;
+            if (DisplayConfigGetDeviceInfo(&tn.header) != ERROR_SUCCESS) continue;
+            CharUpperBuffW(tn.monitorDevicePath, (DWORD)wcsnlen(tn.monitorDevicePath, ARRAYSIZE(tn.monitorDevicePath)));
+            if (!wcsstr(tn.monitorDevicePath, tags[panel ? 1 : 0])) continue;
+            idx[n] = i; src[n] = q.paths[i].sourceInfo.id; tgt[n] = q.paths[i].targetInfo.id; ++n;
+        }
+        total = q.np;
+        k = pick_candidate(src, tgt, n, validateOther);
+        if (k >= 0) pick = q.paths[idx[k]];
+        else if (!validateOther && known[panel ? 1 : 0].valid)
+            for (i = 0; i < q.np; ++i)
+                if (same_path(&q.paths[i], &known[panel ? 1 : 0].path)) { pick = q.paths[i]; k = n; from = "listed by id"; break; }
+        query_free(&q);
+    }
+    if (k < 0 && !validateOther && known[panel ? 1 : 0].valid) { pick = known[panel ? 1 : 0].path; k = n; from = "known"; }
+    if (k < 0) {
+        logf_("%s path: no %scandidate (query %ld, %u paths, %d for this panel, none known)", name, validateOther ? "other-source " : "", rc, total, n);
+        return rc != ERROR_SUCCESS ? rc : ERROR_NOT_FOUND;
+    }
+    pick.flags = DISPLAYCONFIG_PATH_ACTIVE;
+    pick.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    pick.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    if (validateOther) {
+        rc = SetDisplayConfig(1, &pick, 0, NULL, SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+        logf_("check: SDC_VALIDATE|SDC_USE_SUPPLIED_DISPLAY_CONFIG|SDC_ALLOW_CHANGES %s from source %u to target %u (the pairing the miniport refuses) result %ld",
+            name, pick.sourceInfo.id, pick.targetInfo.id, rc);
+        return rc;
+    }
+    rcTopo = rc = SetDisplayConfig(1, &pick, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES);
+    if (rc != ERROR_SUCCESS)
+        rc = SetDisplayConfig(1, &pick, 0, NULL, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
+    if (rcTopo == ERROR_SUCCESS)
+        logf_("%s path: source %u -> target %u (%s, available %d; %d named candidates, %u paths): SDC_TOPOLOGY_SUPPLIED result 0", name,
+            pick.sourceInfo.id, pick.targetInfo.id, from, pick.targetInfo.targetAvailable, n, total);
+    else
+        logf_("%s path: source %u -> target %u (%s, available %d; %d named candidates, %u paths): SDC_TOPOLOGY_SUPPLIED result %ld, "
+            "SDC_USE_SUPPLIED_DISPLAY_CONFIG|SDC_ALLOW_CHANGES|SDC_SAVE_TO_DATABASE result %ld", name, pick.sourceInfo.id, pick.targetInfo.id, from,
+            pick.targetInfo.targetAvailable, n, total, rcTopo, rc);
+    return rc;
+}
+
+/* 1.2.0: the external policy. set: bit 0 inner, bit 1 cover, bit 2 another monitor connected; ext: Parameters\External.
+ * 0 nothing to do, 1 the external only (folded), 2 the inner panel + the external (open). Pure; host self-tested. */
+static int ext_policy(int set, DWORD ext)
+{
+    if (set == 6 && (ext & 1)) return 1;
+    if (set == 7 && (ext & 2)) return 2;
+    return 0;
+}
+
+/* 1.2.0: lights the external monitor alone (withInner FALSE) or with the inner panel (withInner TRUE) and nothing else. Each
+ * path from source N to target N when listed (pick_candidate); the external is the first monitor that is not a project panel
+ * and has an available target. The inner panel's path goes first (it becomes the primary with SDC_ALLOW_CHANGES). */
+static LONG explicit_external(BOOL withInner)
+{
+    ALLPATHS q;
+    UINT32 i, idxE[16], srcE[16], tgtE[16], idxI[16], srcI[16], tgtI[16];
+    DISPLAYCONFIG_PATH_INFO pick[2];
+    WCHAR ext[160];
+    int nE = 0, nI = 0, kE, kI = -1, n = 0;
+    LONG rc = query_all(&q), rcTopo;
+    const char *what = withInner ? "inner + external" : "external only";
+    ext[0] = 0;
+    if (rc != ERROR_SUCCESS) {
+        logf_("%s: %s(QDC_ALL_PATHS) error %ld", what, query_call_name(q.call), rc);
+        return rc;
+    }
+    for (i = 0; i < q.np; ++i) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tn;
+        BOOL inner;
+        if (!q.paths[i].targetInfo.targetAvailable) continue;
+        ZeroMemory(&tn, sizeof(tn));
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tn.header.size = sizeof(tn);
+        tn.header.adapterId = q.paths[i].targetInfo.adapterId;
+        tn.header.id = q.paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tn.header) != ERROR_SUCCESS || !tn.monitorDevicePath[0]) continue;
+        CharUpperBuffW(tn.monitorDevicePath, (DWORD)wcsnlen(tn.monitorDevicePath, ARRAYSIZE(tn.monitorDevicePath)));
+        if (wcsstr(tn.monitorDevicePath, L"#QJQ0661#")) continue;
+        inner = wcsstr(tn.monitorDevicePath, L"#QJQ0660#") != NULL;
+        if (inner) {
+            if (nI < 16) { idxI[nI] = i; srcI[nI] = q.paths[i].sourceInfo.id; tgtI[nI] = q.paths[i].targetInfo.id; ++nI; }
+        } else {
+            if (!ext[0]) (void)StringCchCopyNW(ext, ARRAYSIZE(ext), tn.monitorDevicePath, 159);
+            else if (wcsncmp(ext, tn.monitorDevicePath, 159)) continue; /* the first external monitor only */
+            if (nE < 16) { idxE[nE] = i; srcE[nE] = q.paths[i].sourceInfo.id; tgtE[nE] = q.paths[i].targetInfo.id; ++nE; }
+        }
+    }
+    kE = pick_candidate(srcE, tgtE, nE, FALSE);
+    if (withInner) kI = pick_candidate(srcI, tgtI, nI, FALSE);
+    if (kE < 0 || (withInner && kI < 0)) {
+        logf_("%s: no candidate (%u paths, %d external, %d inner)", what, q.np, nE, nI);
+        query_free(&q);
+        return ERROR_NOT_FOUND;
+    }
+    if (withInner) pick[n++] = q.paths[idxI[kI]];
+    pick[n++] = q.paths[idxE[kE]];
+    if (n == 2 && pick[0].sourceInfo.id == pick[1].sourceInfo.id) {
+        logf_("%s: inner and external would share source %u: not applied", what, pick[0].sourceInfo.id);
+        query_free(&q);
+        return ERROR_INVALID_PARAMETER;
+    }
+    query_free(&q);
+    for (i = 0; i < (UINT32)n; ++i) {
+        pick[i].flags = DISPLAYCONFIG_PATH_ACTIVE;
+        pick[i].sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        pick[i].targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    }
+    rcTopo = rc = SetDisplayConfig((UINT32)n, pick, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES);
+    if (rc != ERROR_SUCCESS)
+        rc = SetDisplayConfig((UINT32)n, pick, 0, NULL, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
+    logf_("%s: external %ls source %u -> target %u%s%u%s%u: SDC_TOPOLOGY_SUPPLIED result %ld%s%ld", what, ext, pick[n - 1].sourceInfo.id,
+        pick[n - 1].targetInfo.id, withInner ? ", inner source " : "", withInner ? pick[0].sourceInfo.id : 0, withInner ? " -> target " : "",
+        withInner ? pick[0].targetInfo.id : 0, rcTopo, rcTopo == ERROR_SUCCESS ? "" : ", SDC_USE_SUPPLIED_DISPLAY_CONFIG|SDC_ALLOW_CHANGES|SDC_SAVE_TO_DATABASE result ",
+        rcTopo == ERROR_SUCCESS ? 0 : rc);
+    return rc;
+}
+
+/* 1.0.4: the same panel through the GDI path: attach the known source's GDI device as the primary at (0,0) with its registry
+ * (else first) mode, then apply. Another route in win32k than SetDisplayConfig, tried when that one fails. */
+static LONG gdi_attach(int panel)
+{
+    const WCHAR *gdi = known[panel ? 1 : 0].gdi;
+    DEVMODEW dm;
+    LONG rc, rc2;
+    const char *how = "registry";
+    if (!known[panel ? 1 : 0].valid || !gdi[0]) { logf_("%s GDI attach: no known source", panel ? "cover" : "inner"); return -103; }
+    ZeroMemory(&dm, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsExW(gdi, ENUM_REGISTRY_SETTINGS, &dm, 0) || !dm.dmPelsWidth || !dm.dmPelsHeight) {
+        ZeroMemory(&dm, sizeof(dm));
+        dm.dmSize = sizeof(dm);
+        how = "mode 0";
+        if (!EnumDisplaySettingsExW(gdi, 0, &dm, 0)) { logf_("%s GDI attach %ls: no mode (error %lu)", panel ? "cover" : "inner", gdi, GetLastError()); return -104; }
+    }
+    dm.dmPosition.x = 0; dm.dmPosition.y = 0;
+    dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+    rc = ChangeDisplaySettingsExW(gdi, &dm, NULL, CDS_UPDATEREGISTRY | CDS_NORESET | CDS_SET_PRIMARY, NULL);
+    rc2 = ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
+    logf_("%s GDI attach %ls %lux%lu (%s mode): set %ld, apply %ld", panel ? "cover" : "inner", gdi, dm.dmPelsWidth, dm.dmPelsHeight, how, rc, rc2);
+    return rc != DISP_CHANGE_SUCCESSFUL ? rc : rc2;
+}
+
+static DWORD WINAPI call_thread(void *param)
+{
+    CALL *c = (CALL *)param;
+    c->desk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+    if (c->desk) SetThreadDesktop(c->desk);
+    if (c->op == 1) c->result = SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_INTERNAL);
+    else if (c->op == 2) c->result = explicit_only(0, FALSE);
+    else if (c->op == 4) c->result = explicit_only(1, FALSE);
+    else if (c->op == 5) c->result = SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_EXTERNAL); /* 1.0.3 */
+    else if (c->op == 6) c->result = explicit_only(1, TRUE);                                              /* 1.0.3: validate only */
+    else if (c->op == 7) c->result = gdi_attach(1);                                                      /* 1.0.4 */
+    else if (c->op == 8) c->result = gdi_attach(0);                                                      /* 1.0.4 */
+    else if (c->op == 9) c->result = explicit_external(FALSE);                                           /* 1.2.0 */
+    else if (c->op == 10) c->result = explicit_external(TRUE);                                           /* 1.2.0 */
+    else if (c->op == 3) {
+        DEVMODEW dm;
+        ZeroMemory(&dm, sizeof(dm));
+        dm.dmSize = sizeof(dm);
+        if (!EnumDisplaySettingsExW(c->gdi, ENUM_CURRENT_SETTINGS, &dm, 0)) c->result = -100;
+        else if (dm.dmDisplayOrientation == c->orientation) c->result = DISP_CHANGE_SUCCESSFUL;
+        else {
+            if ((dm.dmDisplayOrientation ^ c->orientation) & 1) { DWORD t = dm.dmPelsWidth; dm.dmPelsWidth = dm.dmPelsHeight; dm.dmPelsHeight = t; }
+            dm.dmDisplayOrientation = c->orientation;
+            dm.dmFields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT;
+            c->result = ChangeDisplaySettingsExW(c->gdi, &dm, NULL, CDS_UPDATEREGISTRY, NULL);
+        }
+    }
+    return 0;
+}
+
+static LONG display_call(int op, const WCHAR *gdi, DWORD orientation)
+{
+    CALL c;
+    HANDLE t;
+    ZeroMemory(&c, sizeof(c));
+    c.op = op; c.orientation = orientation; c.result = -101;
+    if (gdi) (void)StringCchCopyW(c.gdi, ARRAYSIZE(c.gdi), gdi);
+    t = CreateThread(NULL, 0, call_thread, &c, 0, NULL);
+    if (!t) return -102;
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    if (c.desk) CloseDesktop(c.desk);
+    return c.result;
+}
+
+static int current_orientation(const WCHAR *gdi)
+{
+    DEVMODEW dm;
+    ZeroMemory(&dm, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    if (!gdi[0] || !EnumDisplaySettingsExW(gdi, ENUM_CURRENT_SETTINGS, &dm, 0)) return -1;
+    return (int)dm.dmDisplayOrientation;
+}
+
+/* ---- accelerometer (Win32 Sensor API) ---- */
+static ISensor *acc;
+static ULONGLONG accNextOpen;
+
+static void acc_close(void) { if (acc) { ISensor_Release(acc); acc = NULL; } }
+
+static BOOL acc_open(void)
+{
+    ISensorManager *mgr = NULL;
+    ISensorCollection *col = NULL;
+    ULONG count = 0;
+    HRESULT hr;
+    if (acc) return TRUE;
+    if (GetTickCount64() < accNextOpen) return FALSE;
+    accNextOpen = GetTickCount64() + 3000;
+    hr = CoCreateInstance(&CLSID_SensorManager, NULL, CLSCTX_INPROC_SERVER, &IID_ISensorManager, (void **)&mgr);
+    if (FAILED(hr)) return FALSE;
+    hr = ISensorManager_GetSensorsByType(mgr, &SENSOR_TYPE_ACCELEROMETER_3D, &col);
+    if (SUCCEEDED(hr) && col && SUCCEEDED(ISensorCollection_GetCount(col, &count)) && count) (void)ISensorCollection_GetAt(col, 0, &acc);
+    if (col) ISensorCollection_Release(col);
+    ISensorManager_Release(mgr);
+    if (acc) logf_("accelerometer opened (%lu of that type)", count);
+    return acc != NULL;
+}
+
+static BOOL acc_value(ISensorDataReport *rep, REFPROPERTYKEY key, double *out)
+{
+    PROPVARIANT v;
+    BOOL ok = FALSE;
+    PropVariantInit(&v);
+    if (SUCCEEDED(ISensorDataReport_GetSensorValue(rep, key, &v))) {
+        if (v.vt == VT_R8) { *out = v.dblVal; ok = TRUE; }
+        else if (v.vt == VT_R4) { *out = v.fltVal; ok = TRUE; }
+    }
+    PropVariantClear(&v);
+    return ok;
+}
+
+static BOOL acc_read(double g[3])
+{
+    ISensorDataReport *rep = NULL;
+    BOOL ok;
+    if (!acc_open()) return FALSE;
+    if (FAILED(ISensor_GetData(acc, &rep)) || !rep) { acc_close(); return FALSE; }
+    ok = acc_value(rep, &SENSOR_DATA_TYPE_ACCELERATION_X_G, &g[0]) && acc_value(rep, &SENSOR_DATA_TYPE_ACCELERATION_Y_G, &g[1]) &&
+        acc_value(rep, &SENSOR_DATA_TYPE_ACCELERATION_Z_G, &g[2]);
+    ISensorDataReport_Release(rep);
+    return ok;
+}
+
+/* gravity in the cover panel's native frame from the Windows reading (frame of the inner panel's native mode) */
+static void cover_frame(const double w[3], DWORD frame, double c[3])
+{
+    c[0] = w[1]; c[1] = -w[0]; c[2] = w[2];
+    if (frame & 1) { c[0] = -c[0]; c[2] = -c[2]; }
+    if (frame & 2) { c[0] = -c[0]; c[1] = -c[1]; }
+}
+
+/* ---- 1.1.0: cover brightness while folded ----
+ * Folded, Windows has no brightness device (its brightness interface belongs to the inner panel, which is disconnected), so
+ * the Control Center slider is greyed and adaptive brightness does nothing on the cover. While only the cover is active the
+ * agent picks a level and hands it to the miniport (wddm136port_covbr) through Parameters\Q2qCoverBr of Q2qA660Pnp
+ * (bits 31:16 sequence, bit 8 enable, bits 6:0 level); the miniport applies it with its cover brightness path and journals
+ * the panel read-back. Level: the user's Windows brightness (current power scheme, AC or DC); with "change brightness
+ * automatically" on, a curve of the ambient light sensor shifted by that user level. At most one write a second, only on a
+ * change of 3 or more (or any change after 10 s), and once on every fold. Parameters\CoverBrightness = 0 turns it off. */
+#define KMD_PARAM_KEY L"SYSTEM\\CurrentControlSet\\Services\\Q2qA660Pnp\\Parameters"
+static const GUID GUID_Q2Q_VIDEO_SUB = { 0x7516b95f, 0xf776, 0x4464, { 0x8c, 0x53, 0x06, 0x16, 0x7f, 0x40, 0xcc, 0x99 } };
+static const GUID GUID_Q2Q_VIDEO_LEVEL = { 0xaded5e82, 0xb909, 0x4619, { 0x99, 0x49, 0xf5, 0xd7, 0x1d, 0xac, 0x0b, 0xcb } };
+static const GUID GUID_Q2Q_VIDEO_ADAPT = { 0xfbd9aa66, 0x9553, 0x4097, { 0xba, 0x44, 0xed, 0x6e, 0x9d, 0x65, 0xea, 0xb8 } };
+static ISensor *als;
+static ULONGLONG alsNextOpen, covbrNext, covbrWriteAt;
+static int covbrSent = -1, covbrLogs;
+static DWORD covbrSeq;
+static double alsLux = -1;
+
+static void als_close(void) { if (als) { ISensor_Release(als); als = NULL; } alsLux = -1; }
+
+static BOOL als_lux(double *lux)
+{
+    ISensorDataReport *rep = NULL;
+    PROPVARIANT v;
+    BOOL ok = FALSE;
+    if (!als) {
+        ISensorManager *mgr = NULL;
+        ISensorCollection *col = NULL;
+        ULONG count = 0;
+        if (GetTickCount64() < alsNextOpen) return FALSE;
+        alsNextOpen = GetTickCount64() + 3000;
+        if (FAILED(CoCreateInstance(&CLSID_SensorManager, NULL, CLSCTX_INPROC_SERVER, &IID_ISensorManager, (void **)&mgr))) return FALSE;
+        if (SUCCEEDED(ISensorManager_GetSensorsByType(mgr, &SENSOR_TYPE_AMBIENT_LIGHT, &col)) && col &&
+                SUCCEEDED(ISensorCollection_GetCount(col, &count)) && count) (void)ISensorCollection_GetAt(col, 0, &als);
+        if (col) ISensorCollection_Release(col);
+        ISensorManager_Release(mgr);
+        if (als) logf_("light sensor opened (%lu of that type)", count);
+        if (!als) return FALSE;
+    }
+    if (FAILED(ISensor_GetData(als, &rep)) || !rep) { als_close(); return FALSE; }
+    PropVariantInit(&v);
+    if (SUCCEEDED(ISensorDataReport_GetSensorValue(rep, &SENSOR_DATA_TYPE_LIGHT_LEVEL_LUX, &v))) {
+        if (v.vt == VT_R4) { *lux = v.fltVal; ok = TRUE; } else if (v.vt == VT_R8) { *lux = v.dblVal; ok = TRUE; }
+    }
+    PropVariantClear(&v);
+    ISensorDataReport_Release(rep);
+    return ok && *lux >= 0;
+}
+
+/* the user's level and the adaptive switch of the active power scheme, for the current power source */
+static void user_brightness(DWORD *level, DWORD *adaptive)
+{
+    GUID *scheme = NULL;
+    SYSTEM_POWER_STATUS ps;
+    BOOL ac = !GetSystemPowerStatus(&ps) || ps.ACLineStatus != 0;
+    *level = 50; *adaptive = 0;
+    if (PowerGetActiveScheme(NULL, &scheme) != ERROR_SUCCESS || !scheme) return;
+    if (ac) { (void)PowerReadACValueIndex(NULL, scheme, &GUID_Q2Q_VIDEO_SUB, &GUID_Q2Q_VIDEO_LEVEL, level); (void)PowerReadACValueIndex(NULL, scheme, &GUID_Q2Q_VIDEO_SUB, &GUID_Q2Q_VIDEO_ADAPT, adaptive); }
+    else { (void)PowerReadDCValueIndex(NULL, scheme, &GUID_Q2Q_VIDEO_SUB, &GUID_Q2Q_VIDEO_LEVEL, level); (void)PowerReadDCValueIndex(NULL, scheme, &GUID_Q2Q_VIDEO_SUB, &GUID_Q2Q_VIDEO_ADAPT, adaptive); }
+    LocalFree(scheme);
+    if (*level > 100) *level = 100;
+}
+
+/* pure: the cover level from the user level and (adaptive) the ambient light; host self-tested */
+static int cover_level_for(DWORD user, BOOL adaptive, double lux)
+{
+    double l;
+    if (!adaptive || lux < 0) l = (double)user;
+    else l = 8.0 + 23.0 * log10(lux + 1.0) + ((double)user - 50.0) / 2.0;
+    if (l < 5.0) l = 5.0;
+    if (l > 100.0) l = 100.0;
+    return (int)(l + 0.5);
+}
+
+static void cover_brightness(ULONGLONG now)
+{
+    DWORD user, adaptive, v;
+    double lux = -1;
+    int want;
+    HKEY k;
+    LONG rc;
+    if (now < covbrNext) return;
+    covbrNext = now + 1000;
+    user_brightness(&user, &adaptive);
+    /* 1.1.1: the only light sensor Windows has sits on the inner side; folded it reads 0-6 lux whatever the room (user session of
+     * 2026-11-29: 0.0 folded, 99.6 a second after the unfold), so the cover took 5-10 % and ignored the user's level. Folded, the
+     * user's Windows level is used as it is; the sensor is not opened. */
+    adaptive = 0;
+    if (als) als_close();
+    (void)lux;
+    want = cover_level_for(user, adaptive != 0, adaptive ? alsLux : -1);
+    if (covbrSent >= 0 && (want == covbrSent || (abs(want - covbrSent) < 3 && now - covbrWriteAt < 10000))) return;
+    covbrSeq = (covbrSeq % 0x7fffU) + 1;
+    v = (covbrSeq << 16) | 0x100U | (DWORD)want;
+    rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, KMD_PARAM_KEY, 0, KEY_SET_VALUE, &k);
+    if (rc == ERROR_SUCCESS) { rc = RegSetValueExW(k, L"Q2qCoverBr", 0, REG_DWORD, (const BYTE *)&v, sizeof(v)); RegCloseKey(k); }
+    if (covbrLogs < 200 || covbrSent < 0) {
+        ++covbrLogs;
+        logf_("cover brightness %d -> %d (user %lu, adaptive %lu, lux %.1f) written 0x%08lx result %ld", covbrSent, want, user, adaptive, alsLux, v, rc);
+    }
+    if (rc == ERROR_SUCCESS) { covbrSent = want; covbrWriteAt = now; }
+}
+
+/* DMDO_* wanted for gravity c (g units) in the panel's native frame; cur is kept while flat or near a diagonal */
+static int orientation_for(const double c[3], int cur)
+{
+    double ax = fabs(c[0]), ay = fabs(c[1]), major, minor;
+    int cand;
+    if (fabs(c[2]) > 0.85 || (ax < 0.35 && ay < 0.35)) return cur;
+    if (ay >= ax) { cand = c[1] < 0 ? DMDO_DEFAULT : DMDO_180; major = ay; minor = ax; }
+    else { cand = c[0] > 0 ? DMDO_90 : DMDO_270; major = ax; minor = ay; } /* 1.0.8: was c[0] < 0 */
+    if (cand != cur && major < minor * 1.7) return cur; /* about 60 degrees before leaving the current one */
+    return cand;
+}
+
+/* ---- rotation-lock icon while folded (1.0.2) ---- */
+#define WM_TRAY (WM_APP + 7)
+static HWND agentWnd;
+static HICON trayIcon[2];
+static int trayShown = -1; /* -1 hidden, 0 unlocked, 1 locked */
+static UINT taskbarCreated;
+static int trayFails, trayMsgs;
+
+/* a filled disc with a Segoe Fluent Icons glyph (E755 rotation lock, E7AD rotate): readable on a dark and on a light taskbar */
+static HICON make_icon(WCHAR glyph, COLORREF disc)
+{
+    const int n = 32;
+    BITMAPINFO bi;
+    ICONINFO ii;
+    HDC screen = GetDC(NULL), dc = CreateCompatibleDC(screen);
+    DWORD *px = NULL;
+    HBITMAP color, mask, old;
+    HFONT font, oldFont;
+    HBRUSH brush;
+    HICON icon;
+    RECT r = { 0, 0, 32, 32 };
+    int i;
+    ZeroMemory(&bi, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = n; bi.bmiHeader.biHeight = -n; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    color = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    mask = CreateBitmap(n, n, 1, 1, NULL);
+    if (!color || !mask || !px) { if (color) DeleteObject(color); if (mask) DeleteObject(mask); DeleteDC(dc); ReleaseDC(NULL, screen); return NULL; }
+    old = (HBITMAP)SelectObject(dc, color);
+    brush = CreateSolidBrush(disc);
+    SelectObject(dc, brush);
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, 0, 0, n + 1, n + 1);
+    font = CreateFontW(-20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe Fluent Icons");
+    oldFont = (HFONT)SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    DrawTextW(dc, &glyph, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    GdiFlush();
+    for (i = 0; i < n * n; ++i) px[i] = (px[i] & 0x00FFFFFF) ? (px[i] | 0xFF000000) : 0; /* opaque where something was drawn */
+    SelectObject(dc, oldFont); SelectObject(dc, old);
+    DeleteObject(font); DeleteObject(brush);
+    ZeroMemory(&ii, sizeof(ii));
+    ii.fIcon = TRUE; ii.hbmColor = color; ii.hbmMask = mask;
+    icon = CreateIconIndirect(&ii);
+    DeleteObject(color); DeleteObject(mask); DeleteDC(dc); ReleaseDC(NULL, screen);
+    return icon;
+}
+
+static void tray_set(int want) /* -1 hide, 0 unlocked, 1 locked */
+{
+    NOTIFYICONDATAW nd;
+    BOOL spanish = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_SPANISH;
+    if (want == trayShown || !agentWnd) return;
+    ZeroMemory(&nd, sizeof(nd));
+    nd.cbSize = sizeof(nd);
+    nd.hWnd = agentWnd;
+    nd.uID = 1;
+    if (want < 0) { BOOL del = Shell_NotifyIconW(NIM_DELETE, &nd); logf_("tray icon delete: %s", del ? "done" : "refused"); trayShown = -1; return; }
+    if (!trayIcon[0]) trayIcon[0] = make_icon(0xE7AD, RGB(0, 95, 184));
+    if (!trayIcon[1]) trayIcon[1] = make_icon(0xE755, RGB(196, 43, 28));
+    nd.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nd.uCallbackMessage = WM_TRAY;
+    nd.hIcon = trayIcon[want] ? trayIcon[want] : LoadIconW(NULL, IDI_APPLICATION);
+    (void)StringCchCopyW(nd.szTip, ARRAYSIZE(nd.szTip), spanish ? (want ? L"Rotación bloqueada (tocar para desbloquear)" : L"Rotación automática (tocar para bloquear)")
+        : (want ? L"Rotation locked (tap to unlock)" : L"Auto-rotation on (tap to lock)"));
+    {   /* 1.0.7 (diagnostic): what the shell answered, and where it put the icon */
+        DWORD msg = trayShown < 0 ? NIM_ADD : NIM_MODIFY, err;
+        BOOL ok;
+        SetLastError(0);
+        ok = Shell_NotifyIconW(msg, &nd);
+        err = GetLastError();
+        if (!ok && trayShown >= 0) { msg = NIM_ADD; SetLastError(0); ok = Shell_NotifyIconW(NIM_ADD, &nd); err = GetLastError(); } /* explorer restarted */
+        if (ok || trayFails < 8) {
+            NOTIFYICONIDENTIFIER id;
+            RECT rc = { 0, 0, 0, 0 };
+            HRESULT hr;
+            HWND shell = FindWindowW(L"Shell_TrayWnd", NULL);
+            ZeroMemory(&id, sizeof(id));
+            id.cbSize = sizeof(id); id.hWnd = agentWnd; id.uID = 1;
+            hr = ok ? Shell_NotifyIconGetRect(&id, &rc) : E_FAIL;
+            logf_("tray icon %s state %d: %s (error %lu), icon handles %p %p, taskbar window %p, rect hr 0x%lx %ld,%ld-%ld,%ld", msg == NIM_ADD ? "add" : "modify", want,
+                ok ? "accepted" : "REFUSED", err, (void *)trayIcon[0], (void *)trayIcon[1], (void *)shell, (unsigned long)hr, rc.left, rc.top, rc.right, rc.bottom);
+        }
+        if (ok) { trayShown = want; trayFails = 0; } else ++trayFails;
+    }
+}
+
+static void lock_toggle(void)
+{
+    HKEY k;
+    DWORD now = reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1), next = now ? 0 : 1;
+    LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, AUTOROT_KEY, 0, KEY_SET_VALUE, &k);
+    if (rc == ERROR_SUCCESS) { rc = RegSetValueExW(k, L"Enable", 0, REG_DWORD, (const BYTE *)&next, sizeof(next)); RegCloseKey(k); }
+    logf_("rotation lock toggled from the icon: Enable %lu -> %lu (result %ld)", now, next, rc);
+}
+
+/* ---- agent ---- */
+static BOOL dirty = TRUE, displayOn = TRUE;
+static int lastSet = -1, pendingDefault, defaultTries, rotCand = -1, rotCount;
+static ULONGLONG lastChange, setChangeAt, nextPoll, nextSample, errSince;
+static LONG lastErr;
+static ULONGLONG zeroSince, zeroLast; /* 1.0.3: zero-path episode */
+static int zeroTries, zeroChecked, zeroNote;
+static ULONGLONG rotCheckAt; /* 1.0.5: when to compare the inner panel's rotation with the database after an unfold */
+static int rotCheckArm;
+#define ROTCHECK_MS 700     /* 1.0.5: after "default in place", so Windows' own rotation handling has run first */
+#define FLAT_G 0.8          /* 1.0.5: |gravity along the screen normal| at or above this: the phone gives no orientation */
+
+static void save_set(int set)
+{
+    HKEY k;
+    DWORD v = (DWORD)set;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, STATE_KEY, 0, NULL, REG_OPTION_VOLATILE, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    RegSetValueExW(k, L"LastSet", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    RegCloseKey(k);
+}
+
+static const char *op_name(int op)
+{
+    switch (op) {
+    case 1: return "SDC_TOPOLOGY_INTERNAL";
+    case 2: return "inner path";
+    case 4: return "cover path";
+    case 5: return "SDC_TOPOLOGY_EXTERNAL";
+    case 7: return "cover GDI attach";
+    case 8: return "inner GDI attach";
+    case 9: return "external only";
+    case 10: return "inner + external";
+    }
+    return "?";
+}
+
+/* 1.0.4: once per zero-path episode, what QDC_ALL_PATHS lists (s<source>>t<target>, A active, v available, panel by monitor
+ * name): the evidence for "does Windows still see the cover target" when nothing is lit. */
+static void dump_paths(void)
+{
+    ALLPATHS q;
+    char text[420];
+    size_t used = 0;
+    UINT32 i;
+    LONG rc = query_all(&q);
+    text[0] = 0;
+    if (rc != ERROR_SUCCESS) { logf_("path list: %s error %ld (size query %u/%u, passed %u/%u)", query_call_name(q.call), rc, q.sizeP, q.sizeM, q.passP, q.passM); return; }
+    for (i = 0; i < q.np && i < 12; ++i) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tn;
+        const char *tag = "-";
+        ZeroMemory(&tn, sizeof(tn));
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tn.header.size = sizeof(tn);
+        tn.header.adapterId = q.paths[i].targetInfo.adapterId;
+        tn.header.id = q.paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tn.header) == ERROR_SUCCESS) {
+            CharUpperBuffW(tn.monitorDevicePath, (DWORD)wcsnlen(tn.monitorDevicePath, ARRAYSIZE(tn.monitorDevicePath)));
+            tag = wcsstr(tn.monitorDevicePath, L"#QJQ0660#") ? "inner" : wcsstr(tn.monitorDevicePath, L"#QJQ0661#") ? "cover" : tn.monitorDevicePath[0] ? "other" : "noname";
+        } else tag = "noinfo";
+        if (SUCCEEDED(StringCchPrintfA(text + used, ARRAYSIZE(text) - used, " s%u>t%u%s%s:%s", q.paths[i].sourceInfo.id, q.paths[i].targetInfo.id,
+                (q.paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE) ? "A" : "", q.paths[i].targetInfo.targetAvailable ? "v" : "", tag)))
+            used = strlen(text);
+    }
+    logf_("path list: %u paths, %u modes (size query %u/%u, passed %u/%u):%s", q.np, q.nm, q.sizeP, q.sizeM, q.passP, q.passM, text);
+    query_free(&q);
+}
+
+/* 1.0.3/1.0.4 zero-path recovery. fold4/fold5: folded from "PC screen only", the miniport disconnects the inner panel and
+ * Windows commits a configuration with no path, kept until the unfold. In that state QDC_ALL_PATHS failed (1.0.1: 87, 1.0.3:
+ * 122, the size query saying 0/0), so 1.0.3's recovery, which needed a working query, never ran. Here the empty state is
+ * entered either way: query ok with no active path, or query failing with QDC_ONLY_ACTIVE_PATHS counting 0 (or failing too).
+ * Which panels are connected comes from the list and from the present monitor devices (Plug and Play). After ZERO_SETTLE_MS
+ * the panel the policy wants is lit, every attempt journaled:
+ *   inner connected: SDC_TOPOLOGY_INTERNAL, inner path, inner GDI attach, in turn;
+ *   else the cover:  cover path (listed or known, source 1 -> target 1), SDC_TOPOLOGY_EXTERNAL, cover GDI attach, in turn.
+ * Other monitors do not stop it: with nothing lit there is no choice to keep. */
+static void zero_path(const DISPLAYS *d, ULONGLONG now)
+{
+    static const int innerOps[3] = { 1, 2, 8 }, coverOps[3] = { 4, 5, 7 };
+    BOOL pi = FALSE, pc = FALSE, inner, cover;
+    LONG rcA = ERROR_SUCCESS;
+    int act = d->error ? active_count(&rcA) : 0;
+    CONFIGRET cm;
+    nextPoll = now; /* keep looking every tick while it lasts */
+    if (act > 0) { /* the query failed although something is lit: not the empty state */
+        if (!zeroNote) { zeroNote = 1; logf_("display query failing with %d active paths (QDC_ONLY_ACTIVE_PATHS): no recovery", act); }
+        return;
+    }
+    cm = monitors_present(&pi, &pc);
+    inner = d->inner.present || pi;
+    cover = d->cover.present || pc;
+    if (!zeroSince) {
+        zeroSince = now; zeroLast = 0; zeroTries = 0; zeroChecked = 0;
+        logf_("no active path (display query %s): listed inner %d cover %d others %d; present monitors inner %d cover %d (cfgmgr %lu); "
+            "QDC_ONLY_ACTIVE_PATHS %d (result %ld); known paths inner %d cover %d", d->error ? "failing" : "ok", d->inner.present, d->cover.present,
+            d->others, pi, pc, (unsigned long)cm, act, rcA, known[0].valid, known[1].valid);
+        dump_paths();
+    }
+    if (!(inner || cover) || !p_topology || zeroTries >= ZERO_TRIES || now - zeroSince < ZERO_SETTLE_MS || now - zeroLast < ZERO_GAP_MS ||
+            now - lastChange < 300)
+        return;
+    {
+        int op = inner ? innerOps[zeroTries % 3] : coverOps[zeroTries % 3];
+        LONG rc;
+        if (!inner && !zeroChecked) { zeroChecked = 1; (void)display_call(6, NULL, 0); }
+        rc = display_call(op, NULL, 0);
+        ++zeroTries;
+        zeroLast = lastChange = GetTickCount64();
+        logf_("zero-path recovery try %d of %d: %s result %ld, %llu ms into the episode", zeroTries, ZERO_TRIES, op_name(op), rc, zeroLast - zeroSince);
+        if (rc != ERROR_SUCCESS && zeroTries == ZERO_TRIES) logf_("zero-path recovery: no tries left in this episode");
+    }
+}
+
+/* 1.0.5: the inner panel's rotation in the database entry of the current configuration (QDC_DATABASE_CURRENT), as DMDO_*
+ * (CCD rotation 1..4 = DMDO 0..3, as the cover shows: DMDO_90 set by this agent reads back as ROTATE90); -1 if none. */
+static int db_inner_orientation(LONG *rc)
+{
+    UINT32 np = 0, nm = 0, i;
+    DISPLAYCONFIG_PATH_INFO *p;
+    DISPLAYCONFIG_MODE_INFO *m;
+    DISPLAYCONFIG_TOPOLOGY_ID topo = DISPLAYCONFIG_TOPOLOGY_INTERNAL;
+    int out = -1;
+    *rc = GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &np, &nm);
+    if (*rc != ERROR_SUCCESS || !known[0].valid) return -1;
+    if (np < Q2Q_QDC_FLOOR_PATHS) np = Q2Q_QDC_FLOOR_PATHS;
+    if (nm < Q2Q_QDC_FLOOR_MODES) nm = Q2Q_QDC_FLOOR_MODES;
+    p = (DISPLAYCONFIG_PATH_INFO *)calloc(np, sizeof(*p));
+    m = (DISPLAYCONFIG_MODE_INFO *)calloc(nm, sizeof(*m));
+    if (!p || !m) { free(p); free(m); *rc = ERROR_OUTOFMEMORY; return -1; }
+    *rc = QueryDisplayConfig(QDC_DATABASE_CURRENT, &np, p, &nm, m, &topo);
+    for (i = 0; *rc == ERROR_SUCCESS && i < np; ++i) {
+        const DISPLAYCONFIG_PATH_TARGET_INFO *t = &p[i].targetInfo, *k = &known[0].path.targetInfo;
+        if (t->adapterId.LowPart != k->adapterId.LowPart || t->adapterId.HighPart != k->adapterId.HighPart || t->id != k->id) continue;
+        if (t->rotation >= DISPLAYCONFIG_ROTATION_IDENTITY && t->rotation <= DISPLAYCONFIG_ROTATION_ROTATE270) out = (int)t->rotation - 1;
+        break;
+    }
+    free(p); free(m);
+    return out;
+}
+
+/* 1.0.5, once per unfold after the default "inner only" is in place. fold6: unfolding from Extend, Windows restores the Extend
+ * entry of the pair, whose inner rotation is 90 degrees (saved 2026-11-27, still in the fold5 and fold6 hives); after
+ * SDC_TOPOLOGY_INTERNAL the inner panel stayed at 90 degrees, while the database entry of that configuration holds 0 degrees
+ * (fold4 and fold5 ended at 0). A live rotation that differs from the database is a temporary one (auto-rotation's own
+ * rotations are not saved: the Extend entry kept 90 degrees although Extend showed 0 in fold5/fold6). When the phone gives no
+ * orientation (lying flat, or no accelerometer) and rotation is not locked, nothing else sets the inner panel right, so the
+ * agent sets the database rotation, once. Upright, Windows' auto-rotation decides; locked, the user's choice is kept. */
+static int innerSeen = -1;
+static ULONGLONG nextSeen; /* 1.0.6: the inner panel's orientation while the phone was last open and settled */
+
+/* 1.0.6 (replaces the 1.0.5 comparison with the database, which fold7 showed to be useless: after SDC_TOPOLOGY_INTERNAL the
+ * database entry itself holds the 90 degrees of the Extend transient). Once per unfold, after the default is in place, the
+ * inner panel gets the orientation it should have: from the accelerometer when the phone is tilted enough to tell (the reading
+ * is already in the inner panel's frame; same rule as the cover), otherwise, or when rotation is locked, the orientation it had
+ * before the fold. Windows does not re-decide by itself here: it keeps whatever the restored configuration carried. */
+static void inner_rotation_check(const DISPLAYS *d)
+{
+    LONG rcDb = ERROR_SUCCESS, rc;
+    int cur = current_orientation(d->inner.gdi), db = db_inner_orientation(&rcDb), base, want;
+    BOOL locked = reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0;
+    double w[3] = { 0, 0, 0 };
+    BOOL got = acc_read(w);
+    if (cur < 0) { logf_("inner rotation after unfold: current orientation unreadable"); return; }
+    base = innerSeen >= 0 ? innerSeen : cur;
+    want = (locked || !got) ? base : orientation_for(w, base);
+    if (want == cur) {
+        logf_("inner rotation after unfold: current %d is right (before the fold %d, database %d, locked %d, sensor %d gW=%.3f,%.3f,%.3f)", cur, innerSeen, db,
+            locked, got, w[0], w[1], w[2]);
+        return;
+    }
+    rc = display_call(3, d->inner.gdi, (DWORD)want);
+    lastChange = GetTickCount64();
+    logf_("inner rotation after unfold: %d -> %d result %ld (before the fold %d, database %d, locked %d, sensor %d gW=%.3f,%.3f,%.3f)", cur, want, rc, innerSeen,
+        db, locked, got, w[0], w[1], w[2]);
+}
+
+/* 1.0.7 (diagnostic): what Windows itself thinks around an unfold. Simple device orientation (Windows' own aggregate sensor:
+ * 0 not rotated, 1 90 CCW, 2 180, 3 270 CCW, 4 face up, 5 face down; -1 no reading), GetAutoRotationState, LastOrientation, the
+ * inner panel's live orientation and the accelerometer: one line every 500 ms for 8 s after each unfold. */
+static ISensor *simple;
+static ULONGLONG diagUntil, diagNext;
+static int simple_read(void)
+{
+    ISensorDataReport *rep = NULL;
+    PROPVARIANT v;
+    int out = -1;
+    if (!simple) {
+        ISensorManager *mgr = NULL;
+        ISensorCollection *col = NULL;
+        ULONG count = 0;
+        if (FAILED(CoCreateInstance(&CLSID_SensorManager, NULL, CLSCTX_INPROC_SERVER, &IID_ISensorManager, (void **)&mgr))) return -1;
+        if (SUCCEEDED(ISensorManager_GetSensorsByType(mgr, &SENSOR_TYPE_AGGREGATED_SIMPLE_DEVICE_ORIENTATION, &col)) && col &&
+                SUCCEEDED(ISensorCollection_GetCount(col, &count)) && count) (void)ISensorCollection_GetAt(col, 0, &simple);
+        if (col) ISensorCollection_Release(col);
+        ISensorManager_Release(mgr);
+        if (!simple) return -1;
+    }
+    if (FAILED(ISensor_GetData(simple, &rep)) || !rep) { ISensor_Release(simple); simple = NULL; return -1; }
+    PropVariantInit(&v);
+    if (SUCCEEDED(ISensorDataReport_GetSensorValue(rep, &SENSOR_DATA_TYPE_SIMPLE_DEVICE_ORIENTATION, &v)) && (v.vt == VT_UI4 || v.vt == VT_I4)) out = (int)v.ulVal;
+    PropVariantClear(&v);
+    ISensorDataReport_Release(rep);
+    return out;
+}
+
+static void unfold_watch(const DISPLAYS *d, const char *what)
+{
+    double w[3] = { 0, 0, 0 };
+    AR_STATE ar = (AR_STATE)0;
+    BOOL arOk = GetAutoRotationState(&ar), got = acc_read(w);
+    logf_("unfold watch (%s): inner %s orientation %d, cover %s, simple orientation %d, AR %s0x%x, LastOrientation %lu, Enable %lu, sensor %d gW=%.3f,%.3f,%.3f", what,
+        d->inner.active ? "active" : "inactive", d->inner.active ? current_orientation(d->inner.gdi) : -1, d->cover.active ? "active" : "inactive", simple_read(),
+        arOk ? "" : "(failed) ", (unsigned)ar, reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"LastOrientation", 99), reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 99),
+        got, w[0], w[1], w[2]);
+}
+
+static void agent_tick(void)
+{
+    ULONGLONG now = GetTickCount64();
+    DISPLAYS d;
+    int set;
+    if (!dirty && now < nextPoll && !pendingDefault && lastSet != 2 && !rotCheckAt && now >= diagUntil) return;
+    if (dirty || now >= nextPoll || pendingDefault) {
+        dirty = FALSE;
+        nextPoll = now + 1000;
+    }
+    query_displays(&d);
+    if (d.error) {
+        /* fold3-fold5: with no active path at all (folded from "PC screen only") the query fails (87 in 1.0.1, 122 in 1.0.3).
+         * 1.0.4: that is the empty state too, handled by the zero-path recovery (it checks with QDC_ONLY_ACTIVE_PATHS first). */
+        if (d.error != lastErr) {
+            logf_("display query error %ld from %s (size query %u paths %u modes, passed %u/%u; last set %d)", d.error, query_call_name(d.call), d.sizeP,
+                d.sizeM, d.passP, d.passM, lastSet);
+            lastErr = d.error; errSince = now;
+        }
+        zero_path(&d, now);
+        return;
+    }
+    if (lastErr) { logf_("display query works again after %llu ms", now - errSince); lastErr = 0; zeroNote = 0; }
+    set = (d.inner.present ? 1 : 0) | (d.cover.present ? 2 : 0) | (d.others ? 4 : 0);
+    tray_set(p_tray && set == 2 && d.cover.active ? (reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0 ? 1 : 0) : -1);
+    if (set != lastSet) {
+        read_params();
+        logf_("panel set %d -> %d (inner %s%s, cover %s%s, others %d, %d active; External %lu)", lastSet, set, d.inner.present ? "connected" : "absent",
+            d.inner.active ? "+active" : "", d.cover.present ? "connected" : "absent", d.cover.active ? "+active" : "", d.others, d.othersActive,
+            (unsigned long)p_external);
+        rotCheckArm = lastSet == 2 && set == 3; /* 1.0.5: an unfold */
+        if (rotCheckArm) { diagUntil = now + 8000; diagNext = now + 500; unfold_watch(&d, "set change"); } /* 1.0.7 */
+        rotCheckAt = 0;
+        lastSet = set;
+        save_set(set);
+        setChangeAt = now;
+        lastChange = now;
+        pendingDefault = ((set == 3 && p_topology) || (p_topology && ext_policy(set, p_external))) ? 1 : 0; /* 1.2.0: sets 6/7 */
+        defaultTries = 0;
+        rotCand = -1; rotCount = 0;
+        if (!d.active) zeroSince = 0; /* 1.0.3: a new set still without a path starts a new episode (fresh tries) */
+    }
+    /* 1.0.3/1.0.4 zero-path recovery (see zero_path): nothing lit at all */
+    if (!d.active) { zero_path(&d, now); return; }
+    if (zeroSince) {
+        logf_("active path back %llu ms into the episode (%d recovery tries; inner %s, cover %s)", now - zeroSince, zeroTries,
+            d.inner.active ? "active" : "inactive", d.cover.active ? "active" : "inactive");
+        zeroSince = 0;
+    }
+    if (set == 3 && p_topology && now - setChangeAt < ENFORCE_MS && now - lastChange >= SETTLE_MS) {
+        if (d.cover.active || !d.inner.active) {
+            if (defaultTries < 6) {
+                int op = (defaultTries & 1) ? 2 : 1;
+                LONG rc = display_call(op, NULL, 0);
+                ++defaultTries;
+                lastChange = GetTickCount64();
+                logf_("default applied (%s) result %ld, try %d, %llu ms after the set change", op == 1 ? "SDC_TOPOLOGY_INTERNAL" : "inner path only", rc,
+                    defaultTries, lastChange - setChangeAt);
+            }
+        } else if (pendingDefault) {
+            pendingDefault = 0;
+            logf_("default in place: inner only, %llu ms after the set change", now - setChangeAt);
+            if (rotCheckArm) { rotCheckArm = 0; rotCheckAt = now + ROTCHECK_MS; } /* 1.0.5 */
+        }
+    } else if (p_topology && ext_policy(set, p_external) && now - setChangeAt < ENFORCE_MS && now - lastChange >= SETTLE_MS) {
+        /* 1.2.0: folded or open with an external monitor (see the header) */
+        int pol = ext_policy(set, p_external);
+        BOOL ok = d.cover.active == FALSE && d.othersActive > 0 && (pol == 1 ? !d.inner.active : d.inner.active);
+        if (!ok) {
+            if (defaultTries < 6) {
+                LONG rc = display_call(pol == 1 ? 9 : 10, NULL, 0);
+                ++defaultTries;
+                lastChange = GetTickCount64();
+                logf_("external default applied (%s) result %ld, try %d, %llu ms after the set change", pol == 1 ? "external only" : "inner + external", rc,
+                    defaultTries, lastChange - setChangeAt);
+            }
+        } else if (pendingDefault) {
+            pendingDefault = 0;
+            logf_("default in place: %s, %llu ms after the set change", pol == 1 ? "external only" : "inner + external", now - setChangeAt);
+        }
+    } else if (pendingDefault && now - setChangeAt >= ENFORCE_MS) {
+        pendingDefault = 0;
+        logf_("default window over (inner %s, cover %s, others active %d)", d.inner.active ? "active" : "inactive", d.cover.active ? "active" : "inactive",
+            d.othersActive);
+    }
+    if (diagUntil && now < diagUntil && now >= diagNext) { diagNext = now + 500; unfold_watch(&d, "every 500 ms"); } /* 1.0.7 */
+    /* 1.0.6: remember the inner panel's orientation while open and settled (not during the seconds after a set change) */
+    if ((set & 1) && d.inner.active && !rotCheckArm && !rotCheckAt && now - setChangeAt >= ENFORCE_MS && now >= nextSeen) {
+        int o = current_orientation(d.inner.gdi);
+        nextSeen = now + 1000;
+        if (o >= 0 && o != innerSeen) { innerSeen = o; }
+    }
+    if (rotCheckAt && now >= rotCheckAt) { /* 1.0.5: once per unfold, after the default */
+        rotCheckAt = 0;
+        if (set == 3 && d.inner.active && !d.cover.active) { unfold_watch(&d, "before the check"); inner_rotation_check(&d); unfold_watch(&d, "after the check"); }
+    }
+    /* folded with the cover panel left without a path (the pair was "PC screen only"): Windows does not light it by itself */
+    if (set == 2 && !d.cover.active && p_topology && now - lastChange >= 150 && defaultTries < 6) {
+        int op = (defaultTries & 1) ? 4 : 1;
+        LONG rc = display_call(op, NULL, 0);
+        ++defaultTries;
+        lastChange = GetTickCount64();
+        logf_("cover panel lit (%s) result %ld, try %d, %llu ms after the set change", op == 1 ? "SDC_TOPOLOGY_INTERNAL" : "cover path on", rc, defaultTries,
+            lastChange - setChangeAt);
+        return;
+    }
+    if (set == 2 && d.cover.active && displayOn && p_covbr) cover_brightness(now); /* 1.1.0 */
+    else if (covbrSent >= 0 || als) { covbrSent = -1; als_close(); }
+    /* folded: only the cover panel is connected */
+    if (set == 2 && d.cover.active && displayOn && p_rotation) {
+        double w[3], c[3];
+        int cur = current_orientation(d.cover.gdi), want;
+        BOOL locked = reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0;
+        if (cur < 0 || !acc_read(w)) return;
+        cover_frame(w, p_frame, c);
+        want = orientation_for(c, cur);
+        if (now >= nextSample) {
+            nextSample = now + 5000;
+            logf_("folded sample gW=%.3f,%.3f,%.3f gC=%.3f,%.3f,%.3f orientation %d wanted %d locked %d", w[0], w[1], w[2], c[0], c[1], c[2], cur, want, locked);
+        }
+        if (locked || want == cur) { rotCand = -1; rotCount = 0; return; }
+        if (want != rotCand) { rotCand = want; rotCount = 1; return; }
+        if (++rotCount < 3) return;
+        {
+            LONG rc = display_call(3, d.cover.gdi, (DWORD)want);
+            logf_("cover rotation %d -> %d result %ld (gC=%.3f,%.3f,%.3f)", cur, want, rc, c[0], c[1], c[2]);
+            rotCand = -1; rotCount = 0;
+            lastChange = GetTickCount64();
+        }
+    } else if (acc && set != 2) acc_close();
+}
+
+static LRESULT CALLBACK agent_wnd(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    switch (m) {
+    case WM_DISPLAYCHANGE:
+    case WM_DEVICECHANGE:
+        dirty = TRUE;
+        lastChange = GetTickCount64();
+        return m == WM_DEVICECHANGE ? TRUE : 0;
+    case WM_POWERBROADCAST:
+        if (wp == PBT_POWERSETTINGCHANGE && lp) {
+            const POWERBROADCAST_SETTING *s = (const POWERBROADCAST_SETTING *)lp;
+            if (IsEqualGUID(&s->PowerSetting, &Q2Q_CONSOLE_DISPLAY_STATE) && s->DataLength >= sizeof(DWORD)) {
+                displayOn = *(const DWORD *)s->Data != 0;
+                dirty = TRUE;
+            }
+        }
+        return TRUE;
+    case WM_TRAY:
+        if (trayMsgs < 40) { ++trayMsgs; logf_("tray message: event 0x%lx wparam 0x%llx", (unsigned long)LOWORD(lp), (unsigned long long)wp); } /* 1.0.7 */
+        if (LOWORD(lp) == WM_LBUTTONUP) { lock_toggle(); dirty = TRUE; agent_tick(); }
+        return 0;
+    case WM_TIMER:
+        agent_tick();
+        return 0;
+    case WM_ENDSESSION:
+    case WM_CLOSE:
+        PostQuitMessage(0);
+        return 0;
+    }
+    if (taskbarCreated && m == taskbarCreated) { logf_("TaskbarCreated received (icon state was %d)", trayShown); trayShown = -1; dirty = TRUE; return 0; } /* explorer restarted: add the icon again */
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+static int agent_main(void)
+{
+    WNDCLASSW wc;
+    HWND w;
+    MSG msg;
+    HANDLE one;
+    role = "agent";
+    read_params();
+    one = CreateMutexW(NULL, FALSE, L"Local\\Q2qFoldAgent");
+    if (!one || GetLastError() == ERROR_ALREADY_EXISTS) { logf_("another agent runs in this session: exit"); return 0; }
+    if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) logf_("CoInitializeEx failed");
+    lastSet = (int)reg_dword(HKEY_LOCAL_MACHINE, STATE_KEY, L"LastSet", (DWORD)-1);
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = agent_wnd;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"Q2qFoldAgent";
+    if (!RegisterClassW(&wc)) { logf_("RegisterClass failed %lu", GetLastError()); return 1; }
+    w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"q2qfold", WS_POPUP, 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
+    if (!w) { logf_("CreateWindow failed %lu", GetLastError()); return 1; }
+    RegisterPowerSettingNotification(w, &Q2Q_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+    agentWnd = w;
+    /* the shell runs at a lower integrity level than this agent: let exactly these two messages through */
+    taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    ChangeWindowMessageFilterEx(w, WM_TRAY, MSGFLT_ALLOW, NULL);
+    if (taskbarCreated) ChangeWindowMessageFilterEx(w, taskbarCreated, MSGFLT_ALLOW, NULL);
+    logf_("agent started session %lu, last set %d, Topology %lu Rotation %lu CoverFrame %lu", WTSGetActiveConsoleSessionId(), lastSet, p_topology, p_rotation, p_frame);
+    SetTimer(w, 1, TICK_MS, NULL);
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    tray_set(-1);
+    acc_close();
+    CoUninitialize();
+    logf_("agent ends");
+    return 0;
+}
+
+static int state_main(void)
+{
+    DISPLAYS d;
+    double w[3] = { 0 }, c[3] = { 0 };
+    BOOL got;
+    read_params();
+    p_log = 0;
+    (void)CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    query_displays(&d);
+    printf("query error %ld (%s) inner present %d active %d [%ls] cover present %d active %d [%ls] others %d active paths %d of %u (size query %u/%u, passed %u/%u)\n",
+        d.error, d.error ? query_call_name(d.call) : "-", d.inner.present, d.inner.active, d.inner.gdi, d.cover.present, d.cover.active, d.cover.gdi,
+        d.others, d.active, d.paths, d.sizeP, d.sizeM, d.passP, d.passM);
+    {
+        BOOL pi, pc;
+        LONG rcA;
+        int act = active_count(&rcA);
+        CONFIGRET cm = monitors_present(&pi, &pc);
+        printf("present monitors inner %d cover %d (cfgmgr %lu); QDC_ONLY_ACTIVE_PATHS %d (result %ld); known inner %d [%ls] cover %d [%ls]\n", pi, pc,
+            (unsigned long)cm, act, rcA, known[0].valid, known[0].gdi, known[1].valid, known[1].gdi);
+    }
+    printf("orientation inner %d cover %d\n", current_orientation(d.inner.gdi), current_orientation(d.cover.gdi));
+    accNextOpen = 0;
+    got = acc_read(w);
+    if (got) { Sleep(300); got = acc_read(w); }
+    cover_frame(w, p_frame, c);
+    printf("accelerometer %d gW=%.3f,%.3f,%.3f gC=%.3f,%.3f,%.3f cover orientation wanted %d\n", got, w[0], w[1], w[2], c[0], c[1], c[2], orientation_for(c, -1));
+    printf("AutoRotation Enable %lu, Topology %lu Rotation %lu CoverFrame %lu LastSet %ld\n", reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 99), p_topology,
+        p_rotation, p_frame, (long)reg_dword(HKEY_LOCAL_MACHINE, STATE_KEY, L"LastSet", (DWORD)-1));
+    return 0;
+}
+
+/* ---- service ---- */
+static SERVICE_STATUS_HANDLE svcHandle;
+static SERVICE_STATUS svcStatus;
+static HANDLE svcStop, svcSession, agentProcess, agentJob;
+static DWORD agentSession = 0xFFFFFFFF;
+
+static void svc_report(DWORD state, DWORD exitCode)
+{
+    svcStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    svcStatus.dwCurrentState = state;
+    svcStatus.dwWin32ExitCode = exitCode;
+    svcStatus.dwControlsAccepted = state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE : 0;
+    SetServiceStatus(svcHandle, &svcStatus);
+}
+
+static DWORD WINAPI svc_ctrl(DWORD control, DWORD type, LPVOID data, LPVOID context)
+{
+    (void)type; (void)data; (void)context;
+    switch (control) {
+    case SERVICE_CONTROL_STOP:
+    case SERVICE_CONTROL_SHUTDOWN:
+        svc_report(SERVICE_STOP_PENDING, NO_ERROR);
+        SetEvent(svcStop);
+        return NO_ERROR;
+    case SERVICE_CONTROL_SESSIONCHANGE:
+        SetEvent(svcSession);
+        return NO_ERROR;
+    case SERVICE_CONTROL_INTERROGATE:
+        return NO_ERROR;
+    }
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+static void agent_kill(void)
+{
+    if (agentProcess) {
+        TerminateProcess(agentProcess, 0);
+        WaitForSingleObject(agentProcess, 3000);
+        CloseHandle(agentProcess);
+        agentProcess = NULL;
+    }
+    agentSession = 0xFFFFFFFF;
+}
+
+static void enable_privilege(const WCHAR *name)
+{
+    HANDLE t;
+    TOKEN_PRIVILEGES tp;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &t)) return;
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (LookupPrivilegeValueW(NULL, name, &tp.Privileges[0].Luid)) AdjustTokenPrivileges(t, FALSE, &tp, 0, NULL, NULL);
+    CloseHandle(t);
+}
+
+static DWORD agent_start(DWORD session)
+{
+    HANDLE self = NULL, token = NULL;
+    WCHAR exe[MAX_PATH], cmd[MAX_PATH + 32], desktop[] = L"winsta0\\default";
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD err = NO_ERROR, n;
+    n = GetModuleFileNameW(NULL, exe, ARRAYSIZE(exe));
+    if (!n || n >= ARRAYSIZE(exe)) return ERROR_INSUFFICIENT_BUFFER;
+    if (FAILED(StringCchPrintfW(cmd, ARRAYSIZE(cmd), L"\"%s\" --agent", exe))) return ERROR_INSUFFICIENT_BUFFER;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &self)) return GetLastError();
+    if (!DuplicateTokenEx(self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &token)) err = GetLastError();
+    CloseHandle(self);
+    if (err) return err;
+    if (!SetTokenInformation(token, TokenSessionId, &session, sizeof(session))) { err = GetLastError(); CloseHandle(token); return err; }
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.lpDesktop = desktop;
+    if (!CreateProcessAsUserW(token, exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi)) err = GetLastError();
+    CloseHandle(token);
+    if (err) return err;
+    if (agentJob) AssignProcessToJobObject(agentJob, pi.hProcess);
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    agentProcess = pi.hProcess;
+    agentSession = session;
+    return NO_ERROR;
+}
+
+static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit;
+    DWORD lastError = 0xFFFFFFFF, fails = 0;
+    (void)argc; (void)argv;
+    svcHandle = RegisterServiceCtrlHandlerExW(SVC_NAME, svc_ctrl, NULL);
+    if (!svcHandle) return;
+    svcStop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    svcSession = CreateEventW(NULL, FALSE, FALSE, NULL);
+    read_params();
+    enable_privilege(L"SeTcbPrivilege");
+    enable_privilege(L"SeAssignPrimaryTokenPrivilege");
+    enable_privilege(L"SeIncreaseQuotaPrivilege");
+    agentJob = CreateJobObjectW(NULL, NULL);
+    if (agentJob) {
+        ZeroMemory(&limit, sizeof(limit));
+        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(agentJob, JobObjectExtendedLimitInformation, &limit, sizeof(limit));
+    }
+    svc_report(SERVICE_RUNNING, NO_ERROR);
+    logf_("service started");
+    for (;;) {
+        HANDLE waits[3];
+        DWORD count = 2, session = WTSGetActiveConsoleSessionId(), w;
+        if (agentProcess && (WaitForSingleObject(agentProcess, 0) == WAIT_OBJECT_0 || session != agentSession)) {
+            logf_("agent of session %lu gone or console session now %lu", agentSession, session);
+            agent_kill();
+        }
+        if (!agentProcess && session != 0xFFFFFFFF) {
+            DWORD err = agent_start(session);
+            if (err != lastError) { logf_("agent start in session %lu: error %lu", session, err); lastError = err; }
+            fails = err ? fails + 1 : 0;
+        }
+        waits[0] = svcStop; waits[1] = svcSession;
+        if (agentProcess) waits[count++] = agentProcess;
+        w = WaitForMultipleObjects(count, waits, FALSE, agentProcess ? 30000 : (fails > 5 ? 10000 : 2000));
+        if (w == WAIT_OBJECT_0) break;
+        if (w == WAIT_OBJECT_0 + 2) Sleep(1000); /* agent ended by itself: do not spin */
+    }
+    agent_kill();
+    if (agentJob) CloseHandle(agentJob);
+    logf_("service stopped");
+    svc_report(SERVICE_STOPPED, NO_ERROR);
+}
+
+int wmain(int argc, WCHAR **argv)
+{
+    static SERVICE_TABLE_ENTRYW table[] = { { (LPWSTR)SVC_NAME, svc_main }, { NULL, NULL } };
+    if (argc > 1 && !wcscmp(argv[1], L"--agent")) return agent_main();
+    if (argc > 1 && !wcscmp(argv[1], L"--state")) return state_main();
+    if (argc > 1 && !wcscmp(argv[1], L"--self-test")) {
+        /* host test of the pure functions: frame and orientation choice */
+        static const struct { double w[3]; DWORD frame; int cur, want; } t[] = {
+            { { 1, 0, 0 }, 0, -1, DMDO_DEFAULT },   /* cover upright (hinge vertical, top up): gW.x = +1 */
+            { { -1, 0, 0 }, 0, -1, DMDO_180 },
+            { { 0, -1, 0 }, 0, -1, DMDO_270 },     /* inner native landscape up: cover lies on its side (1.0.8 sign) */
+            { { 0, 1, 0 }, 0, -1, DMDO_90 },
+            { { 0, -1, 0 }, 1, -1, DMDO_90 },      /* IMU in the cover half: the two landscapes swap */
+            { { 0.03, -0.995, -0.37 }, 0, -1, DMDO_270 }, /* 1.0.8: user test sample gC=-0.995,-0.030 (1.0.7 set DMDO_90) */
+            { { 1, 0, 0 }, 1, -1, DMDO_DEFAULT },
+            { { 1, 0, 0 }, 2, -1, DMDO_180 },
+            { { 0.1, 0.1, -0.99 }, 0, DMDO_90, DMDO_90 }, /* flat: keep */
+            { { 0.6, -0.5, 0.2 }, 0, DMDO_90, DMDO_90 },  /* near the diagonal: keep */
+            { { 0.9, -0.3, 0.2 }, 0, DMDO_90, DMDO_DEFAULT },
+        };
+        /* 1.0.3: path choice. QDC_ALL_PATHS lists a panel behind every source; the miniport takes source N -> target N only. */
+        static const struct { UINT32 src[3], tgt[3]; int n; BOOL other; int want; } p[] = {
+            { { 0, 1 }, { 1, 1 }, 2, FALSE, 1 },     /* cover behind source 0 first: take source 1 */
+            { { 0, 1 }, { 1, 1 }, 2, TRUE, 0 },      /* the check takes the other pairing */
+            { { 0, 1 }, { 0, 0 }, 2, FALSE, 0 },     /* inner: source 0 */
+            { { 1 }, { 1 }, 1, TRUE, -1 },           /* no other pairing listed */
+            { { 0 }, { 1 }, 1, FALSE, 0 },           /* only a mismatched one: still tried */
+            { { 0 }, { 0 }, 0, FALSE, -1 },          /* no candidate */
+        };
+        int i, bad = 0;
+        /* 1.1.0: cover level */
+        if (cover_level_for(40, FALSE, 500) != 40 || cover_level_for(40, TRUE, -1) != 40 || cover_level_for(50, TRUE, 0) != 8 ||
+                cover_level_for(50, TRUE, 9) != 31 || cover_level_for(50, TRUE, 100000) != 100 || cover_level_for(0, TRUE, 0) != 5) {
+            printf("cover level curve: unexpected\n"); ++bad;
+        }
+        for (i = 0; i < (int)ARRAYSIZE(t); ++i) {
+            double c[3];
+            int got;
+            cover_frame(t[i].w, t[i].frame, c);
+            got = orientation_for(c, t[i].cur);
+            if (got != t[i].want) { printf("case %d: got %d want %d\n", i, got, t[i].want); ++bad; }
+        }
+        for (i = 0; i < (int)ARRAYSIZE(p); ++i) {
+            int got = pick_candidate(p[i].src, p[i].tgt, p[i].n, p[i].other);
+            if (got != p[i].want) { printf("path case %d: got %d want %d\n", i, got, p[i].want); ++bad; }
+        }
+        /* 1.2.0: external policy */
+        if (ext_policy(6, 3) != 1 || ext_policy(7, 3) != 2 || ext_policy(6, 2) != 0 || ext_policy(7, 1) != 0 || ext_policy(6, 0) != 0 ||
+                ext_policy(2, 3) != 0 || ext_policy(3, 3) != 0 || ext_policy(4, 3) != 0 || ext_policy(5, 3) != 0) {
+            printf("external policy: unexpected\n"); ++bad;
+        }
+        printf("self-test %s (%d cases)\n", bad ? "FAILED" : "ok", (int)(ARRAYSIZE(t) + ARRAYSIZE(p) + 2));
+        return bad ? 1 : 0;
+    }
+    if (!StartServiceCtrlDispatcherW(table)) {
+        printf("q2qfold: Win32 service Q2qFold; --agent, --state and --self-test are the other modes (error %lu)\n", GetLastError());
+        return 1;
+    }
+    return 0;
+}

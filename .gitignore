@@ -12,3 +12,7 @@
 
 __pycache__/
 *.pyc
+
+# Generated from your own firmware by tools/gen_kmd_firmware.py (Qualcomm firmware is not redistributed)
+/drivers/src/q2qa660/fw_*.inc
+/drivers/src/q2qa660/out/

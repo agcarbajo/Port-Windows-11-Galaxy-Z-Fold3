@@ -1,0 +1,47 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Q2Q%
+DriverVer   = 11/23/2026, 1.0.0.1
+CatalogFile = q2qmssdep.cat
+PnpLockDown = 1
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%Q2Q% = Standard, NTARM64.10.0...16299
+
+[Standard.NTARM64.10.0...16299]
+%DEP.DeviceDesc% = Q2QDEP_Device, ACPI\Q2QD1A20
+
+[Q2QDEP_Device.NT]
+
+[Q2QDEP_Device.NT.HW]
+AddReg = Q2QDEP_Acl
+
+[Q2QDEP_Acl]
+HKR,, Security,, "D:P(A;;GA;;;BA)(A;;GA;;;SY)(A;;GA;;;S-1-5-84-0-0-0-0-0)"
+
+[Q2QDEP_Device.NT.Services]
+AddService = qcmpss, 0x00000002, Q2QDEP_Service
+
+; Same service, same binary: the path is the stock package folder. No AddReg, so no service value changes.
+[Q2QDEP_Service]
+DisplayName   = %SVC.Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %10%\System32\DriverStore\FileRepository\qcmpss8350.inf_arm64_7d3a0ff3eb7a3d0c\qcmpss8350.sys
+
+[Q2QDEP_Device.NT.Wdf]
+KmdfService = qcmpss, Q2QDEP_wdfsect
+
+[Q2QDEP_wdfsect]
+KmdfLibraryVersion = 1.31
+
+[Strings]
+Q2Q            = "q2q project"
+DEP.DeviceDesc = "Qualcomm Subsystem Dependency Device"
+SVC.Desc       = "Qualcomm Subsystem Driver"

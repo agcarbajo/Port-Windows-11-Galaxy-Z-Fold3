@@ -45,7 +45,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | S Pen | ❔ | |
 | Sleep / resume | ❔ | Hibernation disabled |
 
-The installer and the full driver package are not published yet. Details per subsystem:
+The source code is in this repository; the ready-to-install driver package and installation guide are not published yet. Details per subsystem:
 [Project status](guides/English/status.md).
 
 ## Guides
@@ -61,8 +61,13 @@ The installer and the full driver package are not published yet. Details per sub
 
 | Folder | Contents |
 | --- | --- |
-| [`uefi/`](uefi) | Mu-Silicium patch, ACPI tables and the UEFI build script |
-| [`drivers/`](drivers) | Driver definition, q2q driver sources and packages, offline installer |
+| [`uefi/`](uefi) | Mu-Silicium patch, ACPI tables (DSDT and SSDTs), UEFI build and image tools |
+| [`drivers/`](drivers) | Driver sources (GPU / display, touch, battery and USB-C, fold), definition and offline installer |
+| [`gpu/mesa/`](gpu/mesa) | Mesa patch and build options for the D3D10/11, Vulkan and OpenGL user-mode drivers |
+| [`services/`](services) | Boot tasks for mobile data, sensors and the USB-C display |
+| [`install/`](install) | Clean install scripts (offline install, first boot, BCD) |
+| [`apps/woa-helper-q2q/`](apps/woa-helper-q2q) | Dual boot: Android app and the Windows "Switch to Android" tool |
+| [`tools/`](tools) | Firmware include generator for the GPU driver |
 | [`guides/`](guides) | Status page and guides |
 | [`research/`](research) | Technical notes: GPU / display bring-up, automatic return to TWRP |
 

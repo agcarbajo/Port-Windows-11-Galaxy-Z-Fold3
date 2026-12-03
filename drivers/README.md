@@ -9,13 +9,18 @@ Driver set for Windows 11 ARM64 on the Galaxy Z Fold3 (`q2q`, SM-F926B).
 | `components/Touch/q2q_stm_spi` | Main display touch driver (test-signed). Source: `src/q2q_stm_spi` |
 | `components/PEP/q2q_pep_lmh` | Qualcomm PEP with the LMH interrupt mask fix. Only the INF is kept here: the binary is generated from the BSP |
 | `components/WLAN/qcwlanhsp8380` | Qualcomm Wi-Fi 1.0.4516.4000, WHQL, from the Microsoft Update Catalog (downloaded) |
-| `src/q2qbatt` | Battery driver source (needs `uefi/acpi/ssdt/SSDT-Q2QBATD.asl`) |
+| `src/q2qa660` | Adreno 660 / display kernel driver (WDDM): GPU, inner and cover panels, USB-C DisplayPort |
+| `src/q2q_stm_spi` | Touch driver source: inner panel (SPI) and cover panel (I2C) builds, INFs in `inf/` |
+| `src/q2qbatt` | Battery and USB-C driver: fuel gauge, VBUS, USB-PD / DisplayPort alt mode |
+| `src/q2qfold` | Fold agent: switches the panels when folding / unfolding |
+| `src/q2qload`, `src/q2qrmtassign`, `src/q2qsubl9` | Helpers of the mobile data and sensor services |
+| `inf/` | INFs of the q2q packages for the modem / IPA path (`q2qipa`, `q2qrfsfile`, `q2qmssdep`) |
 | `tools/Fetch-Dependencies.ps1` | Downloads the BSP, the Wi-Fi package and DriverUpdater (pinned hashes / commits) and generates the PEP |
 | `tools/make_pep_lmh.py` | Patches the BSP `qcpep8350.sys` (three instructions) into the LMH-fixed PEP |
 | `tools/Install-Drivers.ps1` | Installs everything into the phone's offline Windows partition and applies the q2q defaults |
 | `tools/make_definition.py` | Regenerates `definitions/q2q.xml` from `bsp/` and `components/` |
 
-The Adreno 660 GPU driver is a separate package (not released yet): see [GPU driver and games](../guides/English/gpu-en.md).
+The GPU user-mode stack (Mesa) is in [`gpu/mesa`](../gpu/mesa); usage: [GPU driver and games](../guides/English/gpu-en.md).
 
 ## Requirements
 

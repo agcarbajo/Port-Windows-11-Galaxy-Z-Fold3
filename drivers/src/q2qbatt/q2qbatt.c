@@ -7,11 +7,60 @@
  * published read-only in a VOLATILE registry key  Enum\<instance>\Device Parameters\Q2qLive  (one value per field).
  * STRICTLY READ-ONLY on the buses: the only SPB transfers are "write 1-byte register address, read N bytes" for the
  * whitelisted registers; the charger and limiter configuration are never written (charging stays as the firmware /
- * Linux left it). Register formulas come from the Samsung q2q kernel sources (max77705 / s2asl01), checked on the device
- * with a read-only probe before this driver was written.
+ * Linux left it). Register formulas: build/q2q-battery-candidate-20261117T114228615844Z/{fg,limiter}-registers.json,
+ * runtime-checked by the bat1 probe (backups/trial-hook-battery-1-20261117T151819838005Z).
  *
  * _CRS connection order (SSDT Q2QBATD): [0] FG 0x36 (I2C8), [1] CHG 0x69 (I2C8), [2] LIM main 0x38 (I2C2),
  * [3] LIM sub 0x39 (IC10). Missing limiter connections only drop the diagnostics; the FG is mandatory.
+ *
+ * 0.2.0.0 (2026-11-18): second role "VBUS" for ACPI\Q2QC0B02 (SSDT Q2QVBUS, device VBS0; INF value Q2qRole = 1):
+ * USB VBUS 5 V for unpowered USB devices, the logic of Samsung's q2q kernel (max77705_cc.c / max77705_charger.c
+ * max77705_set_otg): when the MAX77705 USB-C block (0x25) reports CC_STATUS0 (0x0A) CCStat = 2 (cc_SOURCE: a device /
+ * OTG adapter is attached and we must source VBUS), CHGIN is not valid (CHG_INT_OK 0xB2 bit 6: no external power) and
+ * the gauge SOC >= 15 %, the charger (0x69) goes to OTG boost: CHGPROT unlock (CNFG_06 0xBD bits 3:2 = 11), OTG current
+ * limit 900 mA (CNFG_02 0xB9 bits 7:6 = 01) and CNFG_00 (0xB7) mode bits 3:0 | 0xA (0x5 -> 0xF, 0x4 -> 0xE, 0x0 -> 0xA;
+ * only from these modes). Off (back to the saved mode) as soon as CCStat != 2, CHGIN becomes valid or SOC < 10 %, and
+ * always on D0 exit / cleanup. Polled every 500 ms. Only these register bits are ever written, nothing in the battery
+ * role. VBS0 _CRS: [0] USB-C 0x25, [1] charger 0x69, [2] gauge 0x36 (all \_SB.I2C8, shared). Device Parameters value
+ * Q2qVbusObserve = 1 -> never write (log only). State in the volatile key Device Parameters\Q2qLive.
+ *
+ * 0.3.0.0 (2026-11-18): vb3 showed BAT0 failing to start (CM_PROB_FAILED_START, STATUS_DEVICE_BUSY) after VBS0 had opened
+ * 0x69 / 0x36 first: BAT0's SSDT Q2QBATD declares them Exclusive. Now VBS0 (SSDT Q2QVBUS v2) has ONE connection, the
+ * USB-C block 0x25, and the charger / gauge accesses of the VBUS logic go through BAT0's own connections: both device
+ * instances live in this one driver image, BAT0 registers its context in g_Bat (FAST_MUTEX g_BatMx) while it is in D0
+ * with its targets open, and VBS0's 500 ms poll uses it under BAT0's bus lock. Without BAT0 the VBUS logic does nothing
+ * (the boost cannot be switched on). The boost state is global (g_OtgOn / g_SavedMode): BAT0 leaving D0 or being removed
+ * also switches it off first. Same registers, bits and conditions as 0.2 (scripts/derive/q2qbatt_vbus_03.py). *
+ * 0.3.1.0 (2026-11-18): vb2c's `pnputil /install` hung the query-remove of BAT0 for 5 min (setupapi "Detected driver hang")
+ * and the next shutdown ended in BugCheck 0x9F: the IOCTLs reached battc as the IRP of a WDFREQUEST taken from the default
+ * queue, battc completed that IRP itself (IoCompleteRequest) and KMDF kept the request in flight forever. Now, like the
+ * WDK simbatt sample, IRP_MJ_DEVICE_CONTROL is preprocessed (WdfDeviceInitAssignWdmIrpPreprocessCallback): battc gets the
+ * raw IRP before KMDF owns it; only IOCTLs battc does not support (or no class handle: VBS0) go on to the WDF queue, which
+ * completes them with STATUS_NOT_SUPPORTED. No register, bit or role change.
+ *
+ * 0.3.2.0 (2026-11-23): OTG test 2 (backups/usbotg2-session-20261123): with the unpowered adapter CC_STATUS0 read 0x88 and
+ * 0x48 in the two orientations = CCPinStat CC2 / CC1 + CCVcnStat 1 (VCONN on) with CCStat still 0, for tens of seconds, so
+ * "CCStat == 2" never held and the boost was never tried. A charger/PC reads 0x71 (CCStat 1, sink) and is not affected.
+ * Attach is now CCStat 2 OR (CCStat 0 + VCONN on + CC pin 1/2), held for 2 polls. Same writes and bits; still only with
+ * CHGIN not valid, SOC >= 15 %, mode 0/4/5. Off when the attach ends, SOC < 10 % or CHGIN is valid. Whether CHGIN_OK reads 1
+ * from our own boost is unknown, so the first time it does the boost goes off and the next poll decides: CHGIN gone = it
+ * was our own VBUS (ignored until the detach, CC still guards), CHGIN still valid = external power, stays off. At most 3
+ * switch-ons per attach (reset after 2 s without attach). New read-only telemetry: CC_STATUS1, SYSMsg, BC_STATUS.
+ *
+ * 0.3.3.0 (2026-11-23): OTG test 3 (backups/usbotg3-session-20261123) answered that question: CHGIN_OK reads 1 from our own boost, at both
+ * attaches. The check therefore cut VBUS ~500 ms after the first switch-on, just as the stick was starting (on-off-on). CHGIN no longer
+ * switches a running boost off; it still blocks every switch-on. While on, the boost ends when the attach ends (a source shows as CCStat 1) or
+ * SOC < 10 %. Limit: a powered device that keeps presenting Rd and starts feeding VBUS after the switch-on cannot be told from our own boost.
+ *
+ * 0.3.5.0 (2026-11-23): usbotg-5 (backups/usbotg5-session-20261123): with the boost on (CNFG_00 0xF) CHG_INT_OK reads 0x5F, CHGIN_OK = 1 from our own
+ * VBUS, so Windows showed "charging" while the phone was feeding the USB device. CHGIN_OK no longer counts as external power in a sample whose
+ * CNFG_00 has the boost bits (0x0A). WCIN_OK still counts. No register write changes. 0.3.4 was a separate candidate (com_to_usb_ap), not included.
+ *
+ * 0.3.6.0 (2026-11-23): usbotg-6 (backups/usbotg6-session-20261123): removing the external supply of a powered adapter took CC from sink (0x69) back to
+ * attach (0x48) and the boost came back, but the xHCI port stayed empty for 23 s until the adapter was replugged, and Windows kept "charging" for 12 s
+ * (BAT0 polls every 15 s). Now (a) any change of the external inputs seen by the 500 ms VBUS poll re-arms BAT0's refresh at once; (b) only after a
+ * source -> attach transition, if no USB device interface exists 6 s after the boost, VBUS is cycled (3 s off), at most twice per attach. The check uses
+ * the PnP interface list, no MMIO. A plain adapter attach never enters (b). No new registers or write values.
  */
 #include <ntddk.h>
 #include <wdf.h>
@@ -61,7 +110,45 @@ typedef struct _Q2Q_CTX {
     ULONG Failures;
     BATTERY_NOTIFY Notify;
     BOOLEAN NotifySet;
+    /* 0.2: VBUS role (ACPI\Q2QC0B02) */
+    ULONG Role;             /* 0 battery, 1 vbus */
+    BOOLEAN Observe;
+    BOOLEAN BatLinked;      /* 0.3: VBS0 saw BAT0 linked at its last poll */
+    ULONG VbusOn, VbusOff, VbusErrors;
+    LONG LastCc, LastChgin, LastSoc;
+    UCHAR LastCc0, LastIntOk, LastCnfg00;
+    /* 0.3.2 */
+    ULONG LastUsbc1, LastPd0, LastPd1, PdMsgMask, PdMsgHist, PdEnterSeen;   /* 0.3.7 pdstat candidate */
+    /* 0.3.9 pdinit candidate (0.3.8 altmode fields + PD init telemetry) */
+    ULONG AltMode, AltState, AltErr, AltPin, AltCaps, AltStatus, AltHpd, AltHpdIrq, AltTx, AltRxBad, AltSvid, AltTries;
+    ULONG AltResp0, AltResp1, AltResp2, AltStable, AltGatePolls;
+    ULONG Ini, IniErr, MaskPre, MaskNow, OpR54, OpR55, OpR06, ComUsbTx, IntNow, IntLast, IntAcc, IntCount, IntBad;
+    ULONG IdHdr, IdProd, AltSvids, AltPins, PsrdySeen;
+    UCHAR AltPendOp, AltPendId, AltFlip, ComUsbSent, IdDone, AltWant, AltKeep;
+    ULONG AltCcPrev;
+    ULONG LastCc1, LastSys, LastBc;     /* read-only telemetry; Q2Q_REG_FAILED = the read failed */
+    ULONG AttachPolls, NoAttachPolls, OnTries, OffReason;
+    /* 0.3.6 */
+    BOOLEAN FromSource;     /* an external source was attached and no real detach has happened since */
+    UCHAR LastInputs;       /* external inputs at the last VBUS poll */
+    ULONG IdlePolls, RecoverPolls, RecoverHold, RecoverTries, RecoverCount;
 } Q2Q_CTX, *PQ2Q_CTX;
+
+enum { VCONN_USBC = 0 };   /* 0.3: VBS0 _CRS = [0] USB-C 0x25 only */
+static FAST_MUTEX g_BatMx;          /* 0.3: guards g_Bat */
+static PQ2Q_CTX g_Bat;              /* BAT0 context while its targets are open and it is in D0 */
+static BOOLEAN g_OtgOn;             /* boost state (changed under g_BatMx + the BAT0 bus lock) */
+static UCHAR g_SavedMode;           /* CNFG_00 bits 3:0 before the boost */
+#define Q2Q_VBUS_POLL_MS 500
+#define Q2Q_REG_FAILED 0xFFFFFFFFUL
+#define Q2Q_ATTACH_POLLS 2          /* 0.3.2: attach must hold this many polls before the boost */
+#define Q2Q_DETACH_POLLS 4          /* 0.3.2: polls without attach that end the attach (tries and CHGIN result reset) */
+#define Q2Q_MAX_ON_TRIES 3          /* 0.3.2: switch-ons per attach */
+#define Q2Q_RECOVER_WAIT_POLLS 12   /* 0.3.6: 6 s of boost without a USB device after source -> attach */
+#define Q2Q_RECOVER_HOLD_POLLS 6    /* 0.3.6: VBUS stays off 3 s */
+#define Q2Q_RECOVER_TRIES 2         /* 0.3.6: VBUS cycles per attach */
+enum { Q2Q_OFF_NONE = 0, Q2Q_OFF_DETACH = 1, Q2Q_OFF_SOC = 3, Q2Q_OFF_RECOVER = 4 };   /* 2 was CHGIN (0.3.2 only) */
+static const GUID g_UsbDeviceInterface = { 0xA5DCBF10, 0x6530, 0x11D2, { 0x90, 0x1F, 0x00, 0xC0, 0x4F, 0xB9, 0x51, 0xED } };
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Q2Q_CTX, Q2qGetCtx)
 
 DRIVER_INITIALIZE DriverEntry;
@@ -72,11 +159,30 @@ static EVT_WDF_DEVICE_SELF_MANAGED_IO_INIT Q2qSelfManagedIoInit;
 static EVT_WDF_DEVICE_SELF_MANAGED_IO_CLEANUP Q2qSelfManagedIoCleanup;
 static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL Q2qIoDeviceControl;
 static EVT_WDF_TIMER Q2qTimer;
+static EVT_WDFDEVICE_WDM_IRP_PREPROCESS Q2qPreprocessDeviceControl;
 
 /* Read-only whitelist (register addresses). Anything else is refused before reaching the bus. */
 static const UCHAR g_FgRegs[]  = { 0x00,0x05,0x06,0x09,0x0A,0x0B,0x0E,0x10,0x16,0x17,0x18,0x19,0x23,0x35,0xB2,0xFF };
 static const UCHAR g_ChgRegs[] = { 0xB2,0xB3,0xB4,0xB7 };
 static const UCHAR g_LimRegs[] = { 0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0E,0x1B,0x29 };
+
+/* VBUS role read whitelists (by VBS0 connection) */
+static const UCHAR g_VUsbcRegs[] = { 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11 };   /* 0.3.9: 0x02-0x05 (clear-on-read) and 0x0E-0x11 are read only with the alt gate on */   /* 0.3.2: + USBC_STATUS2, BC_STATUS (status, not clear-on-read) */
+static const UCHAR g_VChgRegs[]  = { 0xB2, 0xB3, 0xB4, 0xB7, 0xB9, 0xBD };
+static const UCHAR g_VFgRegs[]   = { 0x06 };
+
+/* 0.3: kind 0 = VBS0 USB-C target, 1 = BAT0 charger target used by the VBUS logic, 2 = BAT0 gauge target */
+static BOOLEAN Q2qAllowedRole(ULONG role, ULONG conn, UCHAR reg)
+{
+    const UCHAR *list; ULONG n, i;
+    if (role != 1) return FALSE;
+    if (conn == 0) { list = g_VUsbcRegs; n = sizeof(g_VUsbcRegs); }
+    else if (conn == 1) { list = g_VChgRegs; n = sizeof(g_VChgRegs); }
+    else if (conn == 2) { list = g_VFgRegs; n = sizeof(g_VFgRegs); }
+    else return FALSE;
+    for (i = 0; i < n; i++) if (list[i] == reg) return TRUE;
+    return FALSE;
+}
 
 static BOOLEAN Q2qAllowed(ULONG conn, UCHAR reg)
 {
@@ -89,6 +195,38 @@ static BOOLEAN Q2qAllowed(ULONG conn, UCHAR reg)
 }
 
 /* SPB sequence: [write 1 byte = register address][read len bytes]. No other write is ever issued. */
+static NTSTATUS Q2qTargetRead(WDFIOTARGET target, UCHAR reg, PUCHAR out, ULONG len)
+{
+    SPB_TRANSFER_LIST_AND_ENTRIES(2) seq;
+    WDF_MEMORY_DESCRIPTOR in;
+    WDF_REQUEST_SEND_OPTIONS opt;
+    ULONG_PTR done = 0;
+    UCHAR address = reg;
+    NTSTATUS st;
+    if (!target || len == 0 || len > 2) return STATUS_INVALID_PARAMETER;
+    SPB_TRANSFER_LIST_INIT(&(seq.List), 2);
+    seq.List.Transfers[0] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(SpbTransferDirectionToDevice, 0, &address, 1);
+    seq.List.Transfers[1] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(SpbTransferDirectionFromDevice, 0, out, len);
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&in, &seq, sizeof(seq));
+    WDF_REQUEST_SEND_OPTIONS_INIT(&opt, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&opt, WDF_REL_TIMEOUT_IN_MS(500));
+    st = WdfIoTargetSendIoctlSynchronously(target, NULL, IOCTL_SPB_EXECUTE_SEQUENCE, &in, NULL, &opt, &done);
+    if (NT_SUCCESS(st) && done != 1 + len) st = STATUS_DEVICE_PROTOCOL_ERROR;
+    return st;
+}
+
+/* 0.3 VBUS reads: kind 0 = own USB-C target (VBS0), 1 = BAT0 charger, 2 = BAT0 gauge; whitelisted per kind. */
+static NTSTATUS Q2qVRead(PQ2Q_CTX v, PQ2Q_CTX bat, ULONG kind, UCHAR reg, PUCHAR out, ULONG len)
+{
+    WDFIOTARGET t;
+    if (!Q2qAllowedRole(1, kind, reg)) return STATUS_ACCESS_DENIED;
+    if (kind == 0) t = (v && v->ConnCount > VCONN_USBC) ? v->Target[VCONN_USBC] : NULL;
+    else if (!bat) return STATUS_DEVICE_NOT_READY;
+    else if (kind == 1) t = bat->ConnCount > CONN_CHG ? bat->Target[CONN_CHG] : NULL;
+    else t = bat->Target[CONN_FG];
+    return t ? Q2qTargetRead(t, reg, out, len) : STATUS_DEVICE_NOT_READY;
+}
+
 static NTSTATUS Q2qReadRegs(PQ2Q_CTX c, ULONG conn, UCHAR reg, PUCHAR out, ULONG len)
 {
     SPB_TRANSFER_LIST_AND_ENTRIES(2) seq;
@@ -97,7 +235,7 @@ static NTSTATUS Q2qReadRegs(PQ2Q_CTX c, ULONG conn, UCHAR reg, PUCHAR out, ULONG
     ULONG_PTR done = 0;
     UCHAR address = reg;
     NTSTATUS st;
-    if (conn >= c->ConnCount || !c->Target[conn] || len == 0 || len > 2 || !Q2qAllowed(conn, reg))
+    if (c->Role != 0 || conn >= c->ConnCount || !c->Target[conn] || len == 0 || len > 2 || !Q2qAllowed(conn, reg))
         return STATUS_ACCESS_DENIED;
     SPB_TRANSFER_LIST_INIT(&(seq.List), 2);
     seq.List.Transfers[0] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(SpbTransferDirectionToDevice, 0, &address, 1);
@@ -115,6 +253,553 @@ static NTSTATUS Q2qRead16(PQ2Q_CTX c, UCHAR reg, PUSHORT v)
     UCHAR b[2]; NTSTATUS st = Q2qReadRegs(c, CONN_FG, reg, b, 2);
     if (NT_SUCCESS(st)) *v = (USHORT)((b[1] << 8) | b[0]);   /* little endian, as max77705_bulk_read users */
     return st;
+}
+
+/* ---- 0.2 VBUS role ---- */
+static NTSTATUS Q2qRead8(PQ2Q_CTX v, PQ2Q_CTX bat, ULONG kind, UCHAR reg, PUCHAR out) { return Q2qVRead(v, bat, kind, reg, out, 1); }
+
+/* The ONLY bus write of the driver: VBUS role, charger connection, 2-byte [reg][value], and only the bits of
+ * CNFG_06 3:2 (CHGPROT), CNFG_02 7:6 (OTG_ILIM), CNFG_00 3:0 (mode) may differ from the current value. */
+static NTSTATUS Q2qChgWrite(PQ2Q_CTX c, PQ2Q_CTX bat, UCHAR reg, UCHAR value)
+{
+    SPB_TRANSFER_LIST seq;   /* one transfer: the list itself holds Transfers[1] */
+    WDF_MEMORY_DESCRIPTOR in;
+    WDF_REQUEST_SEND_OPTIONS opt;
+    ULONG_PTR done = 0;
+    UCHAR buf[2], cur, mask;
+    NTSTATUS st;
+    if (!bat || bat->ConnCount <= CONN_CHG || !bat->Target[CONN_CHG] || (c && (c->Role != 1 || c->Observe)))
+        return STATUS_ACCESS_DENIED;   /* c == NULL: BAT0 switching the boost off on its own way out of D0 */
+    if (reg == 0xBD) mask = 0x0C; else if (reg == 0xB9) mask = 0xC0; else if (reg == 0xB7) mask = 0x0F;
+    else return STATUS_ACCESS_DENIED;
+    if (!NT_SUCCESS(st = Q2qRead8(c, bat, 1, reg, &cur))) return st;
+    if ((UCHAR)((cur ^ value) & ~mask)) return STATUS_ACCESS_DENIED;
+    if (cur == value) return STATUS_SUCCESS;
+    buf[0] = reg; buf[1] = value;
+    SPB_TRANSFER_LIST_INIT(&seq, 1);
+    seq.Transfers[0] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(SpbTransferDirectionToDevice, 0, buf, 2);
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&in, &seq, sizeof(seq));
+    WDF_REQUEST_SEND_OPTIONS_INIT(&opt, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&opt, WDF_REL_TIMEOUT_IN_MS(500));
+    st = WdfIoTargetSendIoctlSynchronously(bat->Target[CONN_CHG], NULL, IOCTL_SPB_EXECUTE_SEQUENCE, &in, NULL, &opt, &done);
+    if (NT_SUCCESS(st) && done != 2) st = STATUS_DEVICE_PROTOCOL_ERROR;
+    return st;
+}
+
+static VOID Q2qVbusPublish(PQ2Q_CTX c)
+{
+    WDFKEY parent = NULL, live = NULL;
+    DECLARE_CONST_UNICODE_STRING(name, L"Q2qLive");
+    struct { PCWSTR n; ULONG v; } vals[] = {
+        { L"CcStatus0", c->LastCc0 }, { L"CcStat", (ULONG)c->LastCc }, { L"ChgIntOk", c->LastIntOk },
+        { L"Chgin", (ULONG)c->LastChgin }, { L"Cnfg00", c->LastCnfg00 }, { L"Soc_pct", (ULONG)c->LastSoc },
+        { L"OtgOn", g_OtgOn }, { L"SavedMode", g_SavedMode }, { L"BatLinked", c->BatLinked }, { L"VbusOnCount", c->VbusOn },
+        { L"VbusOffCount", c->VbusOff }, { L"Errors", c->VbusErrors }, { L"Observe", c->Observe },
+        { L"CcStatus1", c->LastCc1 }, { L"SysMsg", c->LastSys }, { L"BcStatus", c->LastBc }, { L"OnTries", c->OnTries },
+        { L"OffReason", c->OffReason }, { L"UsbcStatus1", c->LastUsbc1 }, { L"PdStatus0", c->LastPd0 }, { L"PdStatus1", c->LastPd1 },
+        { L"PdMsgMask", c->PdMsgMask }, { L"PdMsgHist", c->PdMsgHist }, { L"PdEnterSeen", c->PdEnterSeen },
+        { L"AltMode", c->AltMode }, { L"AltState", c->AltState }, { L"AltErr", c->AltErr }, { L"AltPin", c->AltPin },
+        { L"AltCaps", c->AltCaps }, { L"AltStatus", c->AltStatus }, { L"AltHpd", c->AltHpd }, { L"AltHpdIrq", c->AltHpdIrq },
+        { L"AltTx", c->AltTx }, { L"AltRxBad", c->AltRxBad }, { L"AltSvid", c->AltSvid }, { L"AltTries", c->AltTries },
+        { L"AltResp0", c->AltResp0 }, { L"AltResp1", c->AltResp1 }, { L"AltResp2", c->AltResp2 },
+        { L"Ini", c->Ini }, { L"IniErr", c->IniErr }, { L"MaskPre", c->MaskPre }, { L"MaskNow", c->MaskNow }, { L"OpR54", c->OpR54 },
+        { L"OpR55", c->OpR55 }, { L"OpR06", c->OpR06 }, { L"ComUsbTx", c->ComUsbTx }, { L"IntNow", c->IntNow }, { L"IntLast", c->IntLast },
+        { L"IntAcc", c->IntAcc }, { L"IntCount", c->IntCount }, { L"IntBad", c->IntBad }, { L"IdHdr", c->IdHdr }, { L"IdProd", c->IdProd },
+        { L"AltSvids", c->AltSvids }, { L"AltPins", c->AltPins }, { L"PsrdySeen", c->PsrdySeen }, { L"AltKeep", c->AltKeep }, { L"FromSource", c->FromSource }, { L"RecoverCount", c->RecoverCount },
+    };
+    ULONG i;
+    if (!NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_CREATE_SUB_KEY,
+                                              WDF_NO_OBJECT_ATTRIBUTES, &parent))) return;
+    if (NT_SUCCESS(WdfRegistryCreateKey(parent, &name, KEY_SET_VALUE, REG_OPTION_VOLATILE, NULL,
+                                        WDF_NO_OBJECT_ATTRIBUTES, &live))) {
+        for (i = 0; i < ARRAYSIZE(vals); i++) {
+            UNICODE_STRING vn;
+            RtlInitUnicodeString(&vn, vals[i].n);
+            WdfRegistryAssignULong(live, &vn, vals[i].v);
+        }
+        WdfRegistryClose(live);
+    }
+    WdfRegistryClose(parent);
+}
+
+/* Back to the saved mode (always safe to call; only acts while the boost is on). Caller holds g_BatMx and bat->Lock.
+ * v = VBS0 context (counters) or NULL when BAT0 itself switches the boost off on its way out of D0. */
+static VOID Q2qVbusOff(PQ2Q_CTX v, PQ2Q_CTX bat)
+{
+    UCHAR m;
+    if (!g_OtgOn || !bat) return;
+    if (NT_SUCCESS(Q2qRead8(v, bat, 1, 0xB7, &m)) &&
+        NT_SUCCESS(Q2qChgWrite(NULL, bat, 0xB7, (UCHAR)((m & 0xF0) | g_SavedMode)))) {
+        g_OtgOn = FALSE;
+        if (v) v->VbusOff++;
+    } else if (v) {
+        v->VbusErrors++;
+    }
+}
+
+/* 0.3.5/0.3.6: CHGIN_OK | WCIN_OK without the CHGIN_OK that our own boost produces */
+static UCHAR Q2qExternalInputs(UCHAR intok, UCHAR cnfg00)
+{
+    UCHAR inputs = (UCHAR)(intok & 0x60);
+    if ((cnfg00 & 0x0A) == 0x0A) inputs &= (UCHAR)~0x40;
+    return inputs;
+}
+
+/* 0.3.6: is any USB device other than a root hub present? PASSIVE_LEVEL, no locks held. A failed query decides nothing. */
+static NTSTATUS Q2qUsbDevicePresent(PBOOLEAN present)
+{
+    PWSTR list = NULL, p;
+    NTSTATUS st = IoGetDeviceInterfaces(&g_UsbDeviceInterface, NULL, 0, &list);
+    if (!NT_SUCCESS(st)) return st;
+    *present = FALSE;
+    for (p = list; p && *p; p += wcslen(p) + 1) {
+        if (!wcsstr(p, L"ROOT_HUB") && !wcsstr(p, L"root_hub")) { *present = TRUE; break; }
+    }
+    if (list) ExFreePool(list);
+    return STATUS_SUCCESS;
+}
+
+/* ---- 0.3.9 pdinit candidate: AP-side MAX77705 USB-C/PD init as Linux + DP alt-mode entry. OFF unless the gate is on. ---- */
+#define Q2Q_ALT_STOPPED 15
+#define Q2Q_ALT_RETRIES 20          /* polls (10 s) per step */
+#define Q2Q_INI_READY 4
+#define Q2Q_INI_FAILED 5
+/* 0.3.10 pdinit2: HPD follows the PD_INT Attention / DP Status bits once configured */
+/* 0.3.11 pdinit3: gate on by default (Q2qAltOff), alt state kept across a power role swap to sink (AltKeep) */
+static const UCHAR g_AltEnter[6] = { 0x48, 0x09, 0x04, 0x81, 0x01, 0xFF };
+static const UCHAR g_MaskReg[4] = { 0x0E, 0x0F, 0x10, 0x11 };    /* REG_UIC/CC/PD/VDM_INT_M, max77705.h:82-85 */
+static const UCHAR g_MaskInit[4] = { 0x04, 0x20, 0x00, 0xF0 };   /* REG_*_INT_M_INIT, max77705.h:96-99 */
+
+static BOOLEAN Q2qAltAllowed(const UCHAR *m, ULONG len)
+{
+    if (len == 2 && m[0] == 0x55 && m[1] == 0x03) return TRUE;   /* MAXIM_ENABLE_ALTERNATE_SRC_VDM */
+    if (len == 2 && m[0] == 0x54 && m[1] == 0x00) return TRUE;   /* SAMSUNG_FACTORY_TEST 0 = disable auto VBUS */
+    if (len == 2 && m[0] == 0x06 && m[1] == 0x09) return TRUE;   /* COMMAND_CONTROL1 = COM_USB (com_to_usb_ap) */
+    if (len == 2 && m[0] == 0x4B && (m[1] == 0x01 || m[1] == 0x02 || m[1] == 0x03 || m[1] == 0x04 || m[1] == 0x06 || m[1] == 0x10 || m[1] == 0x11)) return TRUE;
+    if (len == 6 && RtlCompareMemory(m, g_AltEnter, 6) == 6) return TRUE;
+    if (len == 10 && m[0] == 0x48 && m[1] == 0x0A && m[2] == 0x11 && m[3] == 0x81 && m[4] == 0x01 && m[5] == 0xFF && m[6] == 0x06 &&
+        (m[7] == 0x04 || m[7] == 0x08 || m[7] == 0x10) && m[8] == 0x00 && m[9] == 0x00) return TRUE;
+    return FALSE;
+}
+
+static NTSTATUS Q2qAltBusWrite(PQ2Q_CTX c, PUCHAR buf, ULONG len)
+{
+    SPB_TRANSFER_LIST seq;
+    WDF_MEMORY_DESCRIPTOR in;
+    WDF_REQUEST_SEND_OPTIONS opt;
+    ULONG_PTR done = 0;
+    NTSTATUS st;
+    SPB_TRANSFER_LIST_INIT(&seq, 1);
+    seq.Transfers[0] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(SpbTransferDirectionToDevice, 0, buf, len);
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&in, &seq, sizeof(seq));
+    WDF_REQUEST_SEND_OPTIONS_INIT(&opt, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&opt, WDF_REL_TIMEOUT_IN_MS(500));
+    st = WdfIoTargetSendIoctlSynchronously(c->Target[VCONN_USBC], NULL, IOCTL_SPB_EXECUTE_SEQUENCE, &in, NULL, &opt, &done);
+    if (NT_SUCCESS(st) && done != len) st = STATUS_DEVICE_PROTOCOL_ERROR;
+    return st;
+}
+
+/* The only interrupt-mask writer: register i of g_MaskReg gets exactly g_MaskInit[i]. */
+static NTSTATUS Q2qMaskWrite(PQ2Q_CTX c, ULONG i)
+{
+    UCHAR buf[2];
+    if (i >= 4 || c->Role != 1 || c->AltMode != 1 || c->ConnCount <= VCONN_USBC || !c->Target[VCONN_USBC]) return STATUS_ACCESS_DENIED;
+    buf[0] = g_MaskReg[i]; buf[1] = g_MaskInit[i];
+    return Q2qAltBusWrite(c, buf, 2);
+}
+
+static ULONG Q2qMaskRead(PQ2Q_CTX c)
+{
+    UCHAR t;
+    ULONG i, p = 0;
+    for (i = 0; i < 4; i++) {
+        if (!NT_SUCCESS(Q2qRead8(c, NULL, 0, g_MaskReg[i], &t))) return Q2Q_REG_FAILED;
+        p |= (ULONG)t << (8 * i);
+    }
+    return p;
+}
+
+/* UIC_INT 0x02, CC_INT 0x03, PD_INT 0x04, VDM_INT 0x05 (clear-on-read), packed little endian. Gated polls only. */
+static VOID Q2qIntRead(PQ2Q_CTX c)
+{
+    UCHAR t;
+    ULONG i, p = 0;
+    for (i = 0; i < 4; i++) {
+        if (NT_SUCCESS(Q2qRead8(c, NULL, 0, (UCHAR)(0x02 + i), &t))) p |= (ULONG)t << (8 * i); else c->IntBad++;
+    }
+    c->IntNow = p;
+    c->IntAcc |= p;
+    if (p) { c->IntLast = p; c->IntCount++; }
+}
+
+/* The only mailbox writer of the driver. m[0] = opcode, m[1..] = data. */
+static NTSTATUS Q2qAltSend(PQ2Q_CTX c, const UCHAR *m, ULONG len)
+{
+    UCHAR buf[11], end[2];
+    NTSTATUS st;
+    if (c->Role != 1 || c->AltMode != 1 || c->ConnCount <= VCONN_USBC || !c->Target[VCONN_USBC] || len > 10 || !Q2qAltAllowed(m, len)) {
+        c->AltErr = 6; c->AltState = Q2Q_ALT_STOPPED;
+        return STATUS_ACCESS_DENIED;
+    }
+    buf[0] = 0x21;
+    RtlCopyMemory(buf + 1, m, len);
+    end[0] = 0x41; end[1] = 0x00;
+    st = Q2qAltBusWrite(c, buf, len + 1);
+    if (NT_SUCCESS(st)) st = Q2qAltBusWrite(c, end, 2);
+    if (!NT_SUCCESS(st)) { c->AltErr = 7; c->AltState = Q2Q_ALT_STOPPED; return st; }
+    c->AltTx++;
+    c->AltPendOp = m[0];
+    c->AltPendId = (m[0] == 0x4B) ? m[1] : 0;
+    return st;
+}
+
+/* Response block 0x51..: read only. */
+static NTSTATUS Q2qAltReadResp(PQ2Q_CTX c, PUCHAR out, ULONG len)
+{
+    SPB_TRANSFER_LIST_AND_ENTRIES(2) seq;
+    WDF_MEMORY_DESCRIPTOR in;
+    WDF_REQUEST_SEND_OPTIONS opt;
+    ULONG_PTR done = 0;
+    UCHAR address = 0x51;
+    NTSTATUS st;
+    if (c->Role != 1 || c->ConnCount <= VCONN_USBC || !c->Target[VCONN_USBC] || len == 0 || len > 20) return STATUS_ACCESS_DENIED;
+    SPB_TRANSFER_LIST_INIT(&(seq.List), 2);
+    seq.List.Transfers[0] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(SpbTransferDirectionToDevice, 0, &address, 1);
+    seq.List.Transfers[1] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(SpbTransferDirectionFromDevice, 0, out, len);
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&in, &seq, sizeof(seq));
+    WDF_REQUEST_SEND_OPTIONS_INIT(&opt, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&opt, WDF_REL_TIMEOUT_IN_MS(500));
+    st = WdfIoTargetSendIoctlSynchronously(c->Target[VCONN_USBC], NULL, IOCTL_SPB_EXECUTE_SEQUENCE, &in, NULL, &opt, &done);
+    if (NT_SUCCESS(st) && done != 1 + len) st = STATUS_DEVICE_PROTOCOL_ERROR;
+    return st;
+}
+
+static ULONG Q2qLe32(const UCHAR *p) { return (ULONG)p[0] | ((ULONG)p[1] << 8) | ((ULONG)p[2] << 16) | ((ULONG)p[3] << 24); }
+
+static VOID Q2qAltGate(PQ2Q_CTX c)
+{
+    /* 0.3.11: on by default; off only with Device Parameters\Q2qAltOff = 1 */
+    WDFKEY key;
+    ULONG o = 0, v;
+    DECLARE_CONST_UNICODE_STRING(name, L"Q2qAltOff");
+    if (c->AltGatePolls++ % 8 != 0) return;
+    if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+        if (!NT_SUCCESS(WdfRegistryQueryULong(key, &name, &o))) o = 0;
+        WdfRegistryClose(key);
+    }
+    v = (o == 1) ? 0 : 1;
+    if (v != 1 && c->AltMode == 1) {   /* switched off: back to the 0.3.7 behaviour, nothing is sent to undo it */
+        c->AltWant = 0; c->AltState = 0; c->AltPendOp = 0; c->AltHpd = 0; c->AltStable = 0; c->AltTries = 0; c->Ini = 0; c->ComUsbSent = 0; c->IdDone = 0; c->AltKeep = 0;
+    }
+    c->AltMode = v;
+}
+
+static VOID Q2qAltStop(PQ2Q_CTX c, ULONG err) { c->AltErr = err; c->AltState = Q2Q_ALT_STOPPED; c->AltPendOp = 0; }
+
+static VOID Q2qAltRequest(PQ2Q_CTX c, UCHAR id)
+{
+    UCHAR m[2];
+    m[0] = 0x4B; m[1] = id;
+    (VOID)Q2qAltSend(c, m, 2);
+}
+
+/* max77705_vdm_dp_select_pin restricted to C/D/E: multi-function preferred -> D, C, E; else C, E, D. Returns the Configure pin byte. */
+static UCHAR Q2qAltPickPin(ULONG pins, ULONG status)
+{
+    if (status & 0x10) return (pins & 0x08) ? 0x08 : (pins & 0x04) ? 0x04 : (pins & 0x10) ? 0x10 : 0;
+    return (pins & 0x04) ? 0x04 : (pins & 0x10) ? 0x10 : (pins & 0x08) ? 0x08 : 0;
+}
+
+/* One step per 500 ms poll: interrupts, the response of the previous request (if any), then at most one write. PASSIVE_LEVEL, no lock. */
+static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
+{
+    UCHAR r[20], m[10], op, id;
+    ULONG hdr = 0, vdo = 0, cmd = 0, type = 0, svid = 0, i, pins;
+    BOOLEAN ready, got = FALSE;
+    RtlZeroMemory(r, sizeof(r));
+    Q2qAltGate(c);
+    if (c->AltMode != 1) return;
+    Q2qIntRead(c);
+    op = c->AltPendOp; id = c->AltPendId;
+    if (op) {
+        c->AltPendOp = 0;
+        if (!NT_SUCCESS(Q2qAltReadResp(c, r, (op == 0x4B && (id == 0x01 || id == 0x02)) ? 20 : 12))) {
+            c->AltRxBad++;
+        } else {
+            c->AltResp0 = Q2qLe32(r); c->AltResp1 = Q2qLe32(r + 4); c->AltResp2 = Q2qLe32(r + 8);
+            got = (BOOLEAN)(r[0] == op && (op != 0x4B || r[1] == id));
+            if (!got) c->AltRxBad++;
+            hdr = Q2qLe32(r + 4); vdo = Q2qLe32(r + 8);
+            cmd = hdr & 0x1F; type = (hdr >> 6) & 3; svid = hdr >> 16;
+            if (op == 0x54) c->OpR54 = c->AltResp0;
+            else if (op == 0x55) c->OpR55 = c->AltResp0;
+            else if (op == 0x06) c->OpR06 = c->AltResp0;
+            if (got && op == 0x4B && id == 0x01 && cmd == 1 && type == 1) { c->IdHdr = vdo; c->IdProd = Q2qLe32(r + 16); }
+            if (got && op == 0x4B && id == 0x02 && cmd == 2 && type == 1) c->AltSvids = vdo;
+        }
+    }
+    if (c->Ini == Q2Q_INI_FAILED) return;
+    if (c->Ini < Q2Q_INI_READY) {          /* Linux SYSMSG_BOOT_POR / probe order, without the CCIC reset; one step per poll */
+        switch (c->Ini) {
+        case 0:
+            c->MaskPre = Q2qMaskRead(c);
+            for (i = 0; i < 4; i++) if (!NT_SUCCESS(Q2qMaskWrite(c, i))) { c->IniErr = 0x10 + i; c->Ini = Q2Q_INI_FAILED; break; }
+            c->MaskNow = Q2qMaskRead(c);
+            if (c->Ini != Q2Q_INI_FAILED) c->Ini = 1;
+            break;
+        case 1:
+            m[0] = 0x54; m[1] = 0x00;
+            if (NT_SUCCESS(Q2qAltSend(c, m, 2))) c->Ini = 2; else { c->IniErr = 0x21; c->Ini = Q2Q_INI_FAILED; }
+            break;
+        case 2:
+            m[0] = 0x55; m[1] = 0x03;
+            if (NT_SUCCESS(Q2qAltSend(c, m, 2))) c->Ini = 3; else { c->IniErr = 0x22; c->Ini = Q2Q_INI_FAILED; }
+            break;
+        default:   /* 3: the 55 03 response was read above */
+            c->Ini = Q2Q_INI_READY; c->AltState = 1;
+            break;
+        }
+        return;
+    }
+    /* 0.3.11 fix 2: configured + source -> sink without an unplug poll = power role swap (charger on the hub): keep the alt state */
+    if (c->AltState == 8 && c->LastCc == 1 && (c->AltCcPrev == 2 || c->AltKeep)) c->AltKeep = 1;
+    else if (c->LastCc != 1) c->AltKeep = 0;
+    c->AltCcPrev = c->LastCc;
+    if (!attach && !c->AltKeep) { c->ComUsbSent = 0; c->PsrdySeen = 0; }
+    else if (c->LastPd0 == 0x04 || (c->LastPd0 >= 0x61 && c->LastPd0 <= 0x68)) c->PsrdySeen = 1;
+    if (attach && g_OtgOn && !c->ComUsbSent) {          /* as com_to_usb_ap on DFP attach, once per attach */
+        m[0] = 0x06; m[1] = 0x09;
+        c->ComUsbSent = 1;
+        if (NT_SUCCESS(Q2qAltSend(c, m, 2))) c->ComUsbTx++;
+        return;
+    }
+    if (c->AltState == 0) c->AltState = 1;   /* the gate was switched off and on again */
+    ready = (BOOLEAN)(c->AltKeep || (attach && g_OtgOn && c->ComUsbSent &&
+                      (c->PsrdySeen || (c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x10)))));
+    if (!ready) {
+        if (c->AltState != 0) c->AltState = 1;      /* idle again; a stopped machine restarts on the next attach */
+        c->AltStable = 0; c->AltTries = 0; c->AltHpd = 0; c->AltPin = 0; c->AltSvid = 0; c->AltFlip = 0; c->IdDone = 0; c->AltWant = 0;   /* AltErr stays until the next attach */
+        return;
+    }
+    if (c->AltState == Q2Q_ALT_STOPPED) return;
+    if (c->AltStable < 4) { c->AltStable++; c->AltErr = 0; return; }
+    switch (c->AltState) {
+    case 1:     /* Discover Identity (telemetry only, up to 4 tries), then the stored Discover SVIDs response: is 0xFF01 there? */
+        if (!c->IdDone) {
+            if ((got && op == 0x4B && id == 0x01) || ++c->AltTries > 4) { c->IdDone = 1; c->AltTries = 0; }
+            else { Q2qAltRequest(c, 0x01); break; }
+        }
+        if (got && id == 0x02 && cmd == 2 && type == 1) {
+            for (i = 8; i + 1 < 20; i += 2) if (r[i] == 0x01 && r[i + 1] == 0xFF) { c->AltSvid = 0xFF01; break; }
+            if (c->AltSvid == 0xFF01) { c->AltState = 2; c->AltTries = 0; Q2qAltRequest(c, 0x03); break; }
+        }
+        if (++c->AltTries > Q2Q_ALT_RETRIES) { Q2qAltStop(c, 1); break; }
+        Q2qAltRequest(c, 0x02);
+        break;
+    case 2:     /* stored Discover Modes response of SVID 0xFF01: pin assignments (max77705_vdm_process_discover_mode) */
+        if (got && id == 0x03 && cmd == 3 && type == 1 && svid == 0xFF01) {
+            ULONG cap = vdo & 3, receptacle = (vdo >> 6) & 1;
+            c->AltCaps = vdo;
+            /* UFP_D capable (1) or both (3): a receptacle lists its pins as UFP_D, a plug (captive cable) as DFP_D; DFP_D only (2) is refused */
+            pins = (cap == 1 || cap == 3) ? (receptacle ? ((vdo >> 16) & 0xFF) : ((vdo >> 8) & 0xFF)) : 0;
+            c->AltPins = pins;
+            if (!(pins & 0x1C)) { Q2qAltStop(c, 2); break; }
+            c->AltState = 3; c->AltTries = 0;
+            RtlCopyMemory(m, g_AltEnter, 6);
+            if (NT_SUCCESS(Q2qAltSend(c, m, 6))) c->AltState = 4;
+            break;
+        }
+        if (++c->AltTries > Q2Q_ALT_RETRIES) { Q2qAltStop(c, 2); break; }
+        Q2qAltRequest(c, 0x03);
+        break;
+    case 4:     /* Enter Mode sent: wait for the stored Enter Mode response */
+        if (got && id == 0x04 && cmd == 4 && svid == 0xFF01) {
+            if (type == 1) { c->AltState = 5; c->AltTries = 0; Q2qAltRequest(c, 0x10); break; }
+            if (type == 2) { Q2qAltStop(c, 3); break; }
+        }
+        if (++c->AltTries > Q2Q_ALT_RETRIES) { Q2qAltStop(c, 3); break; }
+        Q2qAltRequest(c, 0x04);
+        break;
+    case 5:     /* DP Status Update or Attention with Port_Connected != 0, then the pin and Configure (max77705_vdm_dp_status_update) */
+        if (got && (id == 0x10 || id == 0x06) && svid == 0xFF01 && type != 2 && (vdo & 3) != 0) {
+            c->AltStatus = vdo; c->AltHpd = (vdo >> 7) & 1;
+            c->AltPin = Q2qAltPickPin(c->AltPins, vdo);
+            if (!c->AltPin) { Q2qAltStop(c, 2); break; }
+            c->AltState = 6; c->AltTries = 0;
+            m[0] = 0x48; m[1] = 0x0A; m[2] = 0x11; m[3] = 0x81; m[4] = 0x01; m[5] = 0xFF; m[6] = 0x06; m[7] = (UCHAR)c->AltPin; m[8] = 0; m[9] = 0;
+            if (NT_SUCCESS(Q2qAltSend(c, m, 10))) c->AltState = 7;
+            break;
+        }
+        if (++c->AltTries > 2 * Q2Q_ALT_RETRIES) { Q2qAltStop(c, 4); break; }
+        c->AltFlip ^= 1;
+        Q2qAltRequest(c, c->AltFlip ? 0x06 : 0x10);
+        break;
+    case 7:     /* Configure sent: wait for the stored DP Configure response */
+        if (got && id == 0x11 && cmd == 0x11 && svid == 0xFF01) {
+            if (type == 1) { c->AltState = 8; c->AltTries = 0; Q2qAltRequest(c, 0x06); break; }
+            if (type == 2) { Q2qAltStop(c, 5); break; }
+        }
+        if (++c->AltTries > Q2Q_ALT_RETRIES) { Q2qAltStop(c, 5); break; }
+        Q2qAltRequest(c, 0x11);
+        break;
+    case 8:     /* 0.3.10: configured. HPD latched from the latest stored Attention / DP Status VDO (HPD_State bit 7, HPD_Interrupt bit 8);
+                 * a response is read only after its PD_INT bit (Attention bit 4, DP Status Update bit 2), one per poll, Attention first. */
+        if (got && (id == 0x10 || id == 0x06) && svid == 0xFF01 && type != 2 && (vdo & 3) != 0) {
+            if (vdo & 0x100) c->AltHpdIrq++;
+            c->AltStatus = vdo; c->AltHpd = (vdo >> 7) & 1;
+        }
+        if (c->IntNow & (0x10u << 16)) c->AltWant |= 1;
+        if (c->IntNow & (0x04u << 16)) c->AltWant |= 2;
+        if (c->AltWant & 1) { c->AltWant &= ~1; Q2qAltRequest(c, 0x06); }
+        else if (c->AltWant & 2) { c->AltWant &= ~2; Q2qAltRequest(c, 0x10); }
+        break;
+    default:
+        break;
+    }
+}
+
+static VOID Q2qVbusPoll(PQ2Q_CTX c)
+{
+    UCHAR cc0, intok, cnfg00, c06, c02, after, t, inputs;
+    USHORT socw;
+    LONG cc, chgin, soc = -1;
+    ULONG pin;
+    BOOLEAN attach, present = FALSE, recycle = FALSE;
+    PQ2Q_CTX bat;
+    if (!NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x0A, &cc0))) {   /* own USB-C target */
+        c->VbusErrors++;
+        Q2qVbusPublish(c);
+        return;
+    }
+    c->LastCc0 = cc0;
+    cc = cc0 & 7;
+    c->LastCc = cc;
+    /* 0.3.2: read-only telemetry; a failed read is published as such and decides nothing */
+    c->LastCc1 = NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x0B, &t)) ? t : Q2Q_REG_FAILED;
+    c->LastSys = NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x07, &t)) ? t : Q2Q_REG_FAILED;
+    c->LastBc = NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x08, &t)) ? t : Q2Q_REG_FAILED;
+    /* 0.3.7 pdstat: read-only PD/alt-mode status telemetry; decides nothing */
+    c->LastUsbc1 = NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x06, &t)) ? t : Q2Q_REG_FAILED;
+    c->LastPd1 = NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x0D, &t)) ? t : Q2Q_REG_FAILED;
+    if (c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x20)) c->PdEnterSeen = 1;
+    if (NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x0C, &t))) {
+        if (t != (c->PdMsgHist & 0xFF) || c->LastPd0 == Q2Q_REG_FAILED) c->PdMsgHist = (c->PdMsgHist << 8) | t;
+        if (t >= 0x61 && t <= 0x68) c->PdMsgMask |= 1u << (t - 0x61);
+        else if (t != 0) c->PdMsgMask |= 0x80000000u;
+        c->LastPd0 = t;
+    } else c->LastPd0 = Q2Q_REG_FAILED;
+    /* 0.3.9 pdinit: after the telemetry, before any lock; decides nothing about the boost */
+    Q2qAltStep(c, (BOOLEAN)(cc == 2 || (cc == 0 && (cc0 & 0x08) && (((cc0 >> 6) & 3) == 1 || ((cc0 >> 6) & 3) == 2))));
+    /* 0.3.2: CCPinStat 7:6 (1 CC1, 2 CC2), CCVcnStat bit 3 */
+    pin = (cc0 >> 6) & 3;
+    attach = (BOOLEAN)(cc == 2 || (cc == 0 && (cc0 & 0x08) && (pin == 1 || pin == 2)));
+    if (attach) {
+        c->NoAttachPolls = 0;
+        if (c->AttachPolls < Q2Q_ATTACH_POLLS) c->AttachPolls++;
+    } else {
+        c->AttachPolls = 0;
+        if (c->NoAttachPolls < Q2Q_DETACH_POLLS && ++c->NoAttachPolls == Q2Q_DETACH_POLLS) {
+            c->OnTries = 0;
+        }
+    }
+    /* 0.3.6: the recovery is armed only by an external source that turned back into an attach without a real detach */
+    if (cc == 1) {
+        c->FromSource = TRUE;
+        c->IdlePolls = c->RecoverTries = c->RecoverPolls = c->RecoverHold = 0;
+    } else if (attach) {
+        c->IdlePolls = 0;
+    } else if (c->IdlePolls < Q2Q_DETACH_POLLS && ++c->IdlePolls == Q2Q_DETACH_POLLS) {
+        c->FromSource = FALSE;
+        c->RecoverTries = c->RecoverPolls = c->RecoverHold = 0;
+    }
+    if (c->FromSource && attach && g_OtgOn && c->RecoverTries < Q2Q_RECOVER_TRIES && c->OnTries < Q2Q_MAX_ON_TRIES) {
+        if (++c->RecoverPolls >= Q2Q_RECOVER_WAIT_POLLS) {
+            c->RecoverPolls = 0;
+            if (NT_SUCCESS(Q2qUsbDevicePresent(&present))) {
+                if (present) c->FromSource = FALSE; else recycle = TRUE;
+            }
+        }
+    } else {
+        c->RecoverPolls = 0;
+    }
+    ExAcquireFastMutex(&g_BatMx);
+    bat = g_Bat;
+    c->BatLinked = bat != NULL;
+    if (!bat) goto unlocked;   /* no BAT0 in D0: nothing can be switched (BAT0 turned the boost off on its way out) */
+    WdfWaitLockAcquire(bat->Lock, NULL);
+    if (!NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB2, &intok)) || !NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB7, &cnfg00))) {
+        c->VbusErrors++;
+        if (c->VbusErrors % 8 == 0) Q2qVbusOff(c, bat);   /* bus trouble: do not leave the boost on blindly */
+        goto out;
+    }
+    if (NT_SUCCESS(Q2qVRead(c, bat, 2, 0x06, (PUCHAR)&socw, 2)))
+        soc = (LONG)((socw >> 8) & 0xFF);
+    chgin = (intok >> 6) & 1;
+    c->LastIntOk = intok; c->LastCnfg00 = cnfg00;
+    c->LastChgin = chgin; c->LastSoc = soc;
+    if (!g_OtgOn) {
+        UCHAR mode = cnfg00 & 0x0F;
+        if (c->RecoverHold) {
+            c->RecoverHold--;   /* 0.3.6: VBUS is being cycled */
+        } else if (attach && c->AttachPolls >= Q2Q_ATTACH_POLLS && c->OnTries < Q2Q_MAX_ON_TRIES &&
+            !chgin && soc >= 15 && (mode == 0x0 || mode == 0x4 || mode == 0x5) && !c->Observe) {
+            c->OnTries++;
+            g_SavedMode = mode;
+            if (NT_SUCCESS(Q2qRead8(c, bat, 1, 0xBD, &c06)) && NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB9, &c02)) &&
+                NT_SUCCESS(Q2qChgWrite(c, bat, 0xBD, (UCHAR)(c06 | 0x0C))) &&
+                NT_SUCCESS(Q2qChgWrite(c, bat, 0xB9, (UCHAR)((c02 & 0x3F) | 0x40))) &&
+                NT_SUCCESS(Q2qChgWrite(c, bat, 0xB7, (UCHAR)((cnfg00 & 0xF0) | mode | 0x0A))) &&
+                NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB7, &after)) && (after & 0x0A) == 0x0A) {
+                g_OtgOn = TRUE;
+                c->VbusOn++;
+            } else {
+                c->VbusErrors++;
+                g_OtgOn = TRUE;      /* make Q2qVbusOff restore the saved mode if any write landed */
+                Q2qVbusOff(c, bat);
+            }
+        }
+    } else {
+        /* 0.3.3: CHGIN_OK reads 1 from our own boost (OTG test 3), so it cannot end it */
+        ULONG why = !attach ? Q2Q_OFF_DETACH : (soc >= 0 && soc < 10) ? Q2Q_OFF_SOC : recycle ? Q2Q_OFF_RECOVER : Q2Q_OFF_NONE;
+        if (why != Q2Q_OFF_NONE) {
+            Q2qVbusOff(c, bat);
+            if (!g_OtgOn) {
+                c->OffReason = why;
+                if (why == Q2Q_OFF_RECOVER) {
+                    c->RecoverTries++;
+                    c->RecoverCount++;
+                    c->RecoverHold = Q2Q_RECOVER_HOLD_POLLS;
+                }
+            }
+        }
+    }
+    /* 0.3.6: BAT0 polls every 15 s; a change of the external inputs refreshes it now. BAT0 is linked, so its timer exists and is not being torn down. */
+    inputs = Q2qExternalInputs(intok, cnfg00);
+    if (inputs != c->LastInputs) {
+        c->LastInputs = inputs;
+        WdfTimerStart(bat->Timer, WDF_REL_TIMEOUT_IN_MS(10));
+    }
+out:
+    WdfWaitLockRelease(bat->Lock);
+unlocked:
+    ExReleaseFastMutex(&g_BatMx);
+    Q2qVbusPublish(c);
+}
+
+/* 0.3: BAT0 side. Linked = its targets are open and it is in D0; unlinking switches the boost off first. */
+static VOID Q2qBatLink(PQ2Q_CTX c, BOOLEAN link)
+{
+    if (c->Role != 0) return;
+    ExAcquireFastMutex(&g_BatMx);
+    if (link) {
+        g_Bat = c;
+    } else if (g_Bat == c) {
+        WdfWaitLockAcquire(c->Lock, NULL);
+        Q2qVbusOff(NULL, c);
+        WdfWaitLockRelease(c->Lock);
+        g_Bat = NULL;
+    }
+    ExReleaseFastMutex(&g_BatMx);
 }
 
 /* fg-registers.json: VCELL ~ 78.125 uV/LSB (exact integer form of max77705_fg_read_vcell). */
@@ -184,7 +869,7 @@ static ULONG Q2qFullMwh(PQ2Q_CTX c, const Q2Q_SAMPLE *s) { return s->FullCapRepM
 static ULONG Q2qPowerState(const Q2Q_SAMPLE *s)
 {
     ULONG ps = 0;
-    if (s->ChgValid && (s->ChgIntOk & 0x60)) ps |= BATTERY_POWER_ON_LINE;      /* CHGIN_OK | WCIN_OK */
+    if (s->ChgValid && Q2qExternalInputs(s->ChgIntOk, s->ChgCnfg00)) ps |= BATTERY_POWER_ON_LINE;
     if ((ps & BATTERY_POWER_ON_LINE) && s->AvgCurrentMa > 0) ps |= BATTERY_CHARGING;
     if (s->AvgCurrentMa < 0) ps |= BATTERY_DISCHARGING;
     if (s->Soc0p1 < 40 && (ps & BATTERY_DISCHARGING)) ps |= BATTERY_CRITICAL;
@@ -368,6 +1053,11 @@ static NTSTATUS Q2qSetInformation(PVOID Context, ULONG BatteryTag, BATTERY_SET_I
 static VOID Q2qTimer(WDFTIMER Timer)
 {
     PQ2Q_CTX c = Q2qGetCtx(WdfTimerGetParentObject(Timer));
+    if (c->Role == 1) {
+        Q2qVbusPoll(c);
+        WdfTimerStart(Timer, WDF_REL_TIMEOUT_IN_MS(Q2Q_VBUS_POLL_MS));
+        return;
+    }
     Q2qRefresh(c, TRUE);
     WdfTimerStart(Timer, WDF_REL_TIMEOUT_IN_MS(Q2Q_POLL_MS));  /* passive-level timers cannot be periodic */
 }
@@ -424,6 +1114,11 @@ static NTSTATUS Q2qSelfManagedIoInit(WDFDEVICE Device)
     PQ2Q_CTX c = Q2qGetCtx(Device);
     BATTERY_MINIPORT_INFO_V1_1 info;
     NTSTATUS st;
+    if (c->Role == 1) {   /* VBUS role: no battery class, just the 500 ms poll */
+        Q2qVbusPoll(c);
+        WdfTimerStart(c->Timer, WDF_REL_TIMEOUT_IN_MS(Q2Q_VBUS_POLL_MS));
+        return STATUS_SUCCESS;
+    }
     Q2qRefresh(c, FALSE);
     RtlZeroMemory(&info, sizeof(info));
     info.MajorVersion = BATTERY_CLASS_MAJOR_VERSION;
@@ -442,6 +1137,7 @@ static NTSTATUS Q2qSelfManagedIoInit(WDFDEVICE Device)
     st = BatteryClassInitializeDevice((PBATTERY_MINIPORT_INFO)&info, &c->ClassHandle);
     WdfWaitLockRelease(c->ClassLock);
     if (!NT_SUCCESS(st)) return st;
+    Q2qBatLink(c, TRUE);   /* 0.3 */
     WdfTimerStart(c->Timer, WDF_REL_TIMEOUT_IN_MS(Q2Q_POLL_MS));
     return STATUS_SUCCESS;
 }
@@ -449,21 +1145,71 @@ static NTSTATUS Q2qSelfManagedIoInit(WDFDEVICE Device)
 static VOID Q2qSelfManagedIoCleanup(WDFDEVICE Device)
 {
     PQ2Q_CTX c = Q2qGetCtx(Device);
+    Q2qBatLink(c, FALSE);   /* 0.3: boost off + unlink before the targets close; 0.3.6: before the timer stops, so VBS0 cannot re-arm it (no-op for VBS0) */
     WdfTimerStop(c->Timer, TRUE);
+    if (c->Role == 1) {   /* never leave the boost on */
+        ExAcquireFastMutex(&g_BatMx);
+        if (g_Bat) {
+            WdfWaitLockAcquire(g_Bat->Lock, NULL);
+            Q2qVbusOff(c, g_Bat);
+            WdfWaitLockRelease(g_Bat->Lock);
+        }
+        ExReleaseFastMutex(&g_BatMx);
+        Q2qVbusPublish(c);
+    }
     WdfWaitLockAcquire(c->ClassLock, NULL);
     if (c->ClassHandle) { BatteryClassUnload(c->ClassHandle); c->ClassHandle = NULL; }
     WdfWaitLockRelease(c->ClassLock);
 }
 
+/* VBUS role: power-down (Sx, shutdown, D3) -> stop polling and drop the boost; back in D0 -> poll again */
+static NTSTATUS Q2qSelfManagedIoSuspend(WDFDEVICE Device)
+{
+    PQ2Q_CTX c = Q2qGetCtx(Device);
+    if (c->Role != 1) {   /* 0.3: BAT0 leaving D0: boost off, unlink */
+        Q2qBatLink(c, FALSE);
+        return STATUS_SUCCESS;
+    }
+    WdfTimerStop(c->Timer, TRUE);
+    ExAcquireFastMutex(&g_BatMx);
+    if (g_Bat) {
+        WdfWaitLockAcquire(g_Bat->Lock, NULL);
+        Q2qVbusOff(c, g_Bat);
+        WdfWaitLockRelease(g_Bat->Lock);
+    }
+    ExReleaseFastMutex(&g_BatMx);
+    Q2qVbusPublish(c);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS Q2qSelfManagedIoRestart(WDFDEVICE Device)
+{
+    PQ2Q_CTX c = Q2qGetCtx(Device);
+    if (c->Role == 1) WdfTimerStart(c->Timer, WDF_REL_TIMEOUT_IN_MS(Q2Q_VBUS_POLL_MS));
+    else if (c->ClassHandle) Q2qBatLink(c, TRUE);   /* 0.3: BAT0 back in D0 */
+    return STATUS_SUCCESS;
+}
+
 static VOID Q2qIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Code)
 {
-    PQ2Q_CTX c = Q2qGetCtx(WdfIoQueueGetDevice(Queue));
+    /* 0.3.1: only IOCTLs battc did not take reach the WDF queue (see Q2qPreprocessDeviceControl) */
+    UNREFERENCED_PARAMETER(Queue); UNREFERENCED_PARAMETER(OutLen); UNREFERENCED_PARAMETER(InLen); UNREFERENCED_PARAMETER(Code);
+    WdfRequestComplete(Request, STATUS_NOT_SUPPORTED);
+}
+
+/* 0.3.1: battc gets the raw IRP before KMDF owns it (simbatt pattern); unsupported ones continue to the WDF queue. */
+static NTSTATUS Q2qPreprocessDeviceControl(WDFDEVICE Device, PIRP Irp)
+{
+    PQ2Q_CTX c = Q2qGetCtx(Device);
     NTSTATUS st = STATUS_NOT_SUPPORTED;
-    UNREFERENCED_PARAMETER(OutLen); UNREFERENCED_PARAMETER(InLen); UNREFERENCED_PARAMETER(Code);
     WdfWaitLockAcquire(c->ClassLock, NULL);
-    if (c->ClassHandle) st = BatteryClassIoctl(c->ClassHandle, WdfRequestWdmGetIrp(Request));
+    if (c->ClassHandle) st = BatteryClassIoctl(c->ClassHandle, Irp);
     WdfWaitLockRelease(c->ClassLock);
-    if (st == STATUS_NOT_SUPPORTED) WdfRequestComplete(Request, st);  /* otherwise battc owns the IRP */
+    if (st == STATUS_NOT_SUPPORTED) {
+        IoSkipCurrentIrpStackLocation(Irp);
+        st = WdfDeviceWdmDispatchPreprocessedIrp(Device, Irp);
+    }
+    return st;
 }
 
 static NTSTATUS Q2qDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT Init)
@@ -483,7 +1229,11 @@ static NTSTATUS Q2qDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT Init)
     pnp.EvtDeviceReleaseHardware = Q2qReleaseHardware;
     pnp.EvtDeviceSelfManagedIoInit = Q2qSelfManagedIoInit;
     pnp.EvtDeviceSelfManagedIoCleanup = Q2qSelfManagedIoCleanup;
+    pnp.EvtDeviceSelfManagedIoSuspend = Q2qSelfManagedIoSuspend;
+    pnp.EvtDeviceSelfManagedIoRestart = Q2qSelfManagedIoRestart;
     WdfDeviceInitSetPnpPowerEventCallbacks(Init, &pnp);
+    st = WdfDeviceInitAssignWdmIrpPreprocessCallback(Init, Q2qPreprocessDeviceControl, IRP_MJ_DEVICE_CONTROL, NULL, 0);  /* 0.3.1 */
+    if (!NT_SUCCESS(st)) return st;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, Q2Q_CTX);
     st = WdfDeviceCreate(&Init, &attr, &device);
     if (!NT_SUCCESS(st)) return st;
@@ -494,8 +1244,14 @@ static NTSTATUS Q2qDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT Init)
     c->NominalMv = 3880;
     if (NT_SUCCESS(WdfDeviceOpenRegistryKey(device, PLUGPLAY_REGKEY_DEVICE, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
         DECLARE_CONST_UNICODE_STRING(nv, L"NominalVoltage_mV");
+        DECLARE_CONST_UNICODE_STRING(rn, L"Q2qRole");
+        DECLARE_CONST_UNICODE_STRING(on, L"Q2qVbusObserve");
         ULONG v = 0;
         if (NT_SUCCESS(WdfRegistryQueryULong(key, &nv, &v)) && v >= 3000 && v <= 4500) c->NominalMv = v;
+        v = 0;
+        if (NT_SUCCESS(WdfRegistryQueryULong(key, &rn, &v)) && v == 1) c->Role = 1;
+        v = 0;
+        if (NT_SUCCESS(WdfRegistryQueryULong(key, &on, &v)) && v == 1) c->Observe = TRUE;
         WdfRegistryClose(key);
     }
     WDF_OBJECT_ATTRIBUTES_INIT(&attr);
@@ -518,6 +1274,7 @@ static NTSTATUS Q2qDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT Init)
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
     WDF_DRIVER_CONFIG cfg;
+    ExInitializeFastMutex(&g_BatMx);   /* 0.3 */
     WDF_DRIVER_CONFIG_INIT(&cfg, Q2qDeviceAdd);
     cfg.DriverPoolTag = Q2Q_TAG;
     return WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &cfg, WDF_NO_HANDLE);

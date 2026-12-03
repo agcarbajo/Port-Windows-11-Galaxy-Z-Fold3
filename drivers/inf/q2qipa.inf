@@ -1,0 +1,85 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Q2Q%
+DriverVer   = 11/27/2026, 1.0.3454.1105
+CatalogFile = q2qipa.cat
+PnpLockdown = 1
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskId1%
+
+[SourceDisksFiles]
+qcipa8350.sys         = 1
+ipa_fws.elf           = 1
+ipa_resources.bin     = 1
+mbbntad_resources.bin = 1
+
+[Manufacturer]
+%Q2Q% = Standard, NTARM64.10.0...16299
+
+[Standard.NTARM64.10.0...16299]
+%ipa.DeviceDesc% = ipa_Device, ACPI\Q2QI1A6A
+
+[ipa_Device.NT]
+CopyFiles = ipa_Files
+AddReg    = IPA_Children, MBBNTAD_Bin_Path, FeatureControl
+
+[ipa_Files]
+qcipa8350.sys
+ipa_fws.elf
+ipa_resources.bin
+mbbntad_resources.bin
+
+[ipa_Device.NT.HW]
+AddReg = ipa_Acl
+
+[ipa_Acl]
+HKR,, Security,, "D:P(A;;GA;;;BA)(A;;GA;;;SY)"
+
+[ipa_Device.NT.Services]
+AddService = Q2QIPA, 0x00000002, ipa_Service_Inst
+
+[ipa_Service_Inst]
+DisplayName   = %ipa.SVCDESC%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\qcipa8350.sys
+AddReg        = IPA_Reg
+
+[IPA_Reg]
+HKR, "Parameters", "OciMemSize", 0x00010001, 0x2000
+HKR, "Parameters", "OciMemAddr", 0x00010001, 0x146BD000
+HKR, "Parameters", "NumPipes",   0x00010001, 0x4
+HKR, "Parameters", "PipeCfg",    0x00000001, 0x05, 0x00, 0x00, 0x06, 0x00, 0x01, 0x0e, 0x01, 0x05, 0x0c, 0x01, 0x03   ; IPA v4.9 pipes (was a hand edit)
+HKR, "Parameters", "disablePowerCollapse", 0x00010001, 0x1
+
+[IPA_Children]
+HKR, MBBNTAD_CHILD, "HIDNTAD",  0x00000000, "IPAB\QCOM1AD7"
+HKR, MBBNTAD_CHILD, "DESCNTAD", 0x00000000, "Qualcomm(R) MBB NetAdapter Device"
+
+[MBBNTAD_Bin_Path]
+HKR, MBBNTAD_CHILD, "MBBNTAD_BIN_PATH", 0x00000000, %13%\mbbntad_resources.bin
+
+[FeatureControl]
+HKR, "FeatureControl", "EnableQueryRemove", 0x00000001, 0x1
+
+[ipa_Device.NT.Wdf]
+KmdfService = Q2QIPA, ipa_wdfsect
+
+[ipa_wdfsect]
+KmdfLibraryVersion = 1.31
+
+[Strings]
+Q2Q            = "q2q project"
+DiskId1        = "q2q IPA"
+ipa.DeviceDesc = "Qualcomm(R) IPA Bus Driver"
+ipa.SVCDESC    = "Qualcomm(R) IPA Bus Driver"

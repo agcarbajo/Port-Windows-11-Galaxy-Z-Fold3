@@ -1,0 +1,56 @@
+; q2qfold.inf - Android-like display policy service for the Samsung Galaxy Z Fold3 (q2q) under Windows on ARM.
+; Primitive driver package (no device): installs the Win32 service Q2qFold from the driver store and starts it.
+;   install  : pnputil /add-driver q2qfold.inf /install
+;   uninstall: pnputil /delete-driver <oemNN.inf> /uninstall
+; Nothing here depends on one Windows installation: no paths outside the driver store, no instance ids.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+DriverVer   = 12/03/2026,1.2.0.0
+CatalogFile = q2qfold.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+q2qfold.exe = 1
+
+[DefaultInstall.NTarm64]
+CopyFiles = Q2qFold.Files
+
+[Q2qFold.Files]
+q2qfold.exe
+
+[DefaultInstall.NTarm64.Services]
+AddService = Q2qFold, 0x00000800, Q2qFold.Service
+
+[Q2qFold.Service]
+DisplayName   = %ServiceName%
+Description   = %ServiceDescription%
+ServiceType   = 0x00000010
+StartType     = 2
+ErrorControl  = 1
+ServiceBinary = %13%\q2qfold.exe
+AddReg        = Q2qFold.Parameters
+
+[Q2qFold.Parameters]
+HKR, Parameters, Topology,   0x00010001, 1
+HKR, Parameters, Rotation,   0x00010001, 1
+HKR, Parameters, CoverFrame, 0x00010001, 0
+HKR, Parameters, CoverBrightness, 0x00010001, 1   ; 1.1.0: cover brightness while folded (needs miniport wddm136port_covbr)
+HKR, Parameters, External,   0x00010001, 3   ; 1.2.0: external monitor policy (bit 0 folded: external only; bit 1 open: inner + external)
+HKR, Parameters, Log,        0x00010001, 1
+HKR, Parameters, Tray,       0x00010001, 0   ; 2026-11-29: tray icon untested, off by default
+
+[Strings]
+Provider           = "q2q WOA project"
+DiskName           = "q2qfold installation disk"
+ServiceName        = "q2q fold display policy"
+ServiceDescription = "Shows the desktop on the inner panel when the phone is open and rotates the cover panel when it is closed."

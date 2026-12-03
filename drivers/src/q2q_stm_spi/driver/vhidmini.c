@@ -707,7 +707,7 @@ NTSTATUS
             Type = pDescriptor->u.Connection.Type;
 
 #ifdef Q2Q_STM_NATIVE_POLL
-            if (Class != CM_RESOURCE_CONNECTION_CLASS_SERIAL || Type != CM_RESOURCE_CONNECTION_TYPE_SERIAL_SPI || fSpbResourceFound)
+            if (Class != CM_RESOURCE_CONNECTION_CLASS_SERIAL || Type != Q2Q_STM_BUS_TYPE || fSpbResourceFound)
                 return STATUS_DEVICE_CONFIGURATION_ERROR;
 #endif
             if ((Class == CM_RESOURCE_CONNECTION_CLASS_SERIAL) &&
@@ -753,6 +753,13 @@ NTSTATUS
     // An SPB resource is required.
     //
 
+#ifdef Q2Q_STM_FOLD_BB
+    /* q2q 0.4.0.0: GPIO transport, the ACPI node has no I2C resource */
+    if (fSpbResourceFound)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    pDevice->ConnectionType = Q2Q_STM_BUS_TYPE;
+    fSpbResourceFound = TRUE;
+#endif
 #ifdef Q2Q_STM_NATIVE_POLL
     if (fSpbResourceFound == FALSE)
 #else
@@ -871,6 +878,9 @@ OnD0Entry(
     // Create the SPB target.
     //
 
+#ifdef Q2Q_STM_FOLD_BB
+    status = STATUS_SUCCESS;   /* q2q 0.4.0.0: no SPB target */
+#else
     WDF_OBJECT_ATTRIBUTES targetAttributes;
     WDF_OBJECT_ATTRIBUTES_INIT(&targetAttributes);
 
@@ -878,6 +888,7 @@ OnD0Entry(
         pDevice->Device,
         &targetAttributes,
         &pDevice->SpbController);
+#endif
 
     if (!NT_SUCCESS(status))
     {
@@ -1326,7 +1337,7 @@ Return Value:
     }
     else {
         *CompleteRequest = FALSE;
-        if (QueueContext->DeviceContext->ConnectionType == CM_RESOURCE_CONNECTION_TYPE_SERIAL_SPI)
+        if (QueueContext->DeviceContext->ConnectionType == Q2Q_STM_BUS_TYPE)
             Q2qSpiDeliver(QueueContext->DeviceContext);
     }
 
@@ -2138,7 +2149,7 @@ OnInterruptIsr(
 
     device = WdfInterruptGetDevice(FxInterrupt);
     pDevice = GetDeviceContext(device);
-    if (pDevice->ConnectionType == CM_RESOURCE_CONNECTION_TYPE_SERIAL_SPI)
+    if (pDevice->ConnectionType == Q2Q_STM_BUS_TYPE)
         return Q2qSpiInterrupt(pDevice);
 
     //
@@ -2252,6 +2263,17 @@ SpbDeviceOpen(
     _In_  PDEVICE_CONTEXT  pDevice
 )
 {
+#ifdef Q2Q_STM_FOLD_BB
+    NTSTATUS bbStatus;
+    Q2qSpiRecordStatus(pDevice, STATUS_PENDING);
+    bbStatus = Q2qBbOpen();
+    if (!NT_SUCCESS(bbStatus))
+        return bbStatus;
+    bbStatus = Q2qSpiStart(pDevice);
+    if (!NT_SUCCESS(bbStatus))
+        Q2qBbClose();
+    return bbStatus;
+#else
     WDF_IO_TARGET_OPEN_PARAMS  openParams;
     NTSTATUS status;
     DECLARE_UNICODE_STRING_SIZE(DevicePath, RESOURCE_HUB_PATH_SIZE);
@@ -2264,6 +2286,13 @@ SpbDeviceOpen(
     // Open a handle to the SPB controller.
     //
 
+#ifdef Q2Q_STM_FOLD_I2C
+    if (pDevice->ConnectionType == Q2Q_STM_BUS_TYPE) {
+        extern VOID Q2qFoldSe17Clock(VOID);   /* q2q 0.3.2.0: SE17 clock before the SPB target is opened */
+        Q2qFoldSe17Clock();
+        Q2qSpiRecordStatus(pDevice, STATUS_PENDING);
+    }
+#endif
     WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(
         &openParams,
         &DevicePath,
@@ -2279,7 +2308,7 @@ SpbDeviceOpen(
 
     if (!NT_SUCCESS(status))
         return status;
-    if (pDevice->ConnectionType == CM_RESOURCE_CONNECTION_TYPE_SERIAL_SPI) {
+    if (pDevice->ConnectionType == Q2Q_STM_BUS_TYPE) {
         status = Q2qSpiStart(pDevice);
         if (!NT_SUCCESS(status))
             WdfIoTargetClose(pDevice->SpbController);
@@ -2299,6 +2328,7 @@ SpbDeviceOpen(
     if (pDevice->Interrupt)
         WdfInterruptEnable(pDevice->Interrupt);
     return STATUS_SUCCESS;
+#endif /* Q2Q_STM_FOLD_BB */
 }
 VOID
 SpbDeviceClose(
@@ -2307,8 +2337,13 @@ SpbDeviceClose(
 {
     if (pDevice->Interrupt)
         WdfInterruptDisable(pDevice->Interrupt);
-    if (pDevice->ConnectionType == CM_RESOURCE_CONNECTION_TYPE_SERIAL_SPI && pDevice->SpbController)
+#ifdef Q2Q_STM_FOLD_BB
+    Q2qSpiRecordStatus(pDevice, Q2qSpiStop(pDevice));
+    Q2qBbClose();
+#else
+    if (pDevice->ConnectionType == Q2Q_STM_BUS_TYPE && pDevice->SpbController)
         Q2qSpiRecordStatus(pDevice, Q2qSpiStop(pDevice));
+#endif
     if (pDevice->SpbController)
         WdfIoTargetClose(pDevice->SpbController);
     Q2qStmResetState(&pDevice->TouchState);

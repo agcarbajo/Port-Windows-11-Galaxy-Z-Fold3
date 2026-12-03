@@ -198,6 +198,24 @@ OnInterruptIsr(
     _In_  ULONG        MessageID
 );
 
+/* q2q fold (2026-11-17): the cover panel's STM fts9cu59 is on I2C (Q2Q_STM_FOLD_I2C build); the inner fts9cu80f on SPI */
+#ifdef Q2Q_STM_FOLD_I2C
+#define Q2Q_STM_BUS_TYPE CM_RESOURCE_CONNECTION_TYPE_SERIAL_I2C
+#else
+#define Q2Q_STM_BUS_TYPE CM_RESOURCE_CONNECTION_TYPE_SERIAL_SPI
+#endif
+
+#ifdef Q2Q_STM_FOLD_BB
+/* q2q fold 0.4.0.0: GPIO transport of the cover touch, q2q_stm_gpio.c (no SPB target, no SE17/GSI) */
+NTSTATUS Q2qBbOpen(VOID);
+VOID Q2qBbClose(VOID);
+NTSTATUS Q2qBbWriteRead(const UCHAR *Tx, ULONG TxLength, UCHAR *Rx, ULONG RxLength);
+BOOLEAN Q2qBbShouldRead(VOID);
+extern ULONG Q2qBbVals[16];
+extern ULONG Q2qBbTaps[8];   /* raw x << 16 | y of the last touch-downs */
+extern ULONG Q2qBbTapCount;
+#endif
+
 NTSTATUS
 Q2qSpiStart(PDEVICE_CONTEXT Device);
 NTSTATUS

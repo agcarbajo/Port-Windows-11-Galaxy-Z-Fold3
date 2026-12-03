@@ -8,20 +8,11 @@ products:
 - windows-wdk
 ---
 
-# Galaxy Z Fold3 (q2q) main display touch driver
+# Local q2q protocol prototype — 2026-10-01
 
-KMDF HID minidriver for the STMicroelectronics touch controller of the Galaxy Z Fold3
-main display (ACPI `STFT180F`, SPI), based on [map220v/fts5cu56a-driver](https://github.com/map220v/fts5cu56a-driver).
+This working copy now includes an unvalidated q2q STM SPI branch in the minidriver, `driver/q2q_stm_spi.c`, a portable 16-byte event/FIFO/HID-state module and standalone tests. SPI uses full-duplex transfers, bounded timeouts and strict transferred-byte checks. Its startup sends only volatile scan-on plus FIFO reads; it does not run the legacy I2C reset/drain path or flash firmware/calibration/NVM. The passive interrupt path stores contact states and pending releases until a HID request is delivered. An ARM64-only prototype INF is present but no signed catalog or deployable package exists. Compile/tests passing do not establish controller/clock/GPIO/rail or q2q hardware compatibility. Do not install either the old base artifact or the unsigned prototype on the phone.
 
-- `driver/q2q_stm_spi.c`: SPI transport (full-duplex transfers, scan-on and FIFO reads).
-  It never writes controller firmware, calibration or NVM.
-- `driver/q2q_stm_protocol.*`: 16-byte event decoding / FIFO framing, with host tests in
-  `driver/q2q_stm_protocol_test.c`.
-- `driver/kmdf/q2q_stm_spi.inf`: ARM64 INF. Orientation defaults (`XRevert=1`, `YRevert=0`,
-  `XYExchange=1`) match the panel mounting.
-
-The prebuilt, test-signed package lives in `drivers/components/Touch/q2q_stm_spi`.
-The upstream license (GPL-3.0) and notices are retained.
+The upstream license and notices are retained. Protocol layout/framing was checked against the local Samsung `drivers/input/sec_input/stm_spi` reference and the live `stm_ts_spi` binding, rather than using the older legacy `fts9cu80f_spi` folder as the active driver.
 
 # HID Minidriver Sample (UMDF version 2)
 

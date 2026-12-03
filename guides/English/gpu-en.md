@@ -3,8 +3,8 @@
 [Home](../../README.md)
 
 > [!NOTE]
-> The driver package and the UEFI with the GPU ACPI changes are not published yet. This page
-> describes how they are installed and used.
+> The built driver package is not published yet. The sources are in
+> [`drivers/src/q2qa660`](../../drivers/src/q2qa660) and [`gpu/mesa`](../../gpu/mesa).
 
 ## What the package contains
 

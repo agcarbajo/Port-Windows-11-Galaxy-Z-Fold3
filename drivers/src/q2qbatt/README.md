@@ -1,13 +1,18 @@
-# q2qbatt — battery driver
+# q2qbatt — battery and USB-C driver
 
-KMDF battery miniclass for the Fold3. It reports one Windows battery from the MAX77705 fuel gauge,
-which measures the main and sub packs together (the hardware has no per-pack state of charge).
-Per-pack voltage and current from the two S2ASL01 limiters are published read-only under the
-device's `Device Parameters\Q2qLive` volatile key for diagnostics.
+KMDF driver for the MAX77705 PMIC of the Fold3, in two roles:
 
-The driver only reads registers; charging configuration is left as the firmware set it.
+- **Battery** (`ACPI\Q2QC0B01`, SSDT Q2QBATD): a battery miniclass that reports one Windows battery
+  from the MAX77705 fuel gauge, which measures the main and sub packs together (the hardware has no
+  per-pack state of charge). Per-pack voltage and current from the two S2ASL01 limiters are
+  published read-only for diagnostics. Charging configuration is left as the firmware set it.
+- **USB-C** (`ACPI\Q2QC0B02`, SSDT Q2QVBUS): VBUS for host mode, and the USB-PD / DisplayPort alt
+  mode sequence through the MAX77705 CC/PD controller (Discover Identity, SVIDs, Modes, Enter
+  Mode, DP Configure, HPD). The alt-mode state is published in the device's
+  `Device Parameters\Q2qLive` volatile key, which the GPU driver polls for the external display.
+  Alt mode is on by default; `Device Parameters\Q2qAltOff = 1` turns it off.
 
-## Device
+## Battery device
 
 `ACPI\Q2QC0B01`, defined by [`uefi/acpi/ssdt/SSDT-Q2QBATD.asl`](../../../uefi/acpi/ssdt/SSDT-Q2QBATD.asl).
 Connection order in `_CRS`:
