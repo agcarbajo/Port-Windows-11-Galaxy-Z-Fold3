@@ -1,6 +1,6 @@
 # Returning to TWRP
 
-[🏠 Home](../../README.md)
+[Home](../../README.md)
 
 TWRP is in the `recovery` partition and is never replaced by the port, so it is always reachable.
 

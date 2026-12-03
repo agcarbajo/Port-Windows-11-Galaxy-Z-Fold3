@@ -1,89 +1,83 @@
 # Project status
 
-[🏠 Home](../../README.md) | **English** | [Español](../Spanish/status.md)
+[Home](../../README.md) | **English** | [Español](../Spanish/status.md)
 
 - Device: **Samsung Galaxy Z Fold3 — SM-F926B / q2q**
-- Last updated: **2026-11-17**
-- Releases: none yet (development snapshot)
+- Last updated: **2026-12-03**
+- Releases: none yet
 
 ✅ Working · ⚠️ Partial · ❌ Not working · ❔ Not tested
 
-The summary table is in the [README](../../README.md#status). Results marked ¹ come from the
-development unit and need the GPU driver package and UEFI/ACPI changes that are not released yet.
-
-## 🖥️ Displays
+## Displays
 
 | Feature | Status | Notes |
 | --- | :---: | --- |
-| Inner panel 120 Hz | ✅¹ | 60 / 120 Hz selectable in Settings |
-| Cover panel 120 Hz | ✅¹ | Own EDID (physical size), 100–125 % scaling |
-| Cover panel 60 Hz | ⚠️¹ | Works with both screens on; fails when the cover is the only screen |
-| Extend / single screen | ✅¹ | Inner only, cover only and both, from Settings |
-| Brightness | ✅¹ | Both panels |
-| Window drag / scrolling | ✅¹ | ~8.3 ms per frame (120 fps) with both screens active |
-| Rotation / fold detection | ❌ | Needs the hinge and orientation sensors |
+| Inner panel | ✅ | 120 Hz, 60/120 Hz selectable, brightness |
+| Cover panel | ✅ | 120 Hz, 60/120 Hz selectable, brightness; own EDID (physical size), 100–125 % scaling |
+| Extend / single screen | ✅ | Inner only, cover only and both, from Settings |
+| Fold detection | ✅ | Windows switches between the inner and cover panels when folding / unfolding |
+| External display (USB-C) | ✅ | Native DisplayPort alt mode (pin assignment D, 2 lanes) as a third screen, 1080p; extend and duplicate; unplug / replug works |
+| External display while folded | ⚠️ | The external screen keeps the inner panel's mode and cannot be changed or turned off |
 
-## 🎆 GPU and graphics APIs
+## GPU (Adreno 660)
 
-| Feature | Status | Notes |
-| --- | :---: | --- |
-| WDDM driver | ✅¹ | Starts with Windows (normal PnP order), "Adreno 660" with usage in Task Manager |
-| DWM / transparency | ✅¹ | Desktop, Acrylic and Mica composed on the GPU |
-| Browser | ✅¹ | Edge / Chrome GPU compositing; WebGL ~85–95 fps |
-| Direct3D 11 (native) | ✅¹ | Feature level 10_1, ARM64 and x64 |
-| Direct3D 9 / 10 / 11 | ✅¹ | DXVK 2.7.1 per game (feature level 11_1) |
-| Direct3D 12 | ✅¹ | vkd3d-proton 3.1 per game |
-| Direct3D 9 without DXVK | ❌ | The native driver has no D3D9 interface |
-| Vulkan | ✅¹ | Mesa turnip, system-wide Khronos loader (ARM64 + x64) |
-| OpenGL | ⚠️¹ | OpenGL 4.6 through zink; slower than Vulkan in windowed apps |
-| 32-bit x86 apps | ❌ | No 32-bit driver |
+Own WDDM driver with a Mesa user-mode stack. Native Direct3D 11 (feature level 10_1), Direct3D
+9–12 through DXVK / vkd3d-proton, Vulkan (turnip) and OpenGL 4.6 (zink), for ARM64, emulated x64
+and 32-bit x86 processes. DWM, transparency and browser compositing run on the GPU. Details and the
+per-game tool: [GPU driver and games](gpu-en.md).
 
-Measured on the development unit: SuperTuxKart 1.5 at 1280×720 — OpenGL 98.6 fps (ARM64) /
-75.5 fps (x64); Direct3D 9 via DXVK 113 fps (ARM64) / 112 fps (x64).
-
-## 👆 Touch
+## Touch
 
 | Feature | Status | Notes |
 | --- | :---: | --- |
-| Inner display | ✅ | STM FTS SPI controller, own ARM64 driver |
-| Cover display | ❌ | The I2C controller and touch power come up, but every I2C transfer times out |
+| Inner display | ✅ | STM FTS over SPI, own ARM64 driver |
+| Cover display | ✅ | |
 
-## 📡 Connectivity
-
-| Feature | Status | Notes |
-| --- | :---: | --- |
-| Wi-Fi | ✅ | UEFI PCIe bring-up + Qualcomm WLAN driver |
-| Bluetooth | ⚠️¹ | Radio on, BLE and classic scanning; pairing not verified |
-| Mobile data | ❔ | |
-| USB | ❔ | |
-
-## 🔋 Power
+## Sensors
 
 | Feature | Status | Notes |
 | --- | :---: | --- |
-| Battery percentage | ✅¹ | Own battery driver (MAX77705 fuel gauge) |
-| Two battery packs | ⚠️¹ | The fuel gauge measures both packs as one; Windows shows a single battery |
-| Charging | ⚠️ | Keeps the firmware defaults; Windows does not control it |
-| Sleep / resume | ❔ | Hibernation is disabled |
+| Accelerometer / gyroscope | ✅ | Auto-rotation of the inner display |
+| Magnetometer / compass | ⚠️ | Readings work; not calibrated |
+| Ambient light | ⚠️ | Inner display auto-brightness works; the cover sensor is not read yet |
+| Proximity | ✅ | |
+| Hinge angle | ❌ | Not published by the sensor hub |
+| Barometer | ❌ | |
+| Fingerprint | ❌ | |
 
-## 🔧 Other hardware
+## Connectivity
 
 | Feature | Status | Notes |
 | --- | :---: | --- |
-| Power / volume buttons | ✅ | ACPI Generic Buttons |
-| Storage (UFS) | ✅ | Windows boots from UFS |
-| Hinge sensor | ❌ | |
-| Other sensors | ❔ | |
+| Wi-Fi | ✅ | |
+| Bluetooth | ✅ | |
+| Mobile data | ✅ | 5G / LTE |
+| GPS | ❌ | The driver loads but gets no fix |
+| USB | ✅ | Host mode through USB-C hubs: keyboard, mouse, storage |
+
+## Power
+
+| Feature | Status | Notes |
+| --- | :---: | --- |
+| Battery | ✅ | Own driver for the MAX77705 fuel gauge; both packs reported as one battery |
+| Charging | ❌ | Does not charge from a powered USB-C hub; battery drains fast with an external screen |
+| Sleep / resume | ❔ | Hibernation disabled |
+
+## Other hardware
+
+| Feature | Status | Notes |
+| --- | :---: | --- |
+| Power / volume buttons | ✅ | |
+| Storage (UFS) | ✅ | |
 | Audio | ❔ | |
 | Cameras | ❔ | |
-| Fingerprint | ❔ | |
 | S Pen | ❔ | |
 
 ## Known issues
 
-- Cover display at 60 Hz while it is the only active screen stops updating.
-- OpenGL (zink) is noticeably slower than Vulkan / DXVK in small windows.
-- Cover touch does not work yet.
+- Folding the phone with an external screen connected leaves that screen in the inner panel's mode.
+- No charging; with an external screen and a hub the battery drains in well under an hour.
+- After long periods in TWRP, the USB-C controller sometimes fails to negotiate with a hub until
+  Android has been booted once.
+- File Explorer and its context menu sometimes draw incorrectly.
 - Drivers are signed with a development certificate: test signing must stay enabled.
-
-Page layout based on the [Xiaomi Pad 5 project status](https://github.com/erdilS/Port-Windows-11-Xiaomi-Pad-5/blob/main/guide/English/status.md).

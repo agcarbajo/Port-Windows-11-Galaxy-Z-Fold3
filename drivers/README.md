@@ -9,7 +9,7 @@ Driver set for Windows 11 ARM64 on the Galaxy Z Fold3 (`q2q`, SM-F926B).
 | `components/Touch/q2q_stm_spi` | Main display touch driver (test-signed). Source: `src/q2q_stm_spi` |
 | `components/PEP/q2q_pep_lmh` | Qualcomm PEP with the LMH interrupt mask fix. Only the INF is kept here: the binary is generated from the BSP |
 | `components/WLAN/qcwlanhsp8380` | Qualcomm Wi-Fi 1.0.4516.4000, WHQL, from the Microsoft Update Catalog (downloaded) |
-| `src/q2qbatt` | Battery driver source (development unit; needs `uefi/acpi/ssdt/SSDT-Q2QBATD.asl`) |
+| `src/q2qbatt` | Battery driver source (needs `uefi/acpi/ssdt/SSDT-Q2QBATD.asl`) |
 | `tools/Fetch-Dependencies.ps1` | Downloads the BSP, the Wi-Fi package and DriverUpdater (pinned hashes / commits) and generates the PEP |
 | `tools/make_pep_lmh.py` | Patches the BSP `qcpep8350.sys` (three instructions) into the LMH-fixed PEP |
 | `tools/Install-Drivers.ps1` | Installs everything into the phone's offline Windows partition and applies the q2q defaults |

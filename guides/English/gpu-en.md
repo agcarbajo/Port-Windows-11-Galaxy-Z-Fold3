@@ -1,11 +1,10 @@
 # GPU driver and games
 
-[🏠 Home](../../README.md)
+[Home](../../README.md)
 
-> [!IMPORTANT]
-> The Adreno 660 driver package is **not released yet**. This page describes how it is installed
-> and used on the development unit, and will apply to the first release. It also needs a UEFI
-> with the GPU ACPI changes, which is not published yet either.
+> [!NOTE]
+> The driver package and the UEFI with the GPU ACPI changes are not published yet. This page
+> describes how they are installed and used.
 
 ## What the package contains
 
@@ -53,7 +52,7 @@ already installed `System32\vulkan-1.dll`, the package keeps it; check with
 
 - Refresh rate: Settings → System → Display → *(screen)* → Advanced display → 60 Hz / 120 Hz.
 - Both panels are separate displays: use *Extend*, *Show only on 1* or *Show only on 2*.
-- Known issue: the cover display at 60 Hz stops updating when it is the only active screen; keep it at 120 Hz.
+- An external monitor on USB-C (DisplayPort alt mode) appears as a third display.
 
 ## Games
 
@@ -75,4 +74,4 @@ tools\q2q-game-dx.cmd -Game "D:\Games\Foo\Foo.exe" -Uninstall
 The tool changes nothing outside the game folder and needs no registry edits. Files it replaces
 are kept in `<game>\.q2q-backup\` and restored by `-Uninstall`.
 
-Limits: 32-bit (x86) games are not supported (there is no 32-bit Vulkan driver).
+32-bit x86 games are supported: the package includes x86 builds of the D3D11 and Vulkan drivers.

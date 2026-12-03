@@ -1,6 +1,6 @@
 # Automatic Windows → TWRP test cycle
 
-[🏠 Home](../README.md)
+[Home](../README.md)
 
 Most of the port was developed with unattended test boots: the PC prepares a change, the phone
 boots Windows, runs the test, comes back to TWRP by itself, and the PC collects the results over

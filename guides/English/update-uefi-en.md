@@ -1,6 +1,6 @@
 # Updating the UEFI
 
-[🏠 Home](../../README.md)
+[Home](../../README.md)
 
 The UEFI lives in the `boot` partition; TWRP stays in `recovery`, so a bad UEFI never removes
 your way back. Only flash `boot`: never touch `recovery`, `vbmeta`, the partition table or

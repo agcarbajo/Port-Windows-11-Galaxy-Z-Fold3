@@ -52,8 +52,9 @@ The first run downloads ~5 GB of sources. Output in `uefi/out/`:
 ## Current state
 
 `build.py` reproduces the base UEFI: Windows boot, main touch, Wi-Fi, buttons and multi-LUN Mass
-Storage. The development unit runs a newer RELEASE image that also carries the ACPI changes for the
-GPU driver and the two SSDTs in `acpi/ssdt/`; those changes are not folded into `build.py` yet.
+Storage. The current RELEASE image also carries the ACPI changes for the GPU driver, sensors, mobile
+data and the USB-C display, and the two SSDTs in `acpi/ssdt/`; those changes are not folded into
+`build.py` yet.
 
 The SSDTs compile with `iasl` and are added to the image as extra ACPI tables. Bluetooth also needs a
 PEP with corrected clock data for the UART (`gcc_qupv3_wrap2_s4_clk`): with the BSP PEP, opening the

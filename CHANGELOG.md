@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-03
+
+- Status updated: external display over USB-C (DisplayPort alt mode), cover touch, fold detection,
+  auto-rotation, inner auto-brightness, proximity, mobile data, USB host, Bluetooth and battery
+  working; charging and GPS not working.
+- The status table now lists hardware only; graphics API details moved to the GPU guide.
+- Fixed outdated notes: the cover panel works at 60 Hz, and 32-bit x86 games run on the GPU.
+
 ## 2026-11-17
 
 - Status: Adreno 660 acceleration with our own WDDM driver and Mesa (DWM / transparency, browsers,

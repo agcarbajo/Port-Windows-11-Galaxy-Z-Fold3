@@ -1,9 +1,8 @@
 # Adreno 660 and display bring-up
 
-[🏠 Home](../README.md)
+[Home](../README.md)
 
-Summary of how GPU acceleration and both displays were brought up on the Fold3. The driver
-package is not released yet; this page documents the design and the main findings.
+How GPU acceleration and the displays were brought up on the Fold3: design and main findings.
 
 ## Stack
 
@@ -54,10 +53,20 @@ package is not released yet; this page documents the design and the main finding
 | GPU only after ~35 s | Early `DriverEntry` failed on a registry flush during boot; volatile key instead | GPU from the first frame |
 | Incomplete WebGL canvases in browsers | 4× MSAA support enabled by default in the UMD | WebGL renders correctly (~85–95 fps) |
 
+## External display (USB-C)
+
+- The MAX77705 PD controller negotiates USB-PD and DisplayPort alt mode (Discover Identity / SVIDs /
+  Modes, Configure, pin assignment D) through our battery/PD driver, which publishes the alt-mode
+  state and HPD.
+- The WDDM miniport adds a third VidPN child/target/source. It polls that state, reads the DPCD and
+  EDID over AUX, trains the link (2 lanes) and scans out through its own MDP path
+  (DMA pipe → layer mixer → ping-pong → DP interface), with extend and duplicate topologies.
+- The PHY rails need the L1 LDO vote added to the UEFI ACPI; a small boot task checks the rails
+  before the driver touches the PHY.
+
 ## Open issues
 
-- Cover display at 60 Hz as the only active screen: Windows keeps turning that source's
-  visibility off; under investigation.
-- OpenGL through zink is slower than Vulkan in small windows; cause still under investigation.
-- No 32-bit Vulkan driver, so no x86 games.
+- Folding with an external screen connected keeps that screen in the inner panel's mode.
+- OpenGL through zink is slower than Vulkan in small windows.
+- File Explorer and its context menu sometimes draw incorrectly.
 - Signing for clean installs (currently a development certificate with test signing).
