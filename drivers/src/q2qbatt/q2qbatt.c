@@ -129,6 +129,10 @@ typedef struct _Q2Q_CTX {
     ULONG LastCc1, LastSys, LastBc;     /* read-only telemetry; Q2Q_REG_FAILED = the read failed */
     ULONG LastCnfg09, LastCnfg02, IlimSet, IlimOff, IlimPolls; UCHAR IlimDone;   /* 0.3.12 ilim1 */
     ULONG SinkPolls, SinkDfp, SinkDrOn, SinkDrTx, SinkDrTries, SinkDrBad, SinkOff, OpR37;   /* 0.3.13 sinkalt1 */
+    ULONG SinkIdTx, SinkIdN, HrCount, HrHold, PrevPd0;   /* 0.3.15 sinkalt3 */
+    volatile ULONG *HallVa; ULONG CaseClosed, HallMapTried;   /* 0.3.15: cover-case hall, read only */
+    ULONG IlimSettle, IlimOurs, IlimSaved, IlimHub, IlimRestore, OtgHi, OtgHiCount, OtgHiOff;   /* 0.3.16 hubilim */
+    ULONG ChgInt, ChgIntAcc, ChgIntN, BypIN, ChginIN, AiclIN, Dtls00, Dtls02, BypDtlsPolls;   /* 0.3.17 chglog, read only */
     ULONG AttachPolls, NoAttachPolls, OnTries, OffReason;
     /* 0.3.6 */
     BOOLEAN FromSource;     /* an external source was attached and no real detach has happened since */
@@ -170,7 +174,7 @@ static const UCHAR g_LimRegs[] = { 0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0E,
 
 /* VBUS role read whitelists (by VBS0 connection) */
 static const UCHAR g_VUsbcRegs[] = { 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11 };   /* 0.3.9: 0x02-0x05 (clear-on-read) and 0x0E-0x11 are read only with the alt gate on */   /* 0.3.2: + USBC_STATUS2, BC_STATUS (status, not clear-on-read) */
-static const UCHAR g_VChgRegs[]  = { 0xB2, 0xB3, 0xB4, 0xB7, 0xB9, 0xBD, 0xC0 };   /* 0.3.12: + CNFG_09 (CHGIN_ILIM) */
+static const UCHAR g_VChgRegs[]  = { 0xB0, 0xB2, 0xB3, 0xB4, 0xB5, 0xB7, 0xB9, 0xBD, 0xC0 };   /* 0.3.12: + CNFG_09 (CHGIN_ILIM) */   /* 0.3.17: + CHG_INT (latched, clear-on-read), CHG_DETAILS_02 (BYP_DTLS), read only */
 static const UCHAR g_VFgRegs[]   = { 0x06 };
 
 /* 0.3: kind 0 = VBS0 USB-C target, 1 = BAT0 charger target used by the VBUS logic, 2 = BAT0 gauge target */
@@ -302,6 +306,13 @@ static VOID Q2qVbusPublish(PQ2Q_CTX c)
         { L"OffReason", c->OffReason }, { L"UsbcStatus1", c->LastUsbc1 }, { L"PdStatus0", c->LastPd0 }, { L"PdStatus1", c->LastPd1 },
         { L"SinkPolls", c->SinkPolls }, { L"SinkDfp", c->SinkDfp }, { L"SinkDrOn", c->SinkDrOn }, { L"SinkDrTx", c->SinkDrTx },
         { L"SinkDrTries", c->SinkDrTries }, { L"SinkDrBad", c->SinkDrBad }, { L"SinkOff", c->SinkOff }, { L"OpR37", c->OpR37 },
+        { L"SinkIdTx", c->SinkIdTx }, { L"SinkIdN", c->SinkIdN }, { L"HrCount", c->HrCount }, { L"HrHold", c->HrHold },
+        { L"CaseClosed", c->CaseClosed },
+        { L"IlimOurs", c->IlimOurs }, { L"IlimSaved", c->IlimSaved }, { L"IlimHub", c->IlimHub }, { L"IlimRestore", c->IlimRestore },
+        { L"OtgHi", c->OtgHi }, { L"OtgHiCount", c->OtgHiCount }, { L"OtgHiOff", c->OtgHiOff },
+        { L"ChgInt", c->ChgInt }, { L"ChgIntAcc", c->ChgIntAcc }, { L"ChgIntN", c->ChgIntN }, { L"BypIN", c->BypIN },
+        { L"ChginIN", c->ChginIN }, { L"AiclIN", c->AiclIN }, { L"Dtls00", c->Dtls00 }, { L"Dtls02", c->Dtls02 },
+        { L"BypDtlsPolls", c->BypDtlsPolls },
         { L"Cnfg09", c->LastCnfg09 }, { L"Cnfg02", c->LastCnfg02 }, { L"IlimSet", c->IlimSet }, { L"IlimOff", c->IlimOff },
         { L"PdMsgMask", c->PdMsgMask }, { L"PdMsgHist", c->PdMsgHist }, { L"PdEnterSeen", c->PdEnterSeen },
         { L"AltMode", c->AltMode }, { L"AltState", c->AltState }, { L"AltErr", c->AltErr }, { L"AltPin", c->AltPin },
@@ -373,6 +384,8 @@ static NTSTATUS Q2qUsbDevicePresent(PBOOLEAN present)
 /* 0.3.10 pdinit2: HPD follows the PD_INT Attention / DP Status bits once configured */
 /* 0.3.11 pdinit3: gate on by default (Q2qAltOff), alt state kept across a power role swap to sink (AltKeep) */
 static const UCHAR g_AltEnter[6] = { 0x48, 0x09, 0x04, 0x81, 0x01, 0xFF };
+/* 0.3.15 sinkalt3: SET_VDM_REQ Discover Identity (DP_DISCOVER_IDENTITY, max77705_vdm_process_set_identity_req), DFP sink only */
+static const UCHAR g_DiscId[6] = { 0x48, 0x09, 0x01, 0x80, 0x00, 0xFF };
 static const UCHAR g_MaskReg[4] = { 0x0E, 0x0F, 0x10, 0x11 };    /* REG_UIC/CC/PD/VDM_INT_M, max77705.h:82-85 */
 static const UCHAR g_MaskInit[4] = { 0x04, 0x20, 0x00, 0xF0 };   /* REG_*_INT_M_INIT, max77705.h:96-99 */
 
@@ -384,6 +397,7 @@ static BOOLEAN Q2qAltAllowed(const UCHAR *m, ULONG len)
     if (len == 2 && m[0] == 0x37 && m[1] == 0x01) return TRUE;   /* 0.3.13: swap request, DR_Swap (opt-in, see Q2qAltStep) */
     if (len == 2 && m[0] == 0x4B && (m[1] == 0x01 || m[1] == 0x02 || m[1] == 0x03 || m[1] == 0x04 || m[1] == 0x06 || m[1] == 0x10 || m[1] == 0x11)) return TRUE;
     if (len == 6 && RtlCompareMemory(m, g_AltEnter, 6) == 6) return TRUE;
+    if (len == 6 && RtlCompareMemory(m, g_DiscId, 6) == 6) return TRUE;   /* 0.3.15 */
     if (len == 10 && m[0] == 0x48 && m[1] == 0x0A && m[2] == 0x11 && m[3] == 0x81 && m[4] == 0x01 && m[5] == 0xFF && m[6] == 0x06 &&
         (m[7] == 0x04 || m[7] == 0x08 || m[7] == 0x10) && m[8] == 0x00 && m[9] == 0x00) return TRUE;
     return FALSE;
@@ -585,10 +599,14 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
     if (c->AltState == 8 && c->LastCc == 1 && (c->AltCcPrev == 2 || c->AltKeep)) c->AltKeep = 1;
     else if (c->LastCc != 1) c->AltKeep = 0;
     c->AltCcPrev = c->LastCc;
+    /* 0.3.15 sinkalt3: PD hard reset (PD_STATUS0 0x16 received / 0x19 sent) -> sequence back to state 1, held 10 polls (5 s).
+     * sk1: with the charger just unplugged the hub hard-reset right after Configure twice; the restart 1.5 s later failed too. */
+    if ((c->LastPd0 == 0x16 || c->LastPd0 == 0x19) && c->PrevPd0 != c->LastPd0) { c->HrCount++; c->HrHold = 10; c->AltKeep = 0; }
+    c->PrevPd0 = c->LastPd0;
     /* 0.3.13 sinkalt1: PD sink with an explicit contract (PSRDY); DFP = data role bit 7 of PD_STATUS1.
      * 0.3.14 sinkalt2: bit 6 is NOT the power role (h4d10: 0xD7 as sink, 0x47 / 0xC7 detached); sink = CcStat 1 + boost off. */
     sinkPd = (BOOLEAN)(!c->SinkOff && c->LastCc == 1 && !g_OtgOn && c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x10));
-    if (!sinkPd) { c->SinkPolls = 0; c->SinkDrTries = 0; }
+    if (!sinkPd) { c->SinkPolls = 0; c->SinkDrTries = 0; c->SinkIdN = 0; }
     else if (c->SinkPolls < 100000) c->SinkPolls++;
     if (c->SinkDrTx && c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x10) && (c->LastPd1 & 0x40) && !(c->LastPd1 & 0x80)) { c->SinkDrBad = 1; c->SinkDrOn = 0; }
     sinkDfp = (BOOLEAN)(sinkPd && (c->LastPd1 & 0x80));
@@ -621,10 +639,23 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
         c->AltStable = 0; c->AltTries = 0; c->AltHpd = 0; c->AltPin = 0; c->AltSvid = 0; c->AltFlip = 0; c->IdDone = 0; c->AltWant = 0;   /* AltErr stays until the next attach */
         return;
     }
+    if (c->HrHold) {   /* 0.3.15: after a hard reset, wait; then the whole sequence again (a stopped one too) */
+        c->HrHold--; c->AltState = 1; c->AltStable = 0; c->AltTries = 0; c->AltHpd = 0; c->AltPin = 0; c->AltSvid = 0;
+        c->AltFlip = 0; c->IdDone = 0; c->AltWant = 0; c->SinkIdN = 0;
+        return;
+    }
     if (c->AltState == Q2Q_ALT_STOPPED) return;
     if (c->AltStable < 4) { c->AltStable++; c->AltErr = 0; return; }
     switch (c->AltState) {
     case 1:     /* Discover Identity (telemetry only, up to 4 tries), then the stored Discover SVIDs response: is 0xFF01 there? */
+        /* 0.3.15 sinkalt3: as a DFP SINK the firmware does not start discovery (sk1: VDM_INT 0, no SVIDs ACK in 21 reads); Linux
+         * sends the Discover Identity request 300 ms after becoming DFP as sink (max77705_pd.c -> send_identity_work). */
+        if (c->SinkDfp && !c->AltKeep && c->SinkIdN == 0) {
+            RtlCopyMemory(m, g_DiscId, 6);
+            c->SinkIdN++; c->AltTries = 0; c->IdDone = 0;
+            if (NT_SUCCESS(Q2qAltSend(c, m, 6))) c->SinkIdTx++;
+            break;
+        }
         if (!c->IdDone) {
             if ((got && op == 0x4B && id == 0x01) || ++c->AltTries > 4) { c->IdDone = 1; c->AltTries = 0; }
             else { Q2qAltRequest(c, 0x01); break; }
@@ -633,7 +664,15 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
             for (i = 8; i + 1 < 20; i += 2) if (r[i] == 0x01 && r[i + 1] == 0xFF) { c->AltSvid = 0xFF01; break; }
             if (c->AltSvid == 0xFF01) { c->AltState = 2; c->AltTries = 0; Q2qAltRequest(c, 0x03); break; }
         }
-        if (++c->AltTries > Q2Q_ALT_RETRIES) { Q2qAltStop(c, 1); break; }
+        if (++c->AltTries > Q2Q_ALT_RETRIES) {
+            if (c->SinkDfp && !c->AltKeep && c->SinkIdN < 3) {   /* 0.3.15: up to 3 Discover Identity requests per sink attach */
+                RtlCopyMemory(m, g_DiscId, 6);
+                c->SinkIdN++; c->AltTries = 0; c->IdDone = 0;
+                if (NT_SUCCESS(Q2qAltSend(c, m, 6))) c->SinkIdTx++;
+                break;
+            }
+            Q2qAltStop(c, 1); break;
+        }
         Q2qAltRequest(c, 0x02);
         break;
     case 2:     /* stored Discover Modes response of SVID 0xFF01: pin assignments (max77705_vdm_process_discover_mode) */
@@ -706,6 +745,15 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
     ULONG pin;
     BOOLEAN attach, present = FALSE, recycle = FALSE;
     PQ2Q_CTX bat;
+    {   /* 0.3.15: cover-case hall = TLMM gpio26 IN (active low = case closed), READ ONLY (PAGE_READONLY), the pin and convention
+         * of the miniport's wddm120 poll; published as Q2qLive CaseClosed (0 open, 1 closed, 0xFFFFFFFF not mapped) for q2qfold */
+        PHYSICAL_ADDRESS hpa;
+        if (!c->HallVa && !c->HallMapTried) {
+            c->HallMapTried = 1; hpa.QuadPart = 0x0F11A000LL;
+            c->HallVa = (volatile ULONG *)MmMapIoSpaceEx(hpa, 0x10, PAGE_READONLY | PAGE_NOCACHE);
+        }
+        c->CaseClosed = c->HallVa ? ((READ_REGISTER_ULONG(c->HallVa + 1) & 1U) ? 0UL : 1UL) : 0xFFFFFFFFUL;
+    }
     if (!NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x0A, &cc0))) {   /* own USB-C target */
         c->VbusErrors++;
         Q2qVbusPublish(c);
@@ -771,8 +819,18 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
             WdfRegistryClose(key);
         }
         c->IlimOff = (o == 1) ? 1 : 0;
+        {   /* 0.3.16: Q2qOtgHiOff = 1 -> the OTG limit stays at 900 mA with video */
+            ULONG oh = 0;
+            DECLARE_CONST_UNICODE_STRING(ohName, L"Q2qOtgHiOff");
+            if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+                if (!NT_SUCCESS(WdfRegistryQueryULong(key, &ohName, &oh))) oh = 0;
+                WdfRegistryClose(key);
+            }
+            c->OtgHiOff = (oh == 1) ? 1 : 0;
+        }
     }
-    if (cc != 1) c->IlimDone = 0;
+    if (cc != 1) { c->IlimDone = 0; c->IlimSettle = 0; }
+    else if (c->IlimSettle < 100000) c->IlimSettle++;   /* 0.3.16: polls of this sink connection */
     ExAcquireFastMutex(&g_BatMx);
     bat = g_Bat;
     c->BatLinked = bat != NULL;
@@ -787,16 +845,48 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
         soc = (LONG)((socw >> 8) & 0xFF);
     chgin = (intok >> 6) & 1;
     c->LastIntOk = intok; c->LastCnfg00 = cnfg00;
+    {   /* 0.3.17 chglog, READ ONLY: CHG_INT 0xB0 latches BYP_I (bit 0, OTG boost / bypass event), CHGIN_I (6), AICL_I (7)
+         * between polls (clear-on-read; nothing else in Windows reads it); CHG_DETAILS_00 0xB3, CHG_DETAILS_02 0xB5 BYP_DTLS
+         * (bit 0 = bypass overcurrent limit). Telemetry for the q2qdpxdaily change log; decides nothing. */
+        UCHAR ci = 0, d0 = 0, d2 = 0;
+        if (NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB0, &ci))) {
+            c->ChgInt = ci;
+            if (ci) {
+                c->ChgIntAcc |= ci; c->ChgIntN++;
+                if (ci & 0x01) c->BypIN++;
+                if (ci & 0x40) c->ChginIN++;
+                if (ci & 0x80) c->AiclIN++;
+            }
+        } else c->ChgInt = Q2Q_REG_FAILED;
+        c->Dtls00 = NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB3, &d0)) ? d0 : Q2Q_REG_FAILED;
+        if (NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB5, &d2))) { c->Dtls02 = d2; if (d2 & 0x01) c->BypDtlsPolls++; }
+        else c->Dtls02 = Q2Q_REG_FAILED;
+    }
     {   /* 0.3.12 ilim1: telemetry, then CHGIN_ILIM for a BC1.2 CDP / DCP as sink (see the builder) */
         UCHAR c09 = 0, c02r = 0;
         BOOLEAN ok09 = NT_SUCCESS(Q2qRead8(c, bat, 1, 0xC0, &c09));
         c->LastCnfg09 = ok09 ? c09 : Q2Q_REG_FAILED;
         c->LastCnfg02 = NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB9, &c02r)) ? c02r : Q2Q_REG_FAILED;
-        if (ok09 && !g_OtgOn && chgin && cc == 1 && !c->IlimDone && !c->IlimOff && c->LastBc != Q2Q_REG_FAILED &&
+        /* 0.3.16 hubilim: a PD sink that is the data host (PSRDY + DFP) is a hub/dock on its charger; its 5 V rail also feeds
+         * the USB devices behind it. sk1: 1500 mA put that rail into AICL (CHG_INT_OK 0xDF -> 0x5F); user 2026-12-04: the
+         * hub chain browned out / failed to enumerate and the hub reset ~12 s after each charger attach. Never raise there;
+         * give back our raise on such a hub, on detach or on opt-out. */
+        BOOLEAN hubSink = (BOOLEAN)(cc == 1 && c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x10) && (c->LastPd1 & 0x80));
+        if (ok09 && c->IlimOurs && (cc != 1 || hubSink || c->IlimOff) &&
+            NT_SUCCESS(Q2qChgWrite(c, bat, 0xC0, (UCHAR)((c09 & 0x80) | (c->IlimSaved & 0x7F))))) {
+            c->IlimOurs = 0; c->IlimRestore++;
+            if (hubSink) c->IlimHub++;
+        }
+        if (ok09 && !g_OtgOn && chgin && cc == 1 && !c->IlimDone && !c->IlimOff && c->IlimSettle >= 8 && hubSink) {
+            c->IlimDone = 1; c->IlimHub++;   /* 0.3.16: hub with its charger: CHGIN_ILIM left as it is */
+        }
+        if (ok09 && !g_OtgOn && chgin && cc == 1 && !c->IlimDone && !c->IlimOff && c->IlimSettle >= 8 && !hubSink && c->LastBc != Q2Q_REG_FAILED &&
             (((c->LastBc & 0x80) && ((c->LastBc & 3) == 2 || (c->LastBc & 3) == 3)) ||
              ((c->LastCc0 >> 4) & 3) == 3)) {   /* 0.3.14: or Type-C Rp 3.0 A (CC_STATUS0 CCIStat 3), e.g. a hub with its charger */
             c->IlimDone = 1;
-            if ((c09 & 0x7F) < 0x3B && NT_SUCCESS(Q2qChgWrite(c, bat, 0xC0, (UCHAR)((c09 & 0x80) | 0x3B)))) c->IlimSet++;
+            if ((c09 & 0x7F) < 0x3B && NT_SUCCESS(Q2qChgWrite(c, bat, 0xC0, (UCHAR)((c09 & 0x80) | 0x3B)))) {
+                c->IlimSet++; c->IlimOurs = 1; c->IlimSaved = c09 & 0x7F;   /* 0.3.16: remembered for the give-back */
+            }
         }
     }
     c->LastChgin = chgin; c->LastSoc = soc;
@@ -835,6 +925,17 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
                 }
             }
         }
+    }
+    /* 0.3.16 hubilim: OTG current limit 1500 mA (CNFG_02 7:6 = 11) only while we source VBUS AND the DP alt mode is configured
+     * (a hub with video: user 2026-12-04, the deepest bus-powered hub and the LAN failed 14-31 s after video came up on the
+     * 900 mA boost); 900 mA (01, the boost-on value) again as soon as either ends. Q2qOtgHiOff = 1 keeps 900 mA. */
+    if (g_OtgOn && c->AltState == 8 && !c->OtgHiOff && !c->OtgHi) {
+        if (NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB9, &c02)) && NT_SUCCESS(Q2qChgWrite(c, bat, 0xB9, (UCHAR)((c02 & 0x3F) | 0xC0)))) {
+            c->OtgHi = 1; c->OtgHiCount++;
+        } else c->VbusErrors++;
+    } else if (c->OtgHi && (!g_OtgOn || c->AltState != 8 || c->OtgHiOff)) {
+        if (NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB9, &c02)) && NT_SUCCESS(Q2qChgWrite(c, bat, 0xB9, (UCHAR)((c02 & 0x3F) | 0x40)))) c->OtgHi = 0;
+        else c->VbusErrors++;
     }
     /* 0.3.6: BAT0 polls every 15 s; a change of the external inputs refreshes it now. BAT0 is linked, so its timer exists and is not being torn down. */
     inputs = Q2qExternalInputs(intok, cnfg00);
@@ -1169,6 +1270,8 @@ static NTSTATUS Q2qReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
         if (c->Target[i]) { WdfIoTargetClose(c->Target[i]); WdfObjectDelete(c->Target[i]); c->Target[i] = NULL; }
     }
     c->ConnCount = 0;
+    if (c->HallVa) { MmUnmapIoSpace((PVOID)(ULONG_PTR)c->HallVa, 0x10); c->HallVa = NULL; }   /* 0.3.15; the poll timer is stopped */
+    c->HallMapTried = 0;
     return STATUS_SUCCESS;
 }
 

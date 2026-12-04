@@ -22,7 +22,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Boot / UEFI | ✅ | Mu-Silicium UEFI in `boot`, TWRP kept in `recovery` |
 | Inner display | ✅ | 120 Hz (60/120 Hz selectable), brightness |
 | Cover display | ✅ | 120 Hz (60/120 Hz selectable), brightness |
-| External display (USB-C) | ✅ | Native DisplayPort alt mode as a third screen; extend, duplicate, hot-plug. Folded: cover and external screens |
+| External display (USB-C) | ✅ | Native DisplayPort alt mode as a third screen; extend, duplicate, hot-plug. Folded: cover and external screens, or the external only with the case closed |
 | GPU (Adreno 660) | ✅ | Own WDDM driver; Direct3D 9–12, Vulkan and OpenGL |
 | Inner touch | ✅ | |
 | Cover touch | ✅ | |
@@ -36,7 +36,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | GPS | ❌ | The driver loads but gets no fix |
 | USB | ✅ | Host mode: hubs, keyboard, mouse |
 | Battery | ✅ | Both packs reported as one battery |
-| Charging | ⚠️ | From the PC cable and from a powered USB-C hub; no external display while the hub is powered |
+| Charging | ⚠️ | From the PC cable and from a powered USB-C hub |
 | Buttons | ✅ | Power, volume up, volume down |
 | Storage (UFS) | ✅ | |
 | Audio | ❔ | |

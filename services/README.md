@@ -9,7 +9,7 @@ scheduled task (`install/firstboot/task-*.xml`; Q2qDpxDaily and Q2qDwmPin regist
 | --- | --- | --- |
 | `Q2qDataUp` | `C:\Windows\Q2qDataUp` | Starts the modem (AMSS) and IPA so mobile data comes up, about 80–90 s after boot |
 | `Q2qSensUp` | `C:\Windows\Q2qSensUp` | Starts the sensor DSP (SLPI): accelerometer, gyroscope, magnetometer, light, proximity |
-| `Q2qDpxDaily` | `C:\Windows\Q2qDpxDaily` | USB-C display: checks the PHY rails (L1 / L6) and tells the GPU driver it may use them; tracks the inner panel rotation for duplicate mode |
+| `Q2qDpxDaily` | `C:\Windows\Q2qDpxDaily` | USB-C display: checks the PHY rails (L1 / L6) and tells the GPU driver it may use them; tracks the inner panel rotation for duplicate mode; logs USB-C changes to `log\pdlog.log` |
 | `Q2qDwmPin` | `C:\Windows\Q2qDwmPin` | Keeps DWM's composition thread on the X1 core (smoother scrolling, less DWM CPU) |
 | `dualboot` | `C:\q2q-dualboot` | `rearm-data-marker.ps1`: re-arms mobile data after a modem failure |
 

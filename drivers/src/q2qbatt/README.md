@@ -14,9 +14,12 @@ KMDF driver for the MAX77705 PMIC of the Fold3, in two roles:
   Alt mode is on by default; `Device Parameters\Q2qAltOff = 1` turns it off.
 - **Charging over USB-C**: when the phone is the sink (PC cable or a hub with its charger) and the
   source offers it (BC1.2 CDP / DCP or Type-C Rp 3.0 A), the charge input limit (`CHGIN_ILIM`) is
-  raised to 1500 mA once per connection; `Device Parameters\Q2qIlimOff = 1` turns it off. The phone
-  charges from the PC cable and from a powered hub; the external display does not work while the
-  hub is powered (the DisplayPort sequence as sink is not finished).
+  raised to 1500 mA once per connection, except when charging from a hub;
+  `Device Parameters\Q2qIlimOff = 1` turns it off.
+- **Powered hub**: when the hub's charger makes the phone the sink, the driver starts the
+  DisplayPort discovery itself (the MAX77705 only does it as source). While the phone powers the
+  hub with the external display up, the boost limit is 1500 mA (`Q2qOtgHiOff = 1` turns it off).
+- **Case cover**: the case-closed state is published as `CaseClosed` for the fold agent.
 
 ## Battery device
 

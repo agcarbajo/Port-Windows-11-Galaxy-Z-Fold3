@@ -17,6 +17,12 @@
 # Q2qAltMode and the volatile Q2qAltTrial of the hooks are no longer read), DpxChild (persistent, set offline), any watchdog,
 # TWRP staging or restart. Kill switch: C:\Windows\Q2qDpxDaily\disabled (the revert writes it).
 # Log: C:\Windows\Q2qDpxDaily\log\dpxdaily.log, state changes only, rotated at 128 KiB (dpxdaily.1.log).
+# 2026-12-04 (pdlog): 4. a persistent, READ-ONLY log of every USB-C / PD / alt-mode / charger state CHANGE seen in q2qbatt's
+#     volatile Q2qLive (VBS0, + BAT0 current/voltage as context): C:\Windows\Q2qDpxDaily\log\pdlog.log, rotated at 512 KiB
+#     (pdlog.1.log). Polled every 0.5 s while something is on the USB-C port, 1 s otherwise; a line only when a state field
+#     changes; pure counter changes (latched charger interrupts, bus errors) at most one line per 5 s. Runs in every path of
+#     this script except the mutex and the kill switch (also while waiting for the rails and when the DP part does nothing).
+#     Own kill switch: C:\Windows\Q2qDpxDaily\pdlog-disabled. Reads registry only; writes nothing but its log.
 $ErrorActionPreference = 'Continue'
 $dir = $PSScriptRoot
 $logDir = Join-Path $dir 'log'
@@ -42,6 +48,87 @@ function Note($t) {
 function FH($p) { if (Test-Path -LiteralPath $p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash } else { 'missing' } }
 function RegV($path, $name) { try { $k = $hk.OpenSubKey($path); if (-not $k) { return $null }; $v = $k.GetValue($name); $k.Close(); return $v } catch { return $null } }
 
+# ---- 4. pdlog: persistent change log of q2qbatt's Q2qLive (read only) ----
+$pdLog = Join-Path $logDir 'pdlog.log'
+$pdOff = Test-Path -LiteralPath (Join-Path $dir 'pdlog-disabled')
+# state fields (any change = a line); register values printed in hex
+$pdState = @('CcStat', 'CcStatus0', 'OtgOn', 'Chgin', 'ChgIntOk', 'Cnfg00', 'Cnfg02', 'Cnfg09', 'Dtls00', 'Dtls02', 'BcStatus',
+             'PdStatus0', 'PdStatus1', 'PdMsgHist', 'SinkDfp', 'SinkIdN', 'AltState', 'AltErr', 'AltHpd', 'AltPin', 'AltKeep',
+             'HrCount', 'OtgHi', 'IlimOurs', 'IlimHub', 'IlimSet', 'IlimRestore', 'VbusOnCount', 'VbusOffCount', 'OffReason',
+             'OnTries', 'RecoverCount', 'ComUsbTx', 'ChgIntAcc')
+$pdHex = @('CcStatus0', 'ChgIntOk', 'Cnfg00', 'Cnfg02', 'Cnfg09', 'Dtls00', 'Dtls02', 'BcStatus', 'PdStatus0', 'PdStatus1', 'PdMsgHist', 'ChgIntAcc', 'ChgInt')
+# counters (change alone = at most one line per 5 s)
+$pdCount = @('ChgIntN', 'BypIN', 'ChginIN', 'AiclIN', 'BypDtlsPolls', 'Errors')
+$script:pdLastState = $null; $script:pdLastCount = $null; $script:pdCountAt = 0.0; $script:pdActive = $false
+$script:pdBatKey = $null; $script:pdBatTry = -100.0; $script:pdLines = 0
+function PdU32($v) { if ($null -eq $v) { return $null }; return [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$v), 0) }
+function PdFmt($k, $name) {
+    $v = $null; try { $v = $k.GetValue($name) } catch { }
+    if ($null -eq $v) { return "$name=-" }
+    $u = PdU32 $v
+    if ($u -eq 4294967295) { return "$name=FAIL" }
+    if ($pdHex -contains $name) { return ('{0}=0x{1:X2}' -f $name, $u) }
+    return "$name=$u"
+}
+function PdWrite($t) {
+    try {
+        if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Force $logDir | Out-Null }
+        if ((Test-Path -LiteralPath $pdLog) -and (Get-Item -LiteralPath $pdLog).Length -gt 524288) { Move-Item -LiteralPath $pdLog -Destination (Join-Path $logDir 'pdlog.1.log') -Force }
+        $line = (Get-Date -Format o) + ' up ' + (Up) + ' ' + $t + "`r`n"
+        $fs = [System.IO.File]::Open($pdLog, 'Append', 'Write', 'Read'); $b = [System.Text.Encoding]::UTF8.GetBytes($line); $fs.Write($b, 0, $b.Length); $fs.Flush($true); $fs.Close()
+        $script:pdLines++
+    } catch { }
+}
+function PdBat {
+    # BAT0 (ACPI\Q2QC0B01\<instance>) Q2qLive: fuel-gauge current / voltage / SOC as context (BAT0 refreshes every 15 s)
+    if (-not $script:pdBatKey -and (Up) -ge $script:pdBatTry + 30) {
+        $script:pdBatTry = (Up)
+        try { $e = $hk.OpenSubKey('SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B01'); if ($e) { foreach ($n in $e.GetSubKeyNames()) { $p = "SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B01\$n\Device Parameters\Q2qLive"; $t = $hk.OpenSubKey($p); if ($t) { $t.Close(); $script:pdBatKey = $p; break } } ; $e.Close() } } catch { }
+    }
+    if (-not $script:pdBatKey) { return 'bat=-' }
+    try {
+        $k = $hk.OpenSubKey($script:pdBatKey); if (-not $k) { return 'bat=-' }
+        $cur = $k.GetValue('FgCurrent_mA'); $mv = $k.GetValue('FgVcell_mV'); $soc = $k.GetValue('FgSoc_0p1pct'); $ps = $k.GetValue('PowerState'); $k.Close()
+        return ('bat cur={0}mA vcell={1}mV soc={2} ps={3}' -f $(if ($null -ne $cur) { [int]$cur } else { '-' }), $mv, $soc, $ps)
+    } catch { return 'bat=-' }
+}
+function PdLog {
+    if ($pdOff) { return }
+    try {
+        $k = $hk.OpenSubKey($liveKey)
+        if (-not $k) { if ($script:pdLastState -ne 'absent') { $script:pdLastState = 'absent'; PdWrite 'pd Q2qLive absent (q2qbatt VBS0 not running)' }; $script:pdActive = $false; return }
+        # cheap per poll: raw values only (no formatting, no function calls); formatted only when a line is written
+        $sv = foreach ($n in $pdState) { $k.GetValue($n) }
+        $cv = foreach ($n in $pdCount) { $k.GetValue($n) }
+        $s = $sv -join ','; $c = $cv -join ','
+        $script:pdActive = (($null -ne $sv[0] -and $sv[0] -ne 0) -or $sv[2] -eq 1 -or $sv[3] -eq 1)   # CcStat, OtgOn, Chgin
+        if ($s -eq $script:pdLastState -and ($c -eq $script:pdLastCount -or (Up) -lt $script:pdCountAt + 5)) { $k.Close(); return }
+        $fs = (($pdState | ForEach-Object { PdFmt $k $_ }) -join ' '); $fc = (($pdCount | ForEach-Object { PdFmt $k $_ }) -join ' ')
+        $ctx = (PdFmt $k 'ChgInt') + ' ' + (PdFmt $k 'Soc_pct')
+        $k.Close()
+        $first = ($null -eq $script:pdLastState -or $script:pdLastState -eq 'absent')
+        $why = ''
+        if ($s -ne $script:pdLastState) { $why = $(if ($first) { 'pd snapshot' } else { 'pd change' }) }
+        elseif ($c -ne $script:pdLastCount -and (Up) -ge $script:pdCountAt + 5) { $why = 'pd counters' }
+        if ($why) {
+            PdWrite "$why | $fs | $fc | $ctx | $(PdBat)"
+            $script:pdLastState = $s; $script:pdLastCount = $c; $script:pdCountAt = (Up)
+        }
+    } catch { }
+}
+function PdWait($sec) {
+    # sleep $sec seconds, logging Q2qLive changes meanwhile (0.5 s steps while something is on the port, 1 s otherwise)
+    $end = (Up) + $sec
+    while ((Up) -lt $end) { PdLog; Start-Sleep -Milliseconds $(if ($script:pdActive) { 500 } else { 1000 }) }
+}
+function PdOnly($why) {
+    # the DP part does nothing in this boot: keep only the change log (until the kill switch)
+    Note "$why; pdlog continues"
+    if ($pdOff) { exit 0 }
+    while (-not (Test-Path -LiteralPath (Join-Path $dir 'disabled'))) { PdWait 5 }
+    exit 0
+}
+
 # ---- one instance per boot; kill switch; only with the external child and a known DpxIn reader ----
 $mx = New-Object System.Threading.Mutex($false, 'Global\Q2qDpxDaily')
 $own = $false
@@ -51,10 +138,11 @@ if (Test-Path -LiteralPath (Join-Path $dir 'disabled')) { Note 'kill switch pres
 $child = RegV $pkPath 'DpxChild'; $trial = RegV $pkPath 'DpxTrial'
 $kmd = FH (Join-Path $env:windir 'Q2qBaseline\20261122T211406283628Z\Q2qA660Pnp.sys')
 $lv0 = "AltMode=$(RegV $liveKey 'AltMode') Ini=$(RegV $liveKey 'Ini') AltOff=$(RegV 'SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B02\1\Device Parameters' 'Q2qAltOff')"
-Note "start: DpxChild=[$child] DpxTrial=[$trial] kmd=$(if ($kmd.Length -ge 8) { $kmd.Substring(0, 8) } else { $kmd }) q2qbatt $lv0"
-if ($child -ne 2) { Note 'DpxChild is not 2: the KMD has no external child in this boot; nothing done'; exit 0 }
-if ($null -ne $trial -and $trial -ne 0) { Note 'DpxTrial is set: a DP trial thread owns the DP in this boot; nothing done'; exit 0 }
-if ($KmdOk -notcontains $kmd) { Note 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2): nothing done'; exit 0 }
+Note "start: DpxChild=[$child] DpxTrial=[$trial] kmd=$(if ($kmd.Length -ge 8) { $kmd.Substring(0, 8) } else { $kmd }) q2qbatt $lv0 pdlog=$(if ($pdOff) { 'off' } else { 'on' })"
+PdLog
+if ($child -ne 2) { PdOnly 'DpxChild is not 2: the KMD has no external child in this boot; nothing done' }
+if ($null -ne $trial -and $trial -ne 0) { PdOnly 'DpxTrial is set: a DP trial thread owns the DP in this boot; nothing done' }
+if ($KmdOk -notcontains $kmd) { PdOnly 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2): nothing done' }
 
 # ---- the volatile DpxIn key. A DpxIn that is persistent (left by an old trial) is refused: DpxRails must never survive a boot ----
 function DpxInSet($name, [int]$value) {
@@ -131,16 +219,16 @@ $probes = 0; $lastWhy = ''
 while (-not $railsOk -and (Up) -lt $RailsUntil -and $probes -lt 12) {
     $why = SpmiGate
     if (-not $why) { $xp = XhciPower; if ($xp -and $xp -ne 'D0') { $why = "xHCI $xp (L1 is voted in D0 only)" } }
-    if ($why) { if ($why -ne $lastWhy) { Note "rails: waiting ($why)"; $lastWhy = $why }; Start-Sleep -Seconds 10; continue }
+    if ($why) { if ($why -ne $lastWhy) { Note "rails: waiting ($why)"; $lastWhy = $why }; PdWait 10; continue }
     $probes++
     $p = ProbeOnce
     Note "rails probe $probes ($(XhciPower)): $($p.Text)"
     if ($p.Ok) { if (DpxInSet 'DpxRails' 1) { $railsOk = $true; Note 'volatile DpxIn DpxRails=1 set: the KMD may read the QMP and run child 2' }; break }
     if ($p.Final) { break }
     $lastWhy = ''
-    Start-Sleep -Seconds 20
+    PdWait 20
 }
-if (-not $railsOk) { Note "rails NOT proven (probes $probes, up $(Up)): DpxRails not set; the KMD stops child 2 before any QMP access; no external video in this boot"; exit 0 }
+if (-not $railsOk) { PdOnly "rails NOT proven (probes $probes, up $(Up)): DpxRails not set; the KMD stops child 2 before any QMP access; no external video in this boot" }
 
 # ---- 2 + 3. DpxRot and the power request while the external monitor is up ----
 function RotNow {
@@ -212,14 +300,14 @@ while ($true) {
         $rn = RotNow
         if ($rn -ne $rotSent) { if (DpxInSet 'DpxRot' $rn) { Note "DpxRot $rotSent -> $rn"; $rotSent = $rn } }
     }
-    Start-Sleep -Seconds 2
+    PdWait 2   # was Start-Sleep 2: same 2 s cadence for the monitor / rotation checks, Q2qLive changes logged meanwhile
 }
 
 # SIG # Begin signature block
 # MIIHVwYJKoZIhvcNAQcCoIIHSDCCB0QCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCANKJJPcVHZDyAS
-# WVZg2FTzWwzth60XXPOyt4YSfgw6iKCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCC2Qvz09wziNT8p
+# rtfRnEQnC/fk1SMxCi+/8/gh8dZmlqCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
 # rUbzsct30wuEMA0GCSqGSIb3DQEBCwUAMDExLzAtBgNVBAMMJlEycVNpZ25pbmdQ
 # cm9iZS0yMDI2MTAxM1QxNzM3NDkwMDIzOTFaMB4XDTI2MTAxMjE0MzAwMloXDTI3
 # MTAxMzE1NDE1MVowMTEvMC0GA1UEAwwmUTJxU2lnbmluZ1Byb2JlLTIwMjYxMDEz
@@ -246,14 +334,14 @@ while ($true) {
 # MTNUMTczNzQ5MDAyMzkxWgIQF6pvE2l13q1G87HLd9MLhDANBglghkgBZQMEAgEF
 # AKCBhDAYBgorBgEEAYI3AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgor
 # BgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3
-# DQEJBDEiBCD2T/vdF4xLGaYL+5OEy93tYRLgItAEzSZgVG1Whj9LgzANBgkqhkiG
-# 9w0BAQEFAASCAYAqyr/XQOaqLeteE7NIEQhVXIs50w+n+Mw3WREZRHuc6xmEc29B
-# qsyP/naV60Od6bvKCgdd0qqkEzCnJ+CMafwO4WgtM+xXxLdrqsl/zz/cXVnY7yka
-# btOuXbDZEeZCRJIo+FYbU1UB9EszKGhEiXnbUtTVQjIsrOT4rwGCQnE25gP9ktFs
-# ZGxsa6Wt65jAmkcCvljIK75eF7EVW/K5Jb22yNHxITMH+Q/kwMPgpWG0AHy9OXoD
-# 3yhhAUY8roNohOx2msU+vJ+odhloITaNJc37Ft1SmjloTxMfVPTjT9c7yGqe8Ov3
-# w6mqksMOlSotn4DvVMbJajkxJ+0Xk7zULmjNqqg8yz8Cj33ygKUyeJPl6ZUUiI1Z
-# aPKDviBsie0+vaLxMA3LGGrnIX2A05pC4gqP05GWVPVTelvDwqC+Z+ngGB8RlLA2
-# x+BWMMmzJ2cO8HR6paNkQ86kg/i1/RHmYhsHdyNovgPitQHN0NWRVxeDM1AzBjmN
-# DtOkKkrF6yFQp4g=
+# DQEJBDEiBCBBFuTewlQCBbW1vWzgP0tG/WAtXTugBQzlZtyMd4GGpDANBgkqhkiG
+# 9w0BAQEFAASCAYA7rJhv7tLt2c/ZiuIGeWbwWFW4SCBSktiKOPXnm6t3tmOqjY2Y
+# Rpt6yMkJzdTwk80Tb4ulBHp7/QM1WGDc9I9okPmvfJC1MAmphCsVF9U5j95MBbOk
+# wg9DBimbGlzZcxpRU6NVgUwiUFCujIiz+L0/jb0dGLOrokzZ55nstldg6gDdLSO0
+# 50eYGUTkGEujMCmXq7+MUlBdH/H/9mNuuL/F1bQ/28fugp6yXe+MZsaXAxYBNF48
+# 6elqGREhkQa3SkARo263AWsLRo1yNTpZxlx2akPftVP7u5ifuslqKNuRPignYWoS
+# IOHzuGHeI4QgAXFX+aiA7YQ1m0FkfcwxsS/lpfqU+rwltZ5TYQHumhTkDqQlY1CK
+# E6Y5fd/QETE1/hcpCx9COBQasb4ZS7poP3S6HF6kXdxLXlGIs9+9z4SoX8qlvkO2
+# uEafyGuyiKyhGYqVJE89b+tmea6nzUmRe2LGcz3U3bb+M4wzXtTNPxSnMiE3u8o1
+# qOMoFJeWBHv/JAM=
 # SIG # End signature block

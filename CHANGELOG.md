@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- External display with a powered USB-C hub; folded with the case closed, only the external screen
+  stays on (q2qbatt 0.3.17, q2qfold 1.2.4). DpxDaily logs USB-C changes.
 - GPU / display driver sources updated to the build in use (`h4r6it2`): GPU frequency boost on
   animations and a slow display tick while idle.
 - Mesa patch updated: submit merging in DWM, render target restore fix for ghost icons, geometry
