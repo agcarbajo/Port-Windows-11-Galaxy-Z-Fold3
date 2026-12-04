@@ -79,5 +79,4 @@ per-game tool: [GPU driver and games](gpu-en.md).
   drains in well under an hour.
 - After long periods in TWRP, the USB-C controller sometimes fails to negotiate with a hub until
   Android has been booted once.
-- File Explorer and its context menu sometimes draw incorrectly.
 - Drivers are signed with a development certificate: test signing must stay enabled.

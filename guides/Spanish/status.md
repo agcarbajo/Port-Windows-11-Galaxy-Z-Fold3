@@ -78,5 +78,4 @@ Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md
 - La pantalla externa no funciona con el hub alimentado, así que con pantalla externa la batería dura
   bastante menos de una hora.
 - Tras mucho tiempo en TWRP, el controlador USB-C a veces no negocia con el hub hasta arrancar Android una vez.
-- El Explorador de archivos y su menú contextual a veces se dibujan mal.
 - Los drivers están firmados con un certificado de desarrollo: hay que mantener la firma de prueba activada.
