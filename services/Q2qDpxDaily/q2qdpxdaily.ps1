@@ -21,7 +21,9 @@ $ErrorActionPreference = 'Continue'
 $dir = $PSScriptRoot
 $logDir = Join-Path $dir 'log'
 $log = Join-Path $logDir 'dpxdaily.log'
-$KmdOk = @('F1077F64F37AEA3D23A92D1E1C5F775A0FA08B74B7F7CDB43DDC742132226601')   # h4r6: reads DpxIn\DpxRails (wait) and DpxRot (clone)
+$KmdOk = @('F1077F64F37AEA3D23A92D1E1C5F775A0FA08B74B7F7CDB43DDC742132226601',   # h4r6: reads DpxIn\DpxRails (wait) and DpxRot (clone)
+           'D5F87FF029E32F18FAFF36E4E8AEF7A08CB924306D5DC242B7551D1C6620BA77',   # h4r6ab (2026-12-03): h4r6 + animation boost, same DpxIn contract
+           '76724CC2EF57930CEA60D12DA76CAC71BFDCF4D77553CC10CF5D80B108989000')   # h4r6it2 (2026-12-03): h4r6ab + idle tick, same DpxIn contract
 $ProbeSha = 'CC1848F7B26980EA2277E62E9F7A434147937B91FCC89191A06B02EC13D38361'
 $AuditedSpmi = '214F60FB300BE751F708A11A954248680B1CA5A644D449648A29568BF521D888'
 $RailsUntil = 600
@@ -52,7 +54,7 @@ $lv0 = "AltMode=$(RegV $liveKey 'AltMode') Ini=$(RegV $liveKey 'Ini') AltOff=$(R
 Note "start: DpxChild=[$child] DpxTrial=[$trial] kmd=$(if ($kmd.Length -ge 8) { $kmd.Substring(0, 8) } else { $kmd }) q2qbatt $lv0"
 if ($child -ne 2) { Note 'DpxChild is not 2: the KMD has no external child in this boot; nothing done'; exit 0 }
 if ($null -ne $trial -and $trial -ne 0) { Note 'DpxTrial is set: a DP trial thread owns the DP in this boot; nothing done'; exit 0 }
-if ($KmdOk -notcontains $kmd) { Note 'the installed KMD is not a known DpxIn reader (h4r6 F1077F64): nothing done'; exit 0 }
+if ($KmdOk -notcontains $kmd) { Note 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2): nothing done'; exit 0 }
 
 # ---- the volatile DpxIn key. A DpxIn that is persistent (left by an old trial) is refused: DpxRails must never survive a boot ----
 function DpxInSet($name, [int]$value) {
@@ -216,8 +218,8 @@ while ($true) {
 # SIG # Begin signature block
 # MIIHVwYJKoZIhvcNAQcCoIIHSDCCB0QCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCh0nKE9F3b28m6
-# KSksyjkJ+OCwSiZpWCh9lcLb5VcLd6CCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCANKJJPcVHZDyAS
+# WVZg2FTzWwzth60XXPOyt4YSfgw6iKCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
 # rUbzsct30wuEMA0GCSqGSIb3DQEBCwUAMDExLzAtBgNVBAMMJlEycVNpZ25pbmdQ
 # cm9iZS0yMDI2MTAxM1QxNzM3NDkwMDIzOTFaMB4XDTI2MTAxMjE0MzAwMloXDTI3
 # MTAxMzE1NDE1MVowMTEvMC0GA1UEAwwmUTJxU2lnbmluZ1Byb2JlLTIwMjYxMDEz
@@ -244,14 +246,14 @@ while ($true) {
 # MTNUMTczNzQ5MDAyMzkxWgIQF6pvE2l13q1G87HLd9MLhDANBglghkgBZQMEAgEF
 # AKCBhDAYBgorBgEEAYI3AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgor
 # BgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3
-# DQEJBDEiBCDp62jFDfk4s2QF0sY3tvJFJRir2W6MSf1FXsZ/4xmrEjANBgkqhkiG
-# 9w0BAQEFAASCAYBaPjh+opQQM6kMF3CRp2Z6hs72ReYq7u101HvOAhlDkjUKtzj4
-# hAKEdMel2LUMyGAUNK8P13NkwyQwHWXuD5f0tzy9mrJBqcr4Eh89L9vzO4Q/xuxV
-# wylkxQMTlYEhy5VlrQK3JKeiSLwM6p0AoUwh8gyifrcwirU8zc13nEMXYXkJnqmD
-# TNurdy3RkLWOS/uGY7j3GKtqqb5goF8528YMi6YyoHXrH5r2hMWtSisldKypRhk1
-# fqb6ztsbpiFbSujANG9eC4xtfG+qwmFQjgNu6To8su3I48L9YtaVE/Avsj7UrIA6
-# j0LLYjwBKmM1fLtjHsG+fgwhgUIBezlTvhDVbiv3OQ4yJLoliY5jz5MFAfDGLgEU
-# V0lnOCMZcXswQhOAnVuHdQ6T+6/e08L+SuqYUtGR8QwbHWWAZsznCjsXslSHApfC
-# IpCgXLZTl42gc/dEyob6ZYPAigB3L6RmmwuZcFUb4xWa8u7x/2RXFqUbfEv3/YKP
-# aLkcH20B1wyP82k=
+# DQEJBDEiBCD2T/vdF4xLGaYL+5OEy93tYRLgItAEzSZgVG1Whj9LgzANBgkqhkiG
+# 9w0BAQEFAASCAYAqyr/XQOaqLeteE7NIEQhVXIs50w+n+Mw3WREZRHuc6xmEc29B
+# qsyP/naV60Od6bvKCgdd0qqkEzCnJ+CMafwO4WgtM+xXxLdrqsl/zz/cXVnY7yka
+# btOuXbDZEeZCRJIo+FYbU1UB9EszKGhEiXnbUtTVQjIsrOT4rwGCQnE25gP9ktFs
+# ZGxsa6Wt65jAmkcCvljIK75eF7EVW/K5Jb22yNHxITMH+Q/kwMPgpWG0AHy9OXoD
+# 3yhhAUY8roNohOx2msU+vJ+odhloITaNJc37Ft1SmjloTxMfVPTjT9c7yGqe8Ov3
+# w6mqksMOlSotn4DvVMbJajkxJ+0Xk7zULmjNqqg8yz8Cj33ygKUyeJPl6ZUUiI1Z
+# aPKDviBsie0+vaLxMA3LGGrnIX2A05pC4gqP05GWVPVTelvDwqC+Z+ngGB8RlLA2
+# x+BWMMmzJ2cO8HR6paNkQ86kg/i1/RHmYhsHdyNovgPitQHN0NWRVxeDM1AzBjmN
+# DtOkKkrF6yFQp4g=
 # SIG # End signature block

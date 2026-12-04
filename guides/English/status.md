@@ -3,7 +3,7 @@
 [Home](../../README.md) | **English** | [Español](../Spanish/status.md)
 
 - Device: **Samsung Galaxy Z Fold3 — SM-F926B / q2q**
-- Last updated: **2026-12-03**
+- Last updated: **2026-12-04**
 - Releases: none yet
 
 ✅ Working · ⚠️ Partial · ❌ Not working · ❔ Not tested
@@ -17,7 +17,7 @@
 | Extend / single screen | ✅ | Inner only, cover only and both, from Settings |
 | Fold detection | ✅ | Windows switches between the inner and cover panels when folding / unfolding |
 | External display (USB-C) | ✅ | Native DisplayPort alt mode (pin assignment D, 2 lanes) as a third screen, 1080p; extend and duplicate; unplug / replug works |
-| External display while folded | ⚠️ | The external screen keeps the inner panel's mode and cannot be changed or turned off |
+| External display while folded | ✅ | The cover and external screens stay on |
 
 ## GPU (Adreno 660)
 
@@ -60,7 +60,7 @@ per-game tool: [GPU driver and games](gpu-en.md).
 | Feature | Status | Notes |
 | --- | :---: | --- |
 | Battery | ✅ | Own driver for the MAX77705 fuel gauge; both packs reported as one battery |
-| Charging | ❌ | Does not charge from a powered USB-C hub; battery drains fast with an external screen |
+| Charging | ⚠️ | Charges from the PC cable and from a powered USB-C hub; no external display while the hub is powered |
 | Sleep / resume | ❔ | Hibernation disabled |
 
 ## Other hardware
@@ -75,8 +75,8 @@ per-game tool: [GPU driver and games](gpu-en.md).
 
 ## Known issues
 
-- Folding the phone with an external screen connected leaves that screen in the inner panel's mode.
-- No charging; with an external screen and a hub the battery drains in well under an hour.
+- The external screen does not work while the hub is powered, so with an external screen the battery
+  drains in well under an hour.
 - After long periods in TWRP, the USB-C controller sometimes fails to negotiate with a hub until
   Android has been booted once.
 - File Explorer and its context menu sometimes draw incorrectly.

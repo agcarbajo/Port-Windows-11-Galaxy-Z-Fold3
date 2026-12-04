@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * wddm136port_h4r6it2 (2026-12-03 night): h4r6it + Parameters Q2qItOff = 1 keeps the 0.5 ms tick (in-boot A/B; scripts/derive/make_wddm136port_h4r6it2.py)
+ * wddm136port_h4r6it (2026-12-03, idle tick): after 100 ms with the vsync interrupt off and nothing pending the 0.5 ms display tick
+ *   runs at the vsync period; any activity seen at a tick restores 0.5 ms (scripts/derive/make_wddm136port_h4r6it.py).
  * wddm136port_h4r6 (2026-12-02, h4 rev 6): + every cofunctional modality call with target 2 journalled at entry and exit, 64 calls per
  *   hot-plug of child 2 (scripts/derive/make_wddm136port_h4r6.py).
  * wddm136port_h4r5 (2026-12-02, h4 rev 5): + clone of VidPN source 0 (inner) to target 2 (external): IsSupportedVidPn, cofunctional
@@ -76,6 +79,7 @@ static PHYSICAL_ADDRESS Q2qDispScanPa, Q2qDispShownPa;
 static volatile LONG Q2qDispScanSeq, Q2qDispScanDone, Q2qDispKicked;
 static volatile LONG Q2qDispFlipPending;
 static PEX_TIMER Q2qDispTimer;
+static volatile LONG Q2qDispIdleTicks, Q2qDispSlow, Q2qDispSlowEnters, Q2qDispSlowExits, Q2qDispSlowRows; /* h4r6it */
 static LONG64 Q2qDispNextVsync, Q2qDispLastFlipDone, Q2qDispStatStart;
 static volatile LONG64 Q2qDispLastVsync;
 static volatile LONG Q2qDispFlips, Q2qDispCopies, Q2qDispRectCopies, Q2qDispNotifies, Q2qDispCopyUs;
@@ -258,6 +262,7 @@ static BOOLEAN q2q_disp_vsync_sync(PVOID context)
 }
 
 /* DISPATCH_LEVEL, every 0.5 ms (wddm88). */
+static volatile LONG Q2qItOff; /* h4r6it2: tentative definition, the same object as in the governor include */
 static EXT_CALLBACK q2q_disp_tick;
 static VOID q2q_disp_tick(PEX_TIMER timer, PVOID context)
 {
@@ -329,6 +334,28 @@ static VOID q2q_disp_tick(PEX_TIMER timer, PVOID context)
         InterlockedIncrement(&Q2qDispNotifies);
         Q2qWddmDxgk.DxgkCbSynchronizeExecution(Q2qWddmDxgk.DeviceHandle, q2q_disp_vsync_sync, &mask, 0, &result);
     }
+    { /* h4r6it: idle tick (0.5 ms while anything is happening, the vsync period after 100 ms of nothing) */
+        BOOLEAN active = Q2qDispVsyncOn || Q2qDispFlipPending || Q2qExtPath || Q2qExtFlipPending ||
+            Q2qDispScanSeq != Q2qDispScanDone || (Q2qCovOn && (Q2qCovFlipPending || Q2qCovScanSeq != Q2qCovScanDone)) ||
+            *(volatile ULONG *)&Q2qMsmFence != *(volatile ULONG *)&Q2qMsmCompleted;
+        LONG64 period = Q2Q_DISP_PERIOD;
+        if (active || Q2qItOff) { /* h4r6it2: Q2qItOff = 1 behaves as always active */
+            Q2qDispIdleTicks = 0;
+            if (Q2qDispSlow) {
+                InterlockedExchange(&Q2qDispSlow, 0);
+                ExSetTimer(Q2qDispTimer, -5000LL, 5000LL, NULL);
+                InterlockedIncrement(&Q2qDispSlowExits);
+                if (InterlockedIncrement(&Q2qDispSlowRows) <= 32)
+                    q2q_wddm_event("it_slow_enter_exit", STATUS_SUCCESS, ((ULONGLONG)(ULONG)Q2qDispSlowEnters << 32) | (ULONG)Q2qDispSlowExits);
+            }
+        } else if (!Q2qDispSlow && ++Q2qDispIdleTicks >= 200 && period >= 20000LL && period <= 400000LL) {
+            InterlockedExchange(&Q2qDispSlow, 1);
+            ExSetTimer(Q2qDispTimer, -period, period, NULL);
+            InterlockedIncrement(&Q2qDispSlowEnters);
+            if (InterlockedIncrement(&Q2qDispSlowRows) <= 32)
+                q2q_wddm_event("it_slow_enter_exit", STATUS_SUCCESS, ((ULONGLONG)(ULONG)Q2qDispSlowEnters << 32) | (ULONG)Q2qDispSlowExits);
+        }
+    }
     if (!Q2qDispStatStart) Q2qDispStatStart = now;
     else if (now - Q2qDispStatStart >= 100000000LL) {
         Q2qDispStatStart = now;
@@ -362,6 +389,8 @@ static VOID q2q_disp_tick(PEX_TIMER timer, PVOID context)
             q2q_wddm_event("wddm71_scan_pool_taken_missed_released", STATUS_SUCCESS,
                 ((ULONGLONG)(ULONG)Q2qScanContigMade << 40) | ((ULONGLONG)(ULONG)Q2qScanContigMiss << 20) |
                 (ULONG)Q2qScanPoolReleased);
+            q2q_wddm_event("it_slow_now_enters_exits", STATUS_SUCCESS, /* h4r6it */
+                ((ULONGLONG)(Q2qDispSlow & 1) << 63) | ((ULONGLONG)((ULONG)Q2qDispSlowEnters & 0x7fffffff) << 32) | (ULONG)Q2qDispSlowExits);
             q2q_wddm_event("reclaim_scan_reclaimed_refused_none", STATUS_SUCCESS, /* reclaim */
                 ((ULONGLONG)(ULONG)Q2qScanReclaimed << 40) | ((ULONGLONG)((ULONG)Q2qScanReclaimRefused & 0xfffff) << 20) |
                 ((ULONG)Q2qScanReclaimNone & 0xfffff));
@@ -1021,6 +1050,8 @@ static NTSTATUS q2q_disp_start(PULONG sources, PULONG children)
     q2q_dcvs_start(); /* wddm75: GPU DCVS governor (q2q_wddm_dcvs.inc) */
     q2q_cpuperf_start(); /* wddm77: CPU clusters at the top EPSS level (q2q_wddm_cpuperf.inc) */
     InterlockedExchange(&Q2qDispOn, 1);
+    InterlockedExchange(&Q2qDispSlow, 0); /* h4r6it: the start always arms 0.5 ms */
+    Q2qDispIdleTicks = 0;
     ExSetTimer(Q2qDispTimer, -5000LL, 5000LL, NULL); /* wddm88: 0.5 ms */
     if (Q2qExtOn == 2) q2q_ext_start(); /* h4b */
     *sources = Q2qExtOn ? 3 : Q2qCovOn ? 2 : 1; /* h4 */

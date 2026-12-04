@@ -22,7 +22,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Boot / UEFI | ✅ | Mu-Silicium UEFI in `boot`, TWRP kept in `recovery` |
 | Inner display | ✅ | 120 Hz (60/120 Hz selectable), brightness |
 | Cover display | ✅ | 120 Hz (60/120 Hz selectable), brightness |
-| External display (USB-C) | ✅ | Native DisplayPort alt mode as a third screen; extend, duplicate, hot-plug. Folding the phone while connected is not handled yet |
+| External display (USB-C) | ✅ | Native DisplayPort alt mode as a third screen; extend, duplicate, hot-plug. Folded: cover and external screens |
 | GPU (Adreno 660) | ✅ | Own WDDM driver; Direct3D 9–12, Vulkan and OpenGL |
 | Inner touch | ✅ | |
 | Cover touch | ✅ | |
@@ -36,7 +36,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | GPS | ❌ | The driver loads but gets no fix |
 | USB | ✅ | Host mode: hubs, keyboard, mouse |
 | Battery | ✅ | Both packs reported as one battery |
-| Charging | ❌ | |
+| Charging | ⚠️ | From the PC cable and from a powered USB-C hub; no external display while the hub is powered |
 | Buttons | ✅ | Power, volume up, volume down |
 | Storage (UFS) | ✅ | |
 | Audio | ❔ | |
@@ -64,7 +64,7 @@ The source code is in this repository; the ready-to-install driver package and i
 | [`uefi/`](uefi) | Mu-Silicium patch, ACPI tables (DSDT and SSDTs), UEFI build and image tools |
 | [`drivers/`](drivers) | Driver sources (GPU / display, touch, battery and USB-C, fold), definition and offline installer |
 | [`gpu/mesa/`](gpu/mesa) | Mesa patch and build options for the D3D10/11, Vulkan and OpenGL user-mode drivers |
-| [`services/`](services) | Boot tasks for mobile data, sensors and the USB-C display |
+| [`services/`](services) | Boot tasks for mobile data, sensors, the USB-C display and DWM |
 | [`install/`](install) | Clean install scripts (offline install, first boot, BCD) |
 | [`apps/woa-helper-q2q/`](apps/woa-helper-q2q) | Dual boot: Android app and the Windows "Switch to Android" tool |
 | [`tools/`](tools) | Firmware include generator for the GPU driver |

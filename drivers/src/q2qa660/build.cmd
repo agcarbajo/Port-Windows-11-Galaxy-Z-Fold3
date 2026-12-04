@@ -13,7 +13,7 @@ for %%f in (fw_gmu_firmware.inc fw_gmu_code.inc fw_sqe.inc fw_g1md_f0.inc) do if
 )
 if not exist out mkdir out
 set CFLAGS=/nologo /TC /kernel /c /W4 /WX /O2 /GS /guard:cf /Zl /D_ARM64_ /D_WIN64 /I. /I"%WDK_INC%\km" /I"%WDK_INC%\km\crt" /I"%WDK_INC%\shared"
-set UNITS=q2q_a660_gpu_cp_wddm136port_h4r6 q2q_gmu_nc_memory q2q_a660_hfi_memory q2q_a660_tcm_load q2q_a660_gmu_fw q2q_a660_gmu_start_guard q2q_a660_hfi q2q_a660_hfi_v2 q2q_gpu_bo_live_range
+set UNITS=q2q_a660_gpu_cp_wddm136port_h4r6it2 q2q_gmu_nc_memory q2q_a660_hfi_memory q2q_a660_tcm_load q2q_a660_gmu_fw q2q_a660_gmu_start_guard q2q_a660_hfi q2q_a660_hfi_v2 q2q_gpu_bo_live_range
 set OBJS=
 for %%u in (%UNITS%) do (
   cl %CFLAGS% /Foout\%%u.obj %%u.c || exit /b 1

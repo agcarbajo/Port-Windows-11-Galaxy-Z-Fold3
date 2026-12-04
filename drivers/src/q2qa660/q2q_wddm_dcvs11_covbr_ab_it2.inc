@@ -1,4 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * wddm136port_h4r6ab (2026-12-03 night): h4r6pf + an ANIMATION BOOST. The governor counts the flips of both panels
+ *   (Q2qDispFlips + Q2qCovFlips) per ~32 ms window; >= 8 flips in the last 4 windows (~62 flips/s or more: a scroll, a drag,
+ *   an animation) holds a minimum level for ~6 windows. Level = Parameters\Q2qDcvsAnim (1..4; 0 = off; absent = 4).
+ *   Why (pf1 2026-12-03): folded, the cover's composition keeps the GPU at level 0 (315 MHz, busy 13-23 %, below the 45 % step)
+ *   and the scroll misses one vsync in three; with a fixed floor the misses halve. Inner already reaches level 4 by itself.
+ *   The thermal cap still wins. Display timer idle (ticks < 8): nothing changes.
+ * wddm136port_h4r6pf (2026-12-03 night, performance trial): q2q_wddm_dcvs11_covbr.inc + a runtime GPU level floor. DWORD
+ *   Q2qDcvsFloor in the miniport's Parameters key, read every ~512 ms by the governor thread (0..4, larger = 4; absent or 0 =
+ *   the covbr governor unchanged). While the display timer runs, the governor target is never below the floor; the thermal
+ *   cap still wins (target > cap -> cap). With the display timer idle (ticks < 8) nothing changes. Lines added only.
  * wddm136port_covbr: q2q_wddm_dcvs11_gate2.inc + the cover brightness request poll (q2q_covbr_poll, q2q_wddm_brightness3_covbr.inc),
  *   ~512 ms, from the same DCVS-thread tick counter as the touch gate.
  * wddm136port_gate2: q2q_wddm_dcvs11.inc with the touch gate also closed for a panel whose VidPN source has no path (panel
@@ -41,6 +51,65 @@ static const ULONG Q2qDcvsBw[Q2Q_DCVS_LEVELS] = { 2, 7, 7, 10, 11 };
 static volatile LONG Q2qDcvsBusyTicks, Q2qDcvsTicks, Q2qDcvsLevel, Q2qDcvsVotes, Q2qDcvsFails, Q2qDcvsEvents;
 static volatile LONG Q2qDcvsOn, Q2qDcvsWindows[Q2Q_DCVS_LEVELS];
 static ULONG Q2qDcvsSeq = 9; /* hfi_postzap_exchange used sequence 9 */
+static volatile LONG Q2qDcvsFloor, Q2qDcvsFloorEvents; /* h4r6pf: Parameters Q2qDcvsFloor (0..4) */
+static volatile LONG Q2qDispFlips, Q2qCovFlips; /* h4r6ab: tentative definitions, the same objects as in the display include */
+static volatile LONG Q2qDcvsAnim = 4, Q2qDcvsAnimEvents; /* h4r6ab: Parameters Q2qDcvsAnim (0 off, 1..4), default 4 */
+static volatile LONG Q2qItOff, Q2qItOffEvents; /* h4r6it2: Parameters Q2qItOff (1 = no idle tick), absent = 0 */
+static VOID q2q_dcvs_floor_read(VOID) /* h4r6pf: governor thread, PASSIVE_LEVEL */
+{
+    UNICODE_STRING path = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Q2qA660Pnp\\Parameters");
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"Q2qDcvsFloor");
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key;
+    ULONG raw[(sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 16) / sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)raw;
+    ULONG len = 0, v = 0;
+    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &oa))) {
+        if (NT_SUCCESS(ZwQueryValueKey(key, &name, KeyValuePartialInformation, info, sizeof(raw), &len)) &&
+                info->Type == REG_DWORD && info->DataLength == sizeof(ULONG))
+            v = *(ULONG UNALIGNED *)info->Data;
+        ZwClose(key);
+    }
+    {   /* h4r6ab: Q2qDcvsAnim, absent = the default */
+        UNICODE_STRING an = RTL_CONSTANT_STRING(L"Q2qDcvsAnim");
+        ULONG av = 4;
+        if (NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &oa))) {
+            if (NT_SUCCESS(ZwQueryValueKey(key, &an, KeyValuePartialInformation, info, sizeof(raw), &len)) &&
+                    info->Type == REG_DWORD && info->DataLength == sizeof(ULONG))
+                av = *(ULONG UNALIGNED *)info->Data;
+            ZwClose(key);
+        }
+        if (av > Q2Q_DCVS_LEVELS - 1) av = Q2Q_DCVS_LEVELS - 1;
+        if ((LONG)av != Q2qDcvsAnim) {
+            InterlockedExchange(&Q2qDcvsAnim, (LONG)av);
+            if (InterlockedIncrement(&Q2qDcvsAnimEvents) <= 32)
+                q2q_wddm_event("h4r6ab_dcvs_anim_up_level", STATUS_SUCCESS, ((KeQueryInterruptTime() / 10000ULL) << 8) | av);
+        }
+    }
+    {   /* h4r6it2: Q2qItOff, absent = 0 (the h4r6it idle tick) */
+        UNICODE_STRING on = RTL_CONSTANT_STRING(L"Q2qItOff");
+        ULONG ov = 0;
+        if (NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &oa))) {
+            if (NT_SUCCESS(ZwQueryValueKey(key, &on, KeyValuePartialInformation, info, sizeof(raw), &len)) &&
+                    info->Type == REG_DWORD && info->DataLength == sizeof(ULONG))
+                ov = *(ULONG UNALIGNED *)info->Data;
+            ZwClose(key);
+        }
+        ov = ov ? 1 : 0;
+        if ((LONG)ov != Q2qItOff) {
+            InterlockedExchange(&Q2qItOff, (LONG)ov);
+            if (InterlockedIncrement(&Q2qItOffEvents) <= 32)
+                q2q_wddm_event("it2_off_up_value", STATUS_SUCCESS, ((KeQueryInterruptTime() / 10000ULL) << 8) | ov);
+        }
+    }
+    if (v > Q2Q_DCVS_LEVELS - 1) v = Q2Q_DCVS_LEVELS - 1;
+    if ((LONG)v != Q2qDcvsFloor) {
+        InterlockedExchange(&Q2qDcvsFloor, (LONG)v);
+        if (InterlockedIncrement(&Q2qDcvsFloorEvents) <= 64)
+            q2q_wddm_event("h4r6pf_dcvs_floor_up_level", STATUS_SUCCESS, ((KeQueryInterruptTime() / 10000ULL) << 8) | v);
+    }
+}
 static PETHREAD Q2qDcvsThread;
 static KEVENT Q2qDcvsStop;
 
@@ -211,6 +280,7 @@ static VOID q2q_dcvs_thread(PVOID context)
 {
     LARGE_INTEGER period;
     LONG low = 0, rnd = 0, lowLevel;
+    LONG animLast = 0, animSum = 0, animHold = 0, animWin[4] = { 0, 0, 0, 0 }; /* h4r6ab */
     LONG cool = 0, lastDown = -1000; /* wddm129: step-wise thermal governor */
     LONG winLoops = 0, winHot = -1000, winTicks = 0, winBusy = 0, winVotes = 0, winSummaries = 0;
     ULONG winAt[Q2Q_DCVS_LEVELS] = {0};
@@ -284,6 +354,20 @@ static VOID q2q_dcvs_thread(PVOID context)
         }
         if ((rnd & 3) == 0) q2q_touch_gate_publish(Q2qFoldState == 1 || (Q2qPanelWantOff[0] & 2) != 0, (hall != NULL && hallState == 0) || (Q2qPanelWantOff[1] & 2) != 0); /* wddm134; gate2: no path */
         if ((rnd & 3) == 2) q2q_covbr_poll(); /* covbr: cover brightness while folded */
+        if ((rnd & 15) == 6) q2q_dcvs_floor_read(); /* h4r6pf: ~512 ms */
+        {   /* h4r6ab: flips of both panels in the last 4 windows */
+            LONG fl = Q2qDispFlips + Q2qCovFlips, fd;
+            if (rnd == 1) animLast = fl;
+            fd = fl - animLast;
+            animLast = fl;
+            animSum += (fd > 0 && fd < 1000 ? fd : 0) - animWin[rnd & 3];
+            animWin[rnd & 3] = (fd > 0 && fd < 1000 ? fd : 0);
+            if (animSum >= 8) {
+                if (animHold == 0 && InterlockedIncrement(&Q2qDcvsAnimEvents) <= 32)
+                    q2q_wddm_event("h4r6ab_dcvs_anim_on_ms_sum", STATUS_SUCCESS, ((KeQueryInterruptTime() / 10000ULL) << 8) | (ULONG)(animSum & 255));
+                animHold = 6;
+            } else if (animHold > 0) --animHold;
+        }
         if ((rnd & 3) == 0) q2q_hpd_poll(); /* wddm133: pending make-before-break disconnect */
         if (!Q2qDcvsOn) continue;
         if (ticks < 8) {
@@ -298,6 +382,8 @@ static VOID q2q_dcvs_thread(PVOID context)
         else if (pct >= 45) { target = level + 1; low = 0; }
         else if (pct < 15) { if (++low >= 6) { target = level - 1; low = 0; } }
         else low = 0;
+        if (target < Q2qDcvsFloor) { target = Q2qDcvsFloor; low = 0; } /* h4r6pf: runtime floor, the thermal cap below still wins */
+        if (animHold > 0 && target < Q2qDcvsAnim) { target = Q2qDcvsAnim; low = 0; } /* h4r6ab: animation boost */
         if (target >= Q2Q_DCVS_LEVELS) target = Q2Q_DCVS_LEVELS - 1;
         if (target > Q2qDcvsCap) target = Q2qDcvsCap; /* wddm116 thermal cap */
         if (target < 0) target = 0;

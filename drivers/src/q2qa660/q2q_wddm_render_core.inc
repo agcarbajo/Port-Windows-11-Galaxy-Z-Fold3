@@ -345,6 +345,7 @@ static NTSTATUS q2q_wddm_driver_caps(const DXGKARG_QUERYADAPTERINFO *info)
     caps.SupportNonVGA = TRUE;
     /* wddm16, as the reference miniport: flips are SetVidPnSourceAddress latched at the timer vsync. */
     caps.SchedulingCaps.PreemptionAware = 1;
+    caps.SchedulingCaps.VSyncPowerSaveAware = 1; /* h4r6it: vsync interrupt off while idle (DxgkDdiControlInterrupt) */
     caps.SupportDirectFlip = 1;
     caps.MemoryManagementCaps.SectionBackedPrimary = 1;
     caps.PresentationCaps.NoScreenToScreenBlt = 1;

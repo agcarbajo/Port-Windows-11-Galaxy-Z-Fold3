@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-04
+
+- GPU / display driver sources updated to the build in use (`h4r6it2`): GPU frequency boost on
+  animations and a slow display tick while idle.
+- Mesa patch updated: submit merging in DWM, render target restore fix for ghost icons, geometry
+  shaders in `tgsi_to_nir` (WebGL in Edge); the `umd.env` defaults are documented.
+- q2qbatt 0.3.14: charge input limit raised to 1500 mA when the source offers it; charges from the
+  PC cable and from a powered USB-C hub.
+- q2qfold 1.2.4: folding with an external screen keeps the cover and external screens on; less CPU
+  while folded.
+- Q2qDpxDaily accepts the current GPU driver; new Q2qDwmPin service (DWM composition thread on the
+  X1 core).
+- Status: charging partial, external display while folded working.
+
 ## 2026-12-03
 
 - Published the sources: GPU / display kernel driver (`drivers/src/q2qa660`, Qualcomm firmware

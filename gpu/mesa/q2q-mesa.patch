@@ -225,6 +225,115 @@ index b2e7604..07353ff 100644
  
  #ifdef HAVE_VALGRIND
  #include <memcheck.h>
+diff --git a/src/freedreno/drm/freedreno_ringbuffer_sp.c b/src/freedreno/drm/freedreno_ringbuffer_sp.c
+index ccd6681..c3016a6 100644
+--- a/src/freedreno/drm/freedreno_ringbuffer_sp.c
++++ b/src/freedreno/drm/freedreno_ringbuffer_sp.c
+@@ -25,6 +25,10 @@
+  */
+ 
+ #include <assert.h>
++#include <stdlib.h>
++#include <string.h>
++/* q2q v23: declared here instead of windows.h (mesa macro clashes) */
++__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *module, char *name, unsigned long size);
+ #include <inttypes.h>
+ #include <pthread.h>
+ 
+@@ -323,22 +327,54 @@ flush_deferred_submits(struct fd_device *dev)
+    }
+ }
+ 
++/* q2q v22 (2026-12-03): submit merging for the WDDM stack. DWM sends ~50 GEM_SUBMIT escapes per frame (pf5 trace): almost
++ * every DWM batch reads a shared surface (window redirection surfaces), and the upstream rule below never defers a submit that
++ * touches a shared BO under implicit sync. TOPAZ_MERGESHARED=1 lets those submits be deferred and merged like any other (they are
++ * still flushed by the next fenced flush: Present, a CPU wait, another pipe, or the 128-cmd limit). TOPAZ_MERGEBOS=<n> changes
++ * the 30-BO limit. Both default off = upstream behaviour. Counters of the decisions go to the UMD log every 4096 flushes. */
++extern void TopazWddmLogf(const char *fmt, ...);
++static int q2q_merge_init, q2q_merge_shared, q2q_merge_bos = 30;
++static unsigned q2q_n_flush, q2q_n_defer, q2q_n_fence, q2q_n_shared, q2q_n_bos, q2q_n_cmds;
++static void
++q2q_merge_read_env(void)
++{
++   if (q2q_merge_init)
++      return;
++   const char *s = getenv("TOPAZ_MERGESHARED");
++   const char *b = getenv("TOPAZ_MERGEBOS");
++   q2q_merge_shared = s && s[0] == '1';
++   /* q2q v23: TOPAZ_MERGESHARED=dwm enables it only in dwm.exe (umd.env is read by every process; mg1 measured DWM only) */
++   if (s && (s[0] == 'd' || s[0] == 'D')) {
++      char exe[260];
++      unsigned long n = GetModuleFileNameA(NULL, exe, sizeof(exe));
++      q2q_merge_shared = n >= 8 && _stricmp(exe + n - 8, "\\dwm.exe") == 0;
++   }
++   if (b && b[0] >= '0' && b[0] <= '9')
++      q2q_merge_bos = atoi(b);
++   q2q_merge_init = 1;
++   TopazWddmLogf("q2q v23 submit merge: TOPAZ_MERGESHARED=%d TOPAZ_MERGEBOS=%d\n", q2q_merge_shared, q2q_merge_bos);
++}
++
+ static bool
+ should_defer(struct fd_submit *submit)
+ {
+    struct fd_submit_sp *fd_submit = to_fd_submit_sp(submit);
+ 
+    /* if too many bo's, it may not be worth the CPU cost of submit merging: */
+-   if (fd_submit->nr_bos > 30)
++   if (fd_submit->nr_bos > (unsigned)q2q_merge_bos) {
++      q2q_n_bos++;
+       return false;
++   }
+ 
+    /* On the kernel side, with 32K ringbuffer, we have an upper limit of 2k
+     * cmds before we exceed the size of the ringbuffer, which results in
+     * deadlock writing into the RB (ie. kernel doesn't finish writing into
+     * the RB so it doesn't kick the GPU to start consuming from the RB)
+     */
+-   if (submit->pipe->dev->deferred_cmds > 128)
++   if (submit->pipe->dev->deferred_cmds > 128) {
++      q2q_n_cmds++;
+       return false;
++   }
+ 
+    return true;
+ }
+@@ -387,6 +423,15 @@ fd_submit_sp_flush(struct fd_submit *submit, int in_fence_fd, bool use_fence_fd)
+    if (pipe->no_implicit_sync)
+       has_shared = false;
+ 
++   q2q_merge_read_env(); /* q2q v22 */
++   q2q_n_flush++;
++   if (use_fence_fd)
++      q2q_n_fence++;
++   else if (has_shared)
++      q2q_n_shared++;
++   if (q2q_merge_shared)
++      has_shared = false;
++
+    assert(fd_fence_before(pipe->last_enqueue_fence, submit->fence));
+    pipe->last_enqueue_fence = submit->fence;
+ 
+@@ -398,6 +443,10 @@ fd_submit_sp_flush(struct fd_submit *submit, int in_fence_fd, bool use_fence_fd)
+     */
+    if (!use_fence_fd && !has_shared && should_defer(submit)) {
+       DEBUG_MSG("defer: %u", submit->fence);
++      q2q_n_defer++;
++      if ((q2q_n_flush & 4095) == 0)
++         TopazWddmLogf("q2q v22 MERGE flushes %u deferred %u | not deferred: fence %u shared %u bos>%d %u cmds>128 %u (merge_shared=%d)\n",
++                       q2q_n_flush, q2q_n_defer, q2q_n_fence, q2q_n_shared, q2q_merge_bos, q2q_n_bos, q2q_n_cmds, q2q_merge_shared);
+       dev->deferred_cmds += fd_ringbuffer_cmd_count(submit->primary);
+       assert(dev->deferred_cmds == fd_dev_count_deferred_cmds(dev));
+       simple_mtx_unlock(&dev->submit_lock);
+@@ -405,6 +454,9 @@ fd_submit_sp_flush(struct fd_submit *submit, int in_fence_fd, bool use_fence_fd)
+       return out_fence;
+    }
+ 
++   if ((q2q_n_flush & 4095) == 0) /* q2q v22 */
++      TopazWddmLogf("q2q v22 MERGE flushes %u deferred %u | not deferred: fence %u shared %u bos>%d %u cmds>128 %u (merge_shared=%d)\n",
++                    q2q_n_flush, q2q_n_defer, q2q_n_fence, q2q_n_shared, q2q_merge_bos, q2q_n_bos, q2q_n_cmds, q2q_merge_shared);
+    flush_deferred_submits(dev);
+ 
+    simple_mtx_unlock(&dev->submit_lock);
 diff --git a/src/freedreno/drm/meson.build b/src/freedreno/drm/meson.build
 index ffaf6c9..99f1f2b 100644
 --- a/src/freedreno/drm/meson.build
@@ -763,7 +872,7 @@ index db9de56..91f12ab 100644
  #endif
  
 diff --git a/src/gallium/auxiliary/nir/tgsi_to_nir.c b/src/gallium/auxiliary/nir/tgsi_to_nir.c
-index 44b81b8..d41876a 100644
+index 44b81b8..8a81632 100644
 --- a/src/gallium/auxiliary/nir/tgsi_to_nir.c
 +++ b/src/gallium/auxiliary/nir/tgsi_to_nir.c
 @@ -69,6 +69,8 @@ struct ttn_compile {
@@ -783,7 +892,25 @@ index 44b81b8..d41876a 100644
        }
     } else {
        bool is_array = (array_size > 1);
-@@ -587,7 +590,11 @@ ttn_src_for_file_and_index(struct ttn_compile *c, unsigned file, unsigned index,
+@@ -334,6 +337,17 @@ ttn_emit_declaration(struct ttn_compile *c)
+                      tgsi_varying_semantic_to_slot(decl->Semantic.Name,
+                                                    decl->Semantic.Index);
+                }
++            } else if (c->scan->processor == PIPE_SHADER_GEOMETRY) {
++               /* q2q v27: GS inputs are the previous stage's outputs, one per input vertex: an array of
++                * vertices_in vec4s at the varying slot of the semantic (GENERIC n = VAR0 + n, like the
++                * VS outputs that feed them). */
++               unsigned nv = MAX2(b->shader->info.gs.vertices_in, 1);
++               var->data.location =
++                  tgsi_varying_semantic_to_slot(decl->Semantic.Name,
++                                                decl->Semantic.Index + (is_array ? 0 : i));
++               var->type = glsl_array_type(glsl_vec4_type(), nv, 0);
++               if (is_array)
++                  var->type = glsl_array_type(var->type, array_size, 0);
+             } else {
+                assert(!decl->Declaration.Semantic);
+                var->data.location = VERT_ATTRIB_GENERIC0 + idx;
+@@ -587,7 +601,11 @@ ttn_src_for_file_and_index(struct ttn_compile *c, unsigned file, unsigned index,
  
        switch (c->scan->system_value_semantic_name[index]) {
        case TGSI_SEMANTIC_VERTEXID_NOBASE:
@@ -796,7 +923,32 @@ index 44b81b8..d41876a 100644
           break;
        case TGSI_SEMANTIC_VERTEXID:
           load = nir_load_vertex_id(b);
-@@ -808,6 +815,7 @@ ttn_get_src(struct ttn_compile *c, struct tgsi_full_src_register *tgsi_fsrc,
+@@ -632,6 +650,9 @@ ttn_src_for_file_and_index(struct ttn_compile *c, unsigned file, unsigned index,
+          load = nir_load_sample_id(b);
+          b->shader->info.fs.uses_sample_shading = true;
+          break;
++      case TGSI_SEMANTIC_PRIMID:   /* q2q v27: SV_PrimitiveID of a GS */
++         load = nir_load_primitive_id(b);
++         break;
+       default:
+          unreachable("bad system value");
+       }
+@@ -658,6 +679,14 @@ ttn_src_for_file_and_index(struct ttn_compile *c, unsigned file, unsigned index,
+           c->scan->input_semantic_name[index] == TGSI_SEMANTIC_PCOORD) {
+          assert(!c->cap_point_is_sysval && c->input_var_point);
+          return nir_src_for_ssa(nir_load_var(&c->build, c->input_var_point));
++      } else if (c->scan->processor == PIPE_SHADER_GEOMETRY && c->inputs[index]) {
++         /* q2q v27: IN[vertex][index] */
++         nir_def *vtx = nir_imm_int(b, dim ? dim->Index : 0);
++         if (dim && dimind)
++            vtx = nir_iadd(b, vtx, ttn_src_for_indirect(c, dimind));
++         nir_deref_instr *deref = nir_build_deref_var(&c->build, c->inputs[index]);
++         deref = nir_build_deref_array(&c->build, deref, vtx);
++         return nir_src_for_ssa(nir_load_deref(&c->build, deref));
+       } else {
+          /* Indirection on input arrays isn't supported by TTN. */
+          assert(!dim);
+@@ -808,6 +837,7 @@ ttn_get_src(struct ttn_compile *c, struct tgsi_full_src_register *tgsi_fsrc,
     if (tgsi_src->File == TGSI_FILE_NULL) {
        return nir_imm_float(b, 0.0);
     } else if (tgsi_src->File == TGSI_FILE_SAMPLER ||
@@ -804,7 +956,7 @@ index 44b81b8..d41876a 100644
                tgsi_src->File == TGSI_FILE_IMAGE ||
                tgsi_src->File == TGSI_FILE_BUFFER) {
        /* Only the index of the resource gets used in texturing, and it will
-@@ -963,9 +971,23 @@ ttn_barrier(nir_builder *b)
+@@ -963,9 +993,23 @@ ttn_barrier(nir_builder *b)
     nir_barrier(b, .execution_scope = SCOPE_WORKGROUP);
  }
  
@@ -828,7 +980,7 @@ index 44b81b8..d41876a 100644
     nir_discard(b);
     b->shader->info.fs.uses_discard = true;
  }
-@@ -978,6 +1000,11 @@ ttn_kill_if(nir_builder *b, nir_def **src)
+@@ -978,6 +1022,11 @@ ttn_kill_if(nir_builder *b, nir_def **src)
     nir_def *cmp = nir_bany(b, nir_flt_imm(b, src[0], 0.0));
     b->exact = false;
  
@@ -840,7 +992,7 @@ index 44b81b8..d41876a 100644
     nir_discard_if(b, cmp);
     b->shader->info.fs.uses_discard = true;
  }
-@@ -1422,6 +1449,171 @@ ttn_tex(struct ttn_compile *c, nir_def **src)
+@@ -1422,6 +1471,171 @@ ttn_tex(struct ttn_compile *c, nir_def **src)
     return nir_pad_vector_imm_int(b, &instr->def, 0, 4);
  }
  
@@ -1012,7 +1164,7 @@ index 44b81b8..d41876a 100644
  /* TGSI_OPCODE_TXQ is actually two distinct operations:
   *
   *     dst.x = texture\_width(unit, lod)
-@@ -1825,6 +2017,8 @@ static const nir_op op_trans[TGSI_OPCODE_LAST] = {
+@@ -1825,6 +2039,8 @@ static const nir_op op_trans[TGSI_OPCODE_LAST] = {
     [TGSI_OPCODE_I64ABS] = nir_op_iabs,
  };
  
@@ -1021,7 +1173,7 @@ index 44b81b8..d41876a 100644
  static void
  ttn_emit_instruction(struct ttn_compile *c)
  {
-@@ -1974,10 +2168,43 @@ ttn_emit_instruction(struct ttn_compile *c)
+@@ -1974,10 +2190,43 @@ ttn_emit_instruction(struct ttn_compile *c)
        dst = ttn_tex(c, src);
        break;
  
@@ -1065,10 +1217,20 @@ index 44b81b8..d41876a 100644
     case TGSI_OPCODE_LOAD:
     case TGSI_OPCODE_STORE:
        dst = ttn_mem(c, src);
-@@ -2022,13 +2249,32 @@ ttn_emit_instruction(struct ttn_compile *c)
+@@ -2022,13 +2271,43 @@ ttn_emit_instruction(struct ttn_compile *c)
        ttn_barrier(b);
        break;
  
++   case TGSI_OPCODE_EMIT:
++      /* q2q v27: outputs live in registers until stored; a GS stores them before each vertex */
++      ttn_add_output_stores(c);
++      nir_emit_vertex(b, 0);
++      break;
++
++   case TGSI_OPCODE_ENDPRIM:
++      nir_end_primitive(b, 0);
++      break;
++
 +   case TGSI_OPCODE_RET:
 +      /* TopazGpu: d3d10umd ends every DXBC main with RET. Outputs are stored after the last
 +       * instruction (ttn_add_output_stores), so a real return would skip them: a top-level RET is
@@ -1080,7 +1242,8 @@ index 44b81b8..d41876a 100644
 +       * nir_lower_returns (ttn_compile_init) turns the jump into structured control flow. */
 +      if (nir_cursor_current_block(b->cursor)->cf_node.parent != &b->impl->cf_node) {
 +         nir_push_if(b, nir_imm_true(b));
-+         ttn_add_output_stores(c);
++         if (b->shader->info.stage != MESA_SHADER_GEOMETRY)   /* q2q v27 */
++            ttn_add_output_stores(c);
 +         nir_jump(b, nir_jump_return);
 +         nir_pop_if(b, NULL);
 +         c->nested_ret = true;
@@ -1100,14 +1263,61 @@ index 44b81b8..d41876a 100644
        }
        break;
     }
-@@ -2352,9 +2598,12 @@ ttn_compile_init(const void *tgsi_tokens,
+@@ -2274,10 +2553,32 @@ ttn_compile_init(const void *tgsi_tokens,
+    /* Default for TGSI is separate, this is assumed throughout the tree */
+    s->info.separate_shader = true;
+ 
++   if (s->info.stage == MESA_SHADER_GEOMETRY)
++      s->info.gs.invocations = 1;   /* q2q v27 */
++
+    for (unsigned i = 0; i < TGSI_PROPERTY_COUNT; i++) {
+       unsigned value = scan.properties[i];
+ 
+       switch (i) {
++      /* q2q v27: geometry shader properties (d3d10umd ShaderTGSI.c, values are enum mesa_prim) */
++      case TGSI_PROPERTY_GS_INPUT_PRIM:
++         if (s->info.stage == MESA_SHADER_GEOMETRY) {
++            s->info.gs.input_primitive = (enum mesa_prim)value;
++            s->info.gs.vertices_in = mesa_vertices_per_prim((enum mesa_prim)value);
++         }
++         break;
++      case TGSI_PROPERTY_GS_OUTPUT_PRIM:
++         if (s->info.stage == MESA_SHADER_GEOMETRY)
++            s->info.gs.output_primitive = (enum mesa_prim)value;
++         break;
++      case TGSI_PROPERTY_GS_MAX_OUTPUT_VERTICES:
++         if (s->info.stage == MESA_SHADER_GEOMETRY)
++            s->info.gs.vertices_out = value;
++         break;
++      case TGSI_PROPERTY_GS_INVOCATIONS:
++         if (s->info.stage == MESA_SHADER_GEOMETRY && value)
++            s->info.gs.invocations = value;
++         break;
+       case TGSI_PROPERTY_FS_COLOR0_WRITES_ALL_CBUFS:
+          break; /* handled in ttn_emit_declaration */
+       case TGSI_PROPERTY_FS_COORD_ORIGIN:
+@@ -2327,9 +2628,9 @@ ttn_compile_init(const void *tgsi_tokens,
+          break;
+       default:
+          if (value) {
+-            fprintf(stderr, "tgsi_to_nir: unhandled TGSI property %u = %u\n",
++            /* q2q v27: report and go on; the trap killed Edge's GPU process at every WebGL point draw */
++            fprintf(stderr, "tgsi_to_nir: unhandled TGSI property %u = %u (ignored)\n",
+                     i, value);
+-            unreachable("unhandled TGSI property");
+          }
+       }
+    }
+@@ -2352,9 +2653,13 @@ ttn_compile_init(const void *tgsi_tokens,
  
     c->num_samp_types = scan.file_max[TGSI_FILE_SAMPLER_VIEW] + 1;
     c->samp_types = rzalloc_array(c, nir_alu_type, c->num_samp_types);
 +   c->sview_targets = rzalloc_array(c, unsigned, c->num_samp_types);
  
     ttn_parse_tgsi(c, tgsi_tokens);
-    ttn_add_output_stores(c);
+-   ttn_add_output_stores(c);
++   if (s->info.stage != MESA_SHADER_GEOMETRY)   /* q2q v27: a GS stores at each EMIT */
++      ttn_add_output_stores(c);
 +   if (c->nested_ret)   /* q2q v18: early RETs -> structured control flow (a local flag + ifs) */
 +      NIR_PASS_V(c->build.shader, nir_lower_returns);
  
@@ -1301,10 +1511,43 @@ index b2d2693..0665b69 100644
 +   fd_pipe_debug_fences(fd_context(pctx)->pipe, ctl, last);
 +}
 diff --git a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers/freedreno/freedreno_draw.c
-index cce1c81..884be75 100644
+index cce1c81..e3beaf2 100644
 --- a/src/gallium/drivers/freedreno/freedreno_draw.c
 +++ b/src/gallium/drivers/freedreno/freedreno_draw.c
-@@ -74,7 +74,8 @@ batch_draw_tracking_for_dirty_bits(struct fd_batch *batch) assert_dt
+@@ -65,6 +65,32 @@ resource_written(struct fd_batch *batch, struct pipe_resource *prsc) assert_dt
+    fd_batch_resource_write(batch, fd_resource(prsc));
+ }
+ 
++/* q2q v24 (d3d10umd): TOPAZ_RTVALID=1 restores a colour attachment into GMEM even when freedreno considers it invalid
++ * (created and never written in this process). Upstream skips mem2gmem then, so with the tiled (GMEM) path every pixel of
++ * the pass area that the draws do not cover fully - including blended pixels - starts from stale GMEM contents (whatever the
++ * previous pass left there) and the resolve writes them to memory; the sysmem path draws over the real memory instead.
++ * vs3/vs5 (2026-12-03): ghost icons + 1-px dotted rows in app surfaces with GMEM, none with FD_MESA_DEBUG=sysmem.
++ * Read once; unset/0 = upstream behaviour. With the UMD log on, the first such attachments are listed (RTINVALID). */
++extern void TopazWddmLogf(const char *fmt, ...);
++static int q2q_rtvalid = -1;
++static unsigned q2q_rtinvalid_count;
++
++static bool
++q2q_rt_force_restore(struct pipe_resource *prsc)
++{
++   if (q2q_rtvalid < 0) {
++      const char *e = getenv("TOPAZ_RTVALID");
++      q2q_rtvalid = (e && e[0] == '1') ? 1 : 0;
++      TopazWddmLogf("q2q v24: TOPAZ_RTVALID=%d\n", q2q_rtvalid);
++   }
++   q2q_rtinvalid_count++;
++   if (q2q_rtinvalid_count <= 48 || !(q2q_rtinvalid_count & 255))
++      TopazWddmLogf("q2q v24 RTINVALID #%u %ux%ux%u %s bind 0x%x samples %u restore=%d\n", q2q_rtinvalid_count,
++                    prsc->width0, prsc->height0, prsc->array_size, util_format_short_name(prsc->format), prsc->bind,
++                    prsc->nr_samples, q2q_rtvalid);
++   return q2q_rtvalid;
++}
++
+ static void
+ batch_draw_tracking_for_dirty_bits(struct fd_batch *batch) assert_dt
+ {
+@@ -74,7 +100,8 @@ batch_draw_tracking_for_dirty_bits(struct fd_batch *batch) assert_dt
     unsigned buffers = 0, restore_buffers = 0;
  
     if (dirty & (FD_DIRTY_FRAMEBUFFER | FD_DIRTY_ZSA)) {
@@ -1314,7 +1557,7 @@ index cce1c81..884be75 100644
           if (fd_resource(pfb->zsbuf->texture)->valid) {
              restore_buffers |= FD_BUFFER_DEPTH;
              /* storing packed d/s depth also stores stencil, so we need
-@@ -94,7 +95,7 @@ batch_draw_tracking_for_dirty_bits(struct fd_batch *batch) assert_dt
+@@ -94,7 +121,7 @@ batch_draw_tracking_for_dirty_bits(struct fd_batch *batch) assert_dt
           }
        }
  
@@ -1323,6 +1566,15 @@ index cce1c81..884be75 100644
           if (fd_resource(pfb->zsbuf->texture)->valid) {
              restore_buffers |= FD_BUFFER_STENCIL;
              /* storing packed d/s stencil also stores depth, so we need
+@@ -120,7 +147,7 @@ batch_draw_tracking_for_dirty_bits(struct fd_batch *batch) assert_dt
+ 
+          surf = pfb->cbufs[i]->texture;
+ 
+-         if (fd_resource(surf)->valid) {
++         if (fd_resource(surf)->valid || q2q_rt_force_restore(surf)) {   /* q2q v24 */
+             restore_buffers |= PIPE_CLEAR_COLOR0 << i;
+          } else {
+             batch->invalidated |= PIPE_CLEAR_COLOR0 << i;
 diff --git a/src/gallium/drivers/freedreno/freedreno_fence.c b/src/gallium/drivers/freedreno/freedreno_fence.c
 index e767700..6a3e55d 100644
 --- a/src/gallium/drivers/freedreno/freedreno_fence.c

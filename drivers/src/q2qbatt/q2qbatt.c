@@ -127,6 +127,8 @@ typedef struct _Q2Q_CTX {
     UCHAR AltPendOp, AltPendId, AltFlip, ComUsbSent, IdDone, AltWant, AltKeep;
     ULONG AltCcPrev;
     ULONG LastCc1, LastSys, LastBc;     /* read-only telemetry; Q2Q_REG_FAILED = the read failed */
+    ULONG LastCnfg09, LastCnfg02, IlimSet, IlimOff, IlimPolls; UCHAR IlimDone;   /* 0.3.12 ilim1 */
+    ULONG SinkPolls, SinkDfp, SinkDrOn, SinkDrTx, SinkDrTries, SinkDrBad, SinkOff, OpR37;   /* 0.3.13 sinkalt1 */
     ULONG AttachPolls, NoAttachPolls, OnTries, OffReason;
     /* 0.3.6 */
     BOOLEAN FromSource;     /* an external source was attached and no real detach has happened since */
@@ -168,7 +170,7 @@ static const UCHAR g_LimRegs[] = { 0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0E,
 
 /* VBUS role read whitelists (by VBS0 connection) */
 static const UCHAR g_VUsbcRegs[] = { 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11 };   /* 0.3.9: 0x02-0x05 (clear-on-read) and 0x0E-0x11 are read only with the alt gate on */   /* 0.3.2: + USBC_STATUS2, BC_STATUS (status, not clear-on-read) */
-static const UCHAR g_VChgRegs[]  = { 0xB2, 0xB3, 0xB4, 0xB7, 0xB9, 0xBD };
+static const UCHAR g_VChgRegs[]  = { 0xB2, 0xB3, 0xB4, 0xB7, 0xB9, 0xBD, 0xC0 };   /* 0.3.12: + CNFG_09 (CHGIN_ILIM) */
 static const UCHAR g_VFgRegs[]   = { 0x06 };
 
 /* 0.3: kind 0 = VBS0 USB-C target, 1 = BAT0 charger target used by the VBUS logic, 2 = BAT0 gauge target */
@@ -271,6 +273,7 @@ static NTSTATUS Q2qChgWrite(PQ2Q_CTX c, PQ2Q_CTX bat, UCHAR reg, UCHAR value)
     if (!bat || bat->ConnCount <= CONN_CHG || !bat->Target[CONN_CHG] || (c && (c->Role != 1 || c->Observe)))
         return STATUS_ACCESS_DENIED;   /* c == NULL: BAT0 switching the boost off on its own way out of D0 */
     if (reg == 0xBD) mask = 0x0C; else if (reg == 0xB9) mask = 0xC0; else if (reg == 0xB7) mask = 0x0F;
+    else if (reg == 0xC0) mask = 0x7F;   /* 0.3.12 ilim1: CHGIN_ILIM 6:0 only */
     else return STATUS_ACCESS_DENIED;
     if (!NT_SUCCESS(st = Q2qRead8(c, bat, 1, reg, &cur))) return st;
     if ((UCHAR)((cur ^ value) & ~mask)) return STATUS_ACCESS_DENIED;
@@ -297,6 +300,9 @@ static VOID Q2qVbusPublish(PQ2Q_CTX c)
         { L"VbusOffCount", c->VbusOff }, { L"Errors", c->VbusErrors }, { L"Observe", c->Observe },
         { L"CcStatus1", c->LastCc1 }, { L"SysMsg", c->LastSys }, { L"BcStatus", c->LastBc }, { L"OnTries", c->OnTries },
         { L"OffReason", c->OffReason }, { L"UsbcStatus1", c->LastUsbc1 }, { L"PdStatus0", c->LastPd0 }, { L"PdStatus1", c->LastPd1 },
+        { L"SinkPolls", c->SinkPolls }, { L"SinkDfp", c->SinkDfp }, { L"SinkDrOn", c->SinkDrOn }, { L"SinkDrTx", c->SinkDrTx },
+        { L"SinkDrTries", c->SinkDrTries }, { L"SinkDrBad", c->SinkDrBad }, { L"SinkOff", c->SinkOff }, { L"OpR37", c->OpR37 },
+        { L"Cnfg09", c->LastCnfg09 }, { L"Cnfg02", c->LastCnfg02 }, { L"IlimSet", c->IlimSet }, { L"IlimOff", c->IlimOff },
         { L"PdMsgMask", c->PdMsgMask }, { L"PdMsgHist", c->PdMsgHist }, { L"PdEnterSeen", c->PdEnterSeen },
         { L"AltMode", c->AltMode }, { L"AltState", c->AltState }, { L"AltErr", c->AltErr }, { L"AltPin", c->AltPin },
         { L"AltCaps", c->AltCaps }, { L"AltStatus", c->AltStatus }, { L"AltHpd", c->AltHpd }, { L"AltHpdIrq", c->AltHpdIrq },
@@ -375,6 +381,7 @@ static BOOLEAN Q2qAltAllowed(const UCHAR *m, ULONG len)
     if (len == 2 && m[0] == 0x55 && m[1] == 0x03) return TRUE;   /* MAXIM_ENABLE_ALTERNATE_SRC_VDM */
     if (len == 2 && m[0] == 0x54 && m[1] == 0x00) return TRUE;   /* SAMSUNG_FACTORY_TEST 0 = disable auto VBUS */
     if (len == 2 && m[0] == 0x06 && m[1] == 0x09) return TRUE;   /* COMMAND_CONTROL1 = COM_USB (com_to_usb_ap) */
+    if (len == 2 && m[0] == 0x37 && m[1] == 0x01) return TRUE;   /* 0.3.13: swap request, DR_Swap (opt-in, see Q2qAltStep) */
     if (len == 2 && m[0] == 0x4B && (m[1] == 0x01 || m[1] == 0x02 || m[1] == 0x03 || m[1] == 0x04 || m[1] == 0x06 || m[1] == 0x10 || m[1] == 0x11)) return TRUE;
     if (len == 6 && RtlCompareMemory(m, g_AltEnter, 6) == 6) return TRUE;
     if (len == 10 && m[0] == 0x48 && m[1] == 0x0A && m[2] == 0x11 && m[3] == 0x81 && m[4] == 0x01 && m[5] == 0xFF && m[6] == 0x06 &&
@@ -488,6 +495,18 @@ static VOID Q2qAltGate(PQ2Q_CTX c)
         WdfRegistryClose(key);
     }
     v = (o == 1) ? 0 : 1;
+    {   /* 0.3.13 sinkalt1: Q2qSinkAltOff = 1 -> no sink path; Q2qSinkDrSwap = 1 -> DR_Swap requests allowed */
+        ULONG so = 0, sd = 0;
+        DECLARE_CONST_UNICODE_STRING(soName, L"Q2qSinkAltOff");
+        DECLARE_CONST_UNICODE_STRING(sdName, L"Q2qSinkDrSwap");
+        if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+            if (!NT_SUCCESS(WdfRegistryQueryULong(key, &soName, &so))) so = 0;
+            if (!NT_SUCCESS(WdfRegistryQueryULong(key, &sdName, &sd))) sd = 0;
+            WdfRegistryClose(key);
+        }
+        c->SinkOff = (so == 1) ? 1 : 0;
+        c->SinkDrOn = (sd == 1 && !c->SinkDrBad) ? 1 : 0;
+    }
     if (v != 1 && c->AltMode == 1) {   /* switched off: back to the 0.3.7 behaviour, nothing is sent to undo it */
         c->AltWant = 0; c->AltState = 0; c->AltPendOp = 0; c->AltHpd = 0; c->AltStable = 0; c->AltTries = 0; c->Ini = 0; c->ComUsbSent = 0; c->IdDone = 0; c->AltKeep = 0;
     }
@@ -515,7 +534,7 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
 {
     UCHAR r[20], m[10], op, id;
     ULONG hdr = 0, vdo = 0, cmd = 0, type = 0, svid = 0, i, pins;
-    BOOLEAN ready, got = FALSE;
+    BOOLEAN ready, got = FALSE, sinkPd, sinkDfp;   /* 0.3.13 */
     RtlZeroMemory(r, sizeof(r));
     Q2qAltGate(c);
     if (c->AltMode != 1) return;
@@ -534,6 +553,7 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
             if (op == 0x54) c->OpR54 = c->AltResp0;
             else if (op == 0x55) c->OpR55 = c->AltResp0;
             else if (op == 0x06) c->OpR06 = c->AltResp0;
+            else if (op == 0x37) c->OpR37 = c->AltResp0;   /* 0.3.13 */
             if (got && op == 0x4B && id == 0x01 && cmd == 1 && type == 1) { c->IdHdr = vdo; c->IdProd = Q2qLe32(r + 16); }
             if (got && op == 0x4B && id == 0x02 && cmd == 2 && type == 1) c->AltSvids = vdo;
         }
@@ -565,7 +585,21 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
     if (c->AltState == 8 && c->LastCc == 1 && (c->AltCcPrev == 2 || c->AltKeep)) c->AltKeep = 1;
     else if (c->LastCc != 1) c->AltKeep = 0;
     c->AltCcPrev = c->LastCc;
-    if (!attach && !c->AltKeep) { c->ComUsbSent = 0; c->PsrdySeen = 0; }
+    /* 0.3.13 sinkalt1: PD sink with an explicit contract (PSRDY); DFP = data role bit 7 of PD_STATUS1.
+     * 0.3.14 sinkalt2: bit 6 is NOT the power role (h4d10: 0xD7 as sink, 0x47 / 0xC7 detached); sink = CcStat 1 + boost off. */
+    sinkPd = (BOOLEAN)(!c->SinkOff && c->LastCc == 1 && !g_OtgOn && c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x10));
+    if (!sinkPd) { c->SinkPolls = 0; c->SinkDrTries = 0; }
+    else if (c->SinkPolls < 100000) c->SinkPolls++;
+    if (c->SinkDrTx && c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x10) && (c->LastPd1 & 0x40) && !(c->LastPd1 & 0x80)) { c->SinkDrBad = 1; c->SinkDrOn = 0; }
+    sinkDfp = (BOOLEAN)(sinkPd && (c->LastPd1 & 0x80));
+    c->SinkDfp = sinkDfp ? 1 : 0;
+    if (sinkPd && !sinkDfp && !c->AltKeep && c->SinkDrOn && !c->SinkDrBad && c->SinkPolls >= 6 && (c->SinkPolls % 6) == 0 && c->SinkDrTries < 3) {
+        m[0] = 0x37; m[1] = 0x01;
+        c->SinkDrTries++;
+        if (NT_SUCCESS(Q2qAltSend(c, m, 2))) c->SinkDrTx++;
+        return;
+    }
+    if (!attach && !c->AltKeep && !sinkDfp) { c->ComUsbSent = 0; c->PsrdySeen = 0; }
     else if (c->LastPd0 == 0x04 || (c->LastPd0 >= 0x61 && c->LastPd0 <= 0x68)) c->PsrdySeen = 1;
     if (attach && g_OtgOn && !c->ComUsbSent) {          /* as com_to_usb_ap on DFP attach, once per attach */
         m[0] = 0x06; m[1] = 0x09;
@@ -573,8 +607,14 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
         if (NT_SUCCESS(Q2qAltSend(c, m, 2))) c->ComUsbTx++;
         return;
     }
+    if (sinkDfp && !c->AltKeep && !c->ComUsbSent) {     /* 0.3.13: the same com_to_usb_ap once, as DFP sink */
+        m[0] = 0x06; m[1] = 0x09;
+        c->ComUsbSent = 1;
+        if (NT_SUCCESS(Q2qAltSend(c, m, 2))) c->ComUsbTx++;
+        return;
+    }
     if (c->AltState == 0) c->AltState = 1;   /* the gate was switched off and on again */
-    ready = (BOOLEAN)(c->AltKeep || (attach && g_OtgOn && c->ComUsbSent &&
+    ready = (BOOLEAN)(c->AltKeep || (sinkDfp && c->ComUsbSent && c->SinkPolls >= 4) || (attach && g_OtgOn && c->ComUsbSent &&   /* 0.3.13: + DFP sink */
                       (c->PsrdySeen || (c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x10)))));
     if (!ready) {
         if (c->AltState != 0) c->AltState = 1;      /* idle again; a stopped machine restarts on the next attach */
@@ -722,6 +762,17 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
     } else {
         c->RecoverPolls = 0;
     }
+    if (c->IlimPolls++ % 8 == 0) {   /* 0.3.12 ilim1: opt-out, read at PASSIVE before any lock */
+        WDFKEY key;
+        ULONG o = 0;
+        DECLARE_CONST_UNICODE_STRING(iname, L"Q2qIlimOff");
+        if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+            if (!NT_SUCCESS(WdfRegistryQueryULong(key, &iname, &o))) o = 0;
+            WdfRegistryClose(key);
+        }
+        c->IlimOff = (o == 1) ? 1 : 0;
+    }
+    if (cc != 1) c->IlimDone = 0;
     ExAcquireFastMutex(&g_BatMx);
     bat = g_Bat;
     c->BatLinked = bat != NULL;
@@ -736,6 +787,18 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
         soc = (LONG)((socw >> 8) & 0xFF);
     chgin = (intok >> 6) & 1;
     c->LastIntOk = intok; c->LastCnfg00 = cnfg00;
+    {   /* 0.3.12 ilim1: telemetry, then CHGIN_ILIM for a BC1.2 CDP / DCP as sink (see the builder) */
+        UCHAR c09 = 0, c02r = 0;
+        BOOLEAN ok09 = NT_SUCCESS(Q2qRead8(c, bat, 1, 0xC0, &c09));
+        c->LastCnfg09 = ok09 ? c09 : Q2Q_REG_FAILED;
+        c->LastCnfg02 = NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB9, &c02r)) ? c02r : Q2Q_REG_FAILED;
+        if (ok09 && !g_OtgOn && chgin && cc == 1 && !c->IlimDone && !c->IlimOff && c->LastBc != Q2Q_REG_FAILED &&
+            (((c->LastBc & 0x80) && ((c->LastBc & 3) == 2 || (c->LastBc & 3) == 3)) ||
+             ((c->LastCc0 >> 4) & 3) == 3)) {   /* 0.3.14: or Type-C Rp 3.0 A (CC_STATUS0 CCIStat 3), e.g. a hub with its charger */
+            c->IlimDone = 1;
+            if ((c09 & 0x7F) < 0x3B && NT_SUCCESS(Q2qChgWrite(c, bat, 0xC0, (UCHAR)((c09 & 0x80) | 0x3B)))) c->IlimSet++;
+        }
+    }
     c->LastChgin = chgin; c->LastSoc = soc;
     if (!g_OtgOn) {
         UCHAR mode = cnfg00 & 0x0F;

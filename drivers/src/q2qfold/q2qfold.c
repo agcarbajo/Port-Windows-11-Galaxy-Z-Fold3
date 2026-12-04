@@ -73,6 +73,38 @@
  * The paths are taken from QDC_ALL_PATHS, each from source N to target N (the miniport refuses other pairings, except its own
  * inner clone 0->2 next to 0->0), first as SDC_TOPOLOGY_SUPPLIED (the database's modes), then as SDC_USE_SUPPLIED_DISPLAY_CONFIG
  * with SDC_ALLOW_CHANGES (Windows picks modes and positions). External = 0 gives back the 1.1.1 behaviour.
+ *
+ * 1.2.1 (2026-12-04, user request): Parameters\External bit 2 (4) = folded keeps the cover on; new default External = 7.
+ *   folded + external (set 6) with bit 2: the cover (QJQ0661) and the external extended, each at its own preferred mode, the
+ *   external first and made the primary (its source moved to (0,0), the others shifted by the same offset, saved to the
+ *   database), so Windows' own database entry (pdl23: external stuck at the inner panel's mode) is not what stays.
+ *   Same per-path method (source N -> target N, SDC_TOPOLOGY_SUPPLIED, then SDC_USE_SUPPLIED_DISPLAY_CONFIG|SDC_ALLOW_CHANGES),
+ *   once per change of the connected set (then the user's choice stays). With bit 2 clear: 1.2.0 (external only).
+ *
+ * 1.2.2 (2026-12-04, user request): folded + external with the case closed over the cover panel = the external only. The
+ *   miniport already blanks the cover when the cover-case hall (TLMM gpio26) reads closed (panel reason 4), but the cover stays
+ *   in the desktop topology. The agent now reads the hall from q2qbatt 0.3.15 (volatile Enum\ACPI\Q2QC0B02\1\Device
+ *   Parameters\Q2qLive, CaseClosed 0 open / 1 closed; absent or another value = open, i.e. 1.2.1 behaviour), debounced
+ *   CASE_DEBOUNCE_MS (a flap shorter than that changes nothing). In set 6 with External bits 0 and 2: case closed -> the
+ *   policy is "external only" (cover out of the topology); case open again -> "cover + external" (external primary), each
+ *   applied once per debounced change, as a set change is. DECISION: without an external monitor (set 2) the cover is NEVER
+ *   removed (Windows would have no display); there the miniport's panel-off stays the only effect, as before.
+ *
+ * 1.2.3 (2026-12-04 night, battery): folded idle cost (fd1: WUDFHost/qcsensors.dll 25 % of a core, 13.352 interrupts/s against
+ *   2.530/s unfolded, pw2: -298 mA against -86 mA) comes with the agent's accelerometer client, opened only while folded for the
+ *   cover rotation and read by polling (GetData every TICK_MS) without any report interval, so the sensor runs at the driver's
+ *   default rate. After opening a sensor (accelerometer, light sensor) the agent now logs its minimum and current report
+ *   interval and asks for Parameters\AccIntervalMs (default 200 ms = TICK_MS, never below the sensor's minimum) through
+ *   SENSOR_PROPERTY_CURRENT_REPORT_INTERVAL. AccIntervalMs = 0: nothing set (1.2.2 behaviour). Everything else is 1.2.2.
+ *   (fd2: the interval is applied, 20 -> 200 ms, but the folded cost stays: the daily keeps AccIntervalMs = 0.)
+ *
+ * 1.2.4 (2026-12-04 night, battery): fd3 isolated the folded cost: with the agent's cover rotation off (Rotation 0, no
+ *   accelerometer client) WUDFHost goes 23 % -> 0.4-0.9 %, SensrSvc 12 % -> 0, interrupts 11.300-13.400/s -> 3.400/s (= unfolded);
+ *   the rotation lock (AutoRotation Enable 0) changes nothing, and the report interval (fd2) neither: the cost is each GetData poll
+ *   (one every TICK_MS = 5 a second, ~50 ms of driver CPU each). Folded, the agent now reads the accelerometer every
+ *   Parameters\AccPollMs (default 1000 ms) while the cover orientation is the wanted one, and every tick only while a different
+ *   orientation is being confirmed (the 3 matching samples as before): a turn is seen within ~1 s and applied ~0.4 s later.
+ *   AccPollMs = 0: every tick (1.2.3 behaviour).
  */
 #pragma warning(disable: 4201 4214 4005)
 #define COBJMACROS
@@ -83,6 +115,8 @@
 #include <sensors.h>
 #include <propvarutil.h>
 #include <strsafe.h>
+#include <portabledevicetypes.h>
+#pragma comment(lib, "PortableDeviceGuids.lib") /* 1.2.3: IPortableDeviceValues for the report interval */
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -106,7 +140,10 @@ DEFINE_GUID(Q2Q_MONITOR_INTERFACE, 0xe6f07b5f, 0xee97, 0x4a90, 0xb0, 0x76, 0x33,
 #define ZERO_GAP_MS 400      /* 1.0.3: between two recovery attempts */
 #define ZERO_TRIES 8         /* 1.0.3: recovery attempts per episode */
 
-static DWORD p_topology = 1, p_rotation = 1, p_frame = 0, p_log = 1, p_tray = 1, p_covbr = 1, p_external = 3; /* 1.2.0: External */
+static DWORD p_topology = 1, p_rotation = 1, p_frame = 0, p_log = 1, p_tray = 1, p_covbr = 1, p_external = 7; /* 1.2.0: External; 1.2.1: default 7 */
+static DWORD p_accint = 200; /* 1.2.3: sensor report interval in ms asked after opening a sensor; 0 = not set (1.2.2) */
+static DWORD p_accpoll = 1000; /* 1.2.4: folded accelerometer poll period while the orientation is stable; 0 = every tick (1.2.3) */
+static ULONGLONG accNextRead; /* 1.2.4 */
 static const char *role = "svc";
 
 /* ---- journal ---- */
@@ -158,7 +195,9 @@ static void read_params(void)
     p_rotation = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"Rotation", 1);
     p_frame = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverFrame", 0);
     p_covbr = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverBrightness", 1); /* 1.1.0 */
-    p_external = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"External", 3); /* 1.2.0 */
+    p_external = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"External", 7); /* 1.2.0; 1.2.1: default 7 */
+    p_accint = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccIntervalMs", 200); /* 1.2.3 */
+    p_accpoll = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccPollMs", 1000); /* 1.2.4 */
 }
 
 /* ---- displays ---- */
@@ -413,18 +452,76 @@ static LONG explicit_only(int panel, BOOL validateOther)
 }
 
 /* 1.2.0: the external policy. set: bit 0 inner, bit 1 cover, bit 2 another monitor connected; ext: Parameters\External.
- * 0 nothing to do, 1 the external only (folded), 2 the inner panel + the external (open). Pure; host self-tested. */
-static int ext_policy(int set, DWORD ext)
+ * 0 nothing to do, 1 the external only (folded), 2 the inner panel + the external (open), 3 (1.2.1, bit 2) the cover + the
+ * external (folded). 1.2.2: caseClosed (debounced cover-case hall) turns 3 into 1; it never acts without the external.
+ * Pure; host self-tested. */
+static int ext_policy(int set, DWORD ext, int caseClosed)
 {
-    if (set == 6 && (ext & 1)) return 1;
+    if (set == 6 && (ext & 1)) return ((ext & 4) && !caseClosed) ? 3 : 1;
     if (set == 7 && (ext & 2)) return 2;
+    return 0;
+}
+
+/* 1.2.2: the cover-case hall as q2qbatt 0.3.15 publishes it (volatile; the agent runs with the service's SYSTEM token).
+ * 1 closed, 0 open; -1 absent (older q2qbatt) or not 0/1. */
+#define LIVE_KEY L"SYSTEM\\CurrentControlSet\\Enum\\ACPI\\Q2QC0B02\\1\\Device Parameters\\Q2qLive"
+#define CASE_DEBOUNCE_MS 600
+static int case_closed_raw(void)
+{
+    DWORD v = reg_dword(HKEY_LOCAL_MACHINE, LIVE_KEY, L"CaseClosed", 0xFFFFFFFF);
+    return v == 1 ? 1 : v == 0 ? 0 : -1;
+}
+
+/* 1.2.2: debounce. raw -1 counts as open. The state changes only after raw has kept the other value for CASE_DEBOUNCE_MS;
+ * returns 1 on a change. Pure; host self-tested. */
+static int case_debounce(int raw, ULONGLONG now, int *state, int *cand, ULONGLONG *since)
+{
+    if (raw < 0) raw = 0;
+    if (raw != *cand) { *cand = raw; *since = now; return 0; }
+    if (raw != *state && now - *since >= CASE_DEBOUNCE_MS) { *state = raw; return 1; }
     return 0;
 }
 
 /* 1.2.0: lights the external monitor alone (withInner FALSE) or with the inner panel (withInner TRUE) and nothing else. Each
  * path from source N to target N when listed (pick_candidate); the external is the first monitor that is not a project panel
  * and has an available target. The inner panel's path goes first (it becomes the primary with SDC_ALLOW_CHANGES). */
-static LONG explicit_external(BOOL withInner)
+/* 1.2.1: makes the active path to the external monitor `ext` the primary: its source mode is moved to (0,0) and every other
+ * source mode is shifted by the same offset (the layout is kept), applied and saved to the database. 0 when already primary. */
+static LONG external_primary(const WCHAR *ext)
+{
+    ALLPATHS q;
+    UINT32 i, m = 0xFFFFFFFF;
+    LONG rc = query_paths(QDC_ONLY_ACTIVE_PATHS, &q), dx, dy;
+    if (rc != ERROR_SUCCESS) { logf_("external primary: %s(QDC_ONLY_ACTIVE_PATHS) error %ld", query_call_name(q.call), rc); return rc; }
+    for (i = 0; i < q.np && m == 0xFFFFFFFF; ++i) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tn;
+        if (!(q.paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE)) continue;
+        ZeroMemory(&tn, sizeof(tn));
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tn.header.size = sizeof(tn);
+        tn.header.adapterId = q.paths[i].targetInfo.adapterId;
+        tn.header.id = q.paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tn.header) != ERROR_SUCCESS || !tn.monitorDevicePath[0]) continue;
+        CharUpperBuffW(tn.monitorDevicePath, (DWORD)wcsnlen(tn.monitorDevicePath, ARRAYSIZE(tn.monitorDevicePath)));
+        if (wcsncmp(ext, tn.monitorDevicePath, 159)) continue;
+        m = q.paths[i].sourceInfo.modeInfoIdx;
+    }
+    if (m >= q.nm || q.modes[m].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+        logf_("external primary: no active source mode for %ls (%u paths, %u modes)", ext, q.np, q.nm);
+        query_free(&q);
+        return ERROR_NOT_FOUND;
+    }
+    dx = q.modes[m].sourceMode.position.x; dy = q.modes[m].sourceMode.position.y;
+    if (!dx && !dy) { logf_("external primary: already at (0,0)"); query_free(&q); return ERROR_SUCCESS; }
+    for (i = 0; i < q.nm; ++i)
+        if (q.modes[i].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) { q.modes[i].sourceMode.position.x -= dx; q.modes[i].sourceMode.position.y -= dy; }
+    rc = SetDisplayConfig(q.np, q.paths, q.nm, q.modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
+    logf_("external primary: source at (%ld,%ld) moved to (0,0), others shifted: result %ld", dx, dy, rc);
+    query_free(&q);
+    return rc;
+}
+
+static LONG explicit_external(int panel) /* 1.2.1: 0 the external only, 1 + the inner panel, 2 + the cover (external first, primary) */
 {
     ALLPATHS q;
     UINT32 i, idxE[16], srcE[16], tgtE[16], idxI[16], srcI[16], tgtI[16];
@@ -432,7 +529,9 @@ static LONG explicit_external(BOOL withInner)
     WCHAR ext[160];
     int nE = 0, nI = 0, kE, kI = -1, n = 0;
     LONG rc = query_all(&q), rcTopo;
-    const char *what = withInner ? "inner + external" : "external only";
+    const BOOL withInner = panel != 0; /* 1.2.1: the panel taken next to the external (inner or cover) */
+    const char *what = panel == 2 ? "cover + external" : panel ? "inner + external" : "external only";
+    const WCHAR *mine = panel == 2 ? L"#QJQ0661#" : L"#QJQ0660#", *other = panel == 2 ? L"#QJQ0660#" : L"#QJQ0661#";
     ext[0] = 0;
     if (rc != ERROR_SUCCESS) {
         logf_("%s: %s(QDC_ALL_PATHS) error %ld", what, query_call_name(q.call), rc);
@@ -449,8 +548,8 @@ static LONG explicit_external(BOOL withInner)
         tn.header.id = q.paths[i].targetInfo.id;
         if (DisplayConfigGetDeviceInfo(&tn.header) != ERROR_SUCCESS || !tn.monitorDevicePath[0]) continue;
         CharUpperBuffW(tn.monitorDevicePath, (DWORD)wcsnlen(tn.monitorDevicePath, ARRAYSIZE(tn.monitorDevicePath)));
-        if (wcsstr(tn.monitorDevicePath, L"#QJQ0661#")) continue;
-        inner = wcsstr(tn.monitorDevicePath, L"#QJQ0660#") != NULL;
+        if (wcsstr(tn.monitorDevicePath, other)) continue;
+        inner = wcsstr(tn.monitorDevicePath, mine) != NULL; /* 1.2.1: inner = the chosen panel */
         if (inner) {
             if (nI < 16) { idxI[nI] = i; srcI[nI] = q.paths[i].sourceInfo.id; tgtI[nI] = q.paths[i].targetInfo.id; ++nI; }
         } else {
@@ -466,8 +565,11 @@ static LONG explicit_external(BOOL withInner)
         query_free(&q);
         return ERROR_NOT_FOUND;
     }
+    if (panel == 2) { pick[n++] = q.paths[idxE[kE]]; pick[n++] = q.paths[idxI[kI]]; } /* 1.2.1: external first */
+    else {
     if (withInner) pick[n++] = q.paths[idxI[kI]];
     pick[n++] = q.paths[idxE[kE]];
+    }
     if (n == 2 && pick[0].sourceInfo.id == pick[1].sourceInfo.id) {
         logf_("%s: inner and external would share source %u: not applied", what, pick[0].sourceInfo.id);
         query_free(&q);
@@ -482,10 +584,11 @@ static LONG explicit_external(BOOL withInner)
     rcTopo = rc = SetDisplayConfig((UINT32)n, pick, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES);
     if (rc != ERROR_SUCCESS)
         rc = SetDisplayConfig((UINT32)n, pick, 0, NULL, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
-    logf_("%s: external %ls source %u -> target %u%s%u%s%u: SDC_TOPOLOGY_SUPPLIED result %ld%s%ld", what, ext, pick[n - 1].sourceInfo.id,
-        pick[n - 1].targetInfo.id, withInner ? ", inner source " : "", withInner ? pick[0].sourceInfo.id : 0, withInner ? " -> target " : "",
-        withInner ? pick[0].targetInfo.id : 0, rcTopo, rcTopo == ERROR_SUCCESS ? "" : ", SDC_USE_SUPPLIED_DISPLAY_CONFIG|SDC_ALLOW_CHANGES|SDC_SAVE_TO_DATABASE result ",
+    logf_("%s: external %ls source %u -> target %u%s%u%s%u: SDC_TOPOLOGY_SUPPLIED result %ld%s%ld", what, ext, pick[panel == 2 ? 0 : n - 1].sourceInfo.id,
+        pick[panel == 2 ? 0 : n - 1].targetInfo.id, withInner ? ", panel source " : "", withInner ? pick[panel == 2 ? 1 : 0].sourceInfo.id : 0, withInner ? " -> target " : "",
+        withInner ? pick[panel == 2 ? 1 : 0].targetInfo.id : 0, rcTopo, rcTopo == ERROR_SUCCESS ? "" : ", SDC_USE_SUPPLIED_DISPLAY_CONFIG|SDC_ALLOW_CHANGES|SDC_SAVE_TO_DATABASE result ",
         rcTopo == ERROR_SUCCESS ? 0 : rc);
+    if (panel == 2 && rc == ERROR_SUCCESS) rc = external_primary(ext); /* 1.2.1 */
     return rc;
 }
 
@@ -526,8 +629,9 @@ static DWORD WINAPI call_thread(void *param)
     else if (c->op == 6) c->result = explicit_only(1, TRUE);                                              /* 1.0.3: validate only */
     else if (c->op == 7) c->result = gdi_attach(1);                                                      /* 1.0.4 */
     else if (c->op == 8) c->result = gdi_attach(0);                                                      /* 1.0.4 */
-    else if (c->op == 9) c->result = explicit_external(FALSE);                                           /* 1.2.0 */
-    else if (c->op == 10) c->result = explicit_external(TRUE);                                           /* 1.2.0 */
+    else if (c->op == 9) c->result = explicit_external(0);                                               /* 1.2.0 */
+    else if (c->op == 10) c->result = explicit_external(1);                                              /* 1.2.0 */
+    else if (c->op == 11) c->result = explicit_external(2);                                              /* 1.2.1: cover + external */
     else if (c->op == 3) {
         DEVMODEW dm;
         ZeroMemory(&dm, sizeof(dm));
@@ -574,6 +678,34 @@ static ULONGLONG accNextOpen;
 
 static void acc_close(void) { if (acc) { ISensor_Release(acc); acc = NULL; } }
 
+/* 1.2.3: the report interval of a sensor just opened (see the 1.2.3 note at the top) */
+static ULONG sensor_ulong(ISensor *s, REFPROPERTYKEY key)
+{
+    PROPVARIANT v;
+    ULONG r = (ULONG)-1;
+    PropVariantInit(&v);
+    if (SUCCEEDED(ISensor_GetProperty(s, key, &v)) && v.vt == VT_UI4) r = v.ulVal;
+    PropVariantClear(&v);
+    return r;
+}
+
+static void sensor_interval(ISensor *s, const char *what)
+{
+    ULONG mn = sensor_ulong(s, &SENSOR_PROPERTY_MIN_REPORT_INTERVAL), cur = sensor_ulong(s, &SENSOR_PROPERTY_CURRENT_REPORT_INTERVAL), want;
+    IPortableDeviceValues *in = NULL, *res = NULL;
+    HRESULT hr;
+    if (!p_accint) { logf_("%s report interval: min %ld current %ld (AccIntervalMs 0: not set)", what, (long)mn, (long)cur); return; }
+    want = p_accint;
+    if (mn != (ULONG)-1 && want < mn) want = mn;
+    hr = CoCreateInstance(&CLSID_PortableDeviceValues, NULL, CLSCTX_INPROC_SERVER, &IID_IPortableDeviceValues, (void **)&in);
+    if (SUCCEEDED(hr)) hr = IPortableDeviceValues_SetUnsignedIntegerValue(in, &SENSOR_PROPERTY_CURRENT_REPORT_INTERVAL, want);
+    if (SUCCEEDED(hr)) hr = ISensor_SetProperties(s, in, &res);
+    if (res) IPortableDeviceValues_Release(res);
+    if (in) IPortableDeviceValues_Release(in);
+    logf_("%s report interval: min %ld current %ld -> asked %lu (0x%08lx), now %ld", what, (long)mn, (long)cur, want, (unsigned long)hr,
+        (long)sensor_ulong(s, &SENSOR_PROPERTY_CURRENT_REPORT_INTERVAL));
+}
+
 static BOOL acc_open(void)
 {
     ISensorManager *mgr = NULL;
@@ -589,7 +721,7 @@ static BOOL acc_open(void)
     if (SUCCEEDED(hr) && col && SUCCEEDED(ISensorCollection_GetCount(col, &count)) && count) (void)ISensorCollection_GetAt(col, 0, &acc);
     if (col) ISensorCollection_Release(col);
     ISensorManager_Release(mgr);
-    if (acc) logf_("accelerometer opened (%lu of that type)", count);
+    if (acc) { logf_("accelerometer opened (%lu of that type)", count); sensor_interval(acc, "accelerometer"); }
     return acc != NULL;
 }
 
@@ -662,7 +794,7 @@ static BOOL als_lux(double *lux)
                 SUCCEEDED(ISensorCollection_GetCount(col, &count)) && count) (void)ISensorCollection_GetAt(col, 0, &als);
         if (col) ISensorCollection_Release(col);
         ISensorManager_Release(mgr);
-        if (als) logf_("light sensor opened (%lu of that type)", count);
+        if (als) { logf_("light sensor opened (%lu of that type)", count); sensor_interval(als, "light sensor"); }
         if (!als) return FALSE;
     }
     if (FAILED(ISensor_GetData(als, &rep)) || !rep) { als_close(); return FALSE; }
@@ -844,6 +976,8 @@ static int lastSet = -1, pendingDefault, defaultTries, rotCand = -1, rotCount;
 static ULONGLONG lastChange, setChangeAt, nextPoll, nextSample, errSince;
 static LONG lastErr;
 static ULONGLONG zeroSince, zeroLast; /* 1.0.3: zero-path episode */
+static int caseState, caseCand, caseRawLast = -2; /* 1.2.2: debounced cover-case hall (1 closed) */
+static ULONGLONG caseSince;
 static int zeroTries, zeroChecked, zeroNote;
 static ULONGLONG rotCheckAt; /* 1.0.5: when to compare the inner panel's rotation with the database after an unfold */
 static int rotCheckArm;
@@ -1091,10 +1225,21 @@ static void agent_tick(void)
         save_set(set);
         setChangeAt = now;
         lastChange = now;
-        pendingDefault = ((set == 3 && p_topology) || (p_topology && ext_policy(set, p_external))) ? 1 : 0; /* 1.2.0: sets 6/7 */
+        pendingDefault = ((set == 3 && p_topology) || (p_topology && ext_policy(set, p_external, caseState))) ? 1 : 0; /* 1.2.0: sets 6/7 */
         defaultTries = 0;
         rotCand = -1; rotCount = 0;
         if (!d.active) zeroSince = 0; /* 1.0.3: a new set still without a path starts a new episode (fresh tries) */
+    }
+    {   /* 1.2.2: cover-case hall, debounced; in set 6 (folded + external) a change re-applies the external policy once */
+        int raw = case_closed_raw();
+        if (raw != caseRawLast) { logf_("cover case hall raw %d (q2qbatt Q2qLive CaseClosed; -1 = not published)", raw); caseRawLast = raw; }
+        if (case_debounce(raw, now, &caseState, &caseCand, &caseSince)) {
+            logf_("cover case %s (stable %d ms; set %d, External %lu)", caseState ? "CLOSED" : "open", CASE_DEBOUNCE_MS, set, (unsigned long)p_external);
+            if (set == 6 && p_topology && (p_external & 5) == 5) {
+                setChangeAt = now; pendingDefault = 1; defaultTries = 0;
+                logf_("folded + external: %s", caseState ? "cover out of the topology (external only)" : "cover back (cover + external, external primary)");
+            }
+        }
     }
     /* 1.0.3/1.0.4 zero-path recovery (see zero_path): nothing lit at all */
     if (!d.active) { zero_path(&d, now); return; }
@@ -1118,21 +1263,23 @@ static void agent_tick(void)
             logf_("default in place: inner only, %llu ms after the set change", now - setChangeAt);
             if (rotCheckArm) { rotCheckArm = 0; rotCheckAt = now + ROTCHECK_MS; } /* 1.0.5 */
         }
-    } else if (p_topology && ext_policy(set, p_external) && now - setChangeAt < ENFORCE_MS && now - lastChange >= SETTLE_MS) {
+    } else if (p_topology && ext_policy(set, p_external, caseState) && now - setChangeAt < ENFORCE_MS && now - lastChange >= SETTLE_MS) {
         /* 1.2.0: folded or open with an external monitor (see the header) */
-        int pol = ext_policy(set, p_external);
-        BOOL ok = d.cover.active == FALSE && d.othersActive > 0 && (pol == 1 ? !d.inner.active : d.inner.active);
-        if (!ok) {
+        int pol = ext_policy(set, p_external, caseState); /* 1.2.2: + the case */
+        const char *pn = pol == 3 ? "cover + external" : pol == 1 ? "external only" : "inner + external";
+        BOOL ok = pol == 3 ? (d.cover.active && !d.inner.active && d.othersActive > 0) : /* 1.2.1 */
+                  (d.cover.active == FALSE && d.othersActive > 0 && (pol == 1 ? !d.inner.active : d.inner.active));
+        if (!ok || (pol == 3 && defaultTries == 0)) { /* 1.2.1: cover + external is applied once even when lit, for the primary and modes */
             if (defaultTries < 6) {
-                LONG rc = display_call(pol == 1 ? 9 : 10, NULL, 0);
+                LONG rc = display_call(pol == 3 ? 11 : pol == 1 ? 9 : 10, NULL, 0);
                 ++defaultTries;
                 lastChange = GetTickCount64();
-                logf_("external default applied (%s) result %ld, try %d, %llu ms after the set change", pol == 1 ? "external only" : "inner + external", rc,
+                logf_("external default applied (%s) result %ld, try %d, %llu ms after the set change", pn, rc,
                     defaultTries, lastChange - setChangeAt);
             }
         } else if (pendingDefault) {
             pendingDefault = 0;
-            logf_("default in place: %s, %llu ms after the set change", pol == 1 ? "external only" : "inner + external", now - setChangeAt);
+            logf_("default in place: %s, %llu ms after the set change", pn, now - setChangeAt);
         }
     } else if (pendingDefault && now - setChangeAt >= ENFORCE_MS) {
         pendingDefault = 0;
@@ -1167,7 +1314,10 @@ static void agent_tick(void)
         double w[3], c[3];
         int cur = current_orientation(d.cover.gdi), want;
         BOOL locked = reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0;
-        if (cur < 0 || !acc_read(w)) return;
+        if (cur < 0) return;
+        if (rotCand < 0 && now < accNextRead) return; /* 1.2.4: stable orientation -> one read every AccPollMs */
+        if (!acc_read(w)) return;
+        accNextRead = now + p_accpoll;
         cover_frame(w, p_frame, c);
         want = orientation_for(c, cur);
         if (now >= nextSample) {
@@ -1461,11 +1611,31 @@ int wmain(int argc, WCHAR **argv)
             if (got != p[i].want) { printf("path case %d: got %d want %d\n", i, got, p[i].want); ++bad; }
         }
         /* 1.2.0: external policy */
-        if (ext_policy(6, 3) != 1 || ext_policy(7, 3) != 2 || ext_policy(6, 2) != 0 || ext_policy(7, 1) != 0 || ext_policy(6, 0) != 0 ||
-                ext_policy(2, 3) != 0 || ext_policy(3, 3) != 0 || ext_policy(4, 3) != 0 || ext_policy(5, 3) != 0) {
+        if (ext_policy(6, 3, 0) != 1 || ext_policy(7, 3, 0) != 2 || ext_policy(6, 2, 0) != 0 || ext_policy(7, 1, 0) != 0 || ext_policy(6, 0, 0) != 0 ||
+                ext_policy(2, 3, 0) != 0 || ext_policy(3, 3, 0) != 0 || ext_policy(4, 3, 0) != 0 || ext_policy(5, 3, 0) != 0 ||
+                ext_policy(6, 7, 0) != 3 || ext_policy(7, 7, 0) != 2 || ext_policy(6, 5, 0) != 3 || ext_policy(6, 4, 0) != 0 || ext_policy(7, 6, 0) != 2 ||
+                ext_policy(2, 7, 0) != 0 || ext_policy(3, 7, 0) != 0) { /* 1.2.1: bit 2 */
             printf("external policy: unexpected\n"); ++bad;
         }
-        printf("self-test %s (%d cases)\n", bad ? "FAILED" : "ok", (int)(ARRAYSIZE(t) + ARRAYSIZE(p) + 2));
+        /* 1.2.2: the case over the cover. Folded + external: closed -> external only; never without the external; open unfolded unchanged */
+        if (ext_policy(6, 7, 1) != 1 || ext_policy(6, 5, 1) != 1 || ext_policy(6, 3, 1) != 1 || ext_policy(6, 6, 1) != 0 ||
+                ext_policy(2, 7, 1) != 0 || ext_policy(3, 7, 1) != 0 || ext_policy(7, 7, 1) != 2 || ext_policy(7, 3, 1) != 2) {
+            printf("external policy with the case: unexpected\n"); ++bad;
+        }
+        {   /* 1.2.2: debounce (600 ms): a 300 ms flap changes nothing, a steady change does, -1 counts as open */
+            static const struct { int raw; ULONGLONG t; int change, state; } s[] = {
+                { 1, 0, 0, 0 }, { 1, 300, 0, 0 }, { 0, 400, 0, 0 }, { 0, 1000, 0, 0 },   /* closed 400 ms only: no change */
+                { 1, 2000, 0, 0 }, { 1, 2500, 0, 0 }, { 1, 2600, 1, 1 }, { 1, 3000, 0, 1 }, /* closed 600 ms: CLOSED once */
+                { 0, 4000, 0, 1 }, { 1, 4200, 0, 1 }, { -1, 5000, 0, 1 }, { -1, 5500, 0, 1 }, { -1, 5600, 1, 0 }, /* -1 = open */
+            };
+            int st = 0, cand = 0, k;
+            ULONGLONG since = 0;
+            for (k = 0; k < (int)ARRAYSIZE(s); ++k) {
+                int ch = case_debounce(s[k].raw, s[k].t, &st, &cand, &since);
+                if (ch != s[k].change || st != s[k].state) { printf("case debounce step %d: change %d state %d\n", k, ch, st); ++bad; }
+            }
+        }
+        printf("self-test %s (%d cases)\n", bad ? "FAILED" : "ok", (int)(ARRAYSIZE(t) + ARRAYSIZE(p) + 4));
         return bad ? 1 : 0;
     }
     if (!StartServiceCtrlDispatcherW(table)) {

@@ -170,6 +170,10 @@
  * wddm136port_gate2: same miniport as wddm136port. ONE logical change: the touch gate also mutes the touch of a panel whose source has no
  * path (q2q_wddm_dcvs11_gate2.inc in place of q2q_wddm_dcvs11.inc; builder scripts/build_q2q_a660_gpu_cp_wddm136port_gate2.py).
  * wddm135: same miniport as wddm134. CPU view of a standard allocation unmapped only after the engine lock and the scan lock were held, early start 0x50 use-after-unmap in a memcpy source (q2q_wddm_alloc_w15.inc, scripts/derive/unmap_lock_135.py, docs/gpu-early-0x50-analysis.md).
+ * wddm136port_h4r6it2 (2026-12-03 night): h4r6it + Parameters Q2qItOff runtime switch of the idle tick (q2q_wddm_disp_w34_reclaim_h4r6it2.inc, q2q_wddm_dcvs11_covbr_ab_it2.inc).
+ * wddm136port_h4r6it (2026-12-03 evening): h4r6ab + idle display tick (q2q_wddm_disp_w34_reclaim_h4r6it.inc).
+ * wddm136port_h4r6ab (2026-12-03 night): h4r6pf + animation boost of the GPU governor (q2q_wddm_dcvs11_covbr_ab.inc; Parameters Q2qDcvsAnim).
+ * wddm136port_h4r6pf (2026-12-03 night): h4r6 + runtime GPU level floor Parameters Q2qDcvsFloor (q2q_wddm_dcvs11_covbr_pf.inc; absent = h4r6).
  * No CPU write of RBBM_SECVID_TRUST_CNTL, of the TSB base/size/cntl or of any GDSCR.
  */
 #include <ntifs.h>
@@ -183,7 +187,7 @@ static PUCHAR RunGfx;
 #include "q2q_wddm_scan_adopt2_reclaim.inc"
 #include "q2q_wddm_scan_mdp.inc"
 #include "q2q_wddm_scan_mdp_cover.inc"
-#include "q2q_wddm_dcvs11_covbr.inc"
+#include "q2q_wddm_dcvs11_covbr_ab_it2.inc"
 #include "q2q_wddm_cpuperf3.inc"
 #define Q2Q_DSI_CMD_MODE 29
 #include "q2q_wddm_dsi_cmd3.inc"
@@ -192,4 +196,4 @@ static PUCHAR RunGfx;
 #include "q2q_wddm_msm_umd.inc"
 #include "q2q_wddm_alloc_w15_h4.inc"
 #include "q2q_wddm_dp_trial9_dpx.inc"
-#include "q2q_wddm_disp_w34_reclaim_h4r6.inc"
+#include "q2q_wddm_disp_w34_reclaim_h4r6it2.inc"
