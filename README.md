@@ -61,7 +61,7 @@ The source code is in this repository; the ready-to-install driver package and i
 
 | Folder | Contents |
 | --- | --- |
-| [`uefi/`](uefi) | Mu-Silicium patch, ACPI tables (DSDT and SSDTs), UEFI build and image tools |
+| [`uefi/`](uefi) | UEFI build (source in the `q2q` branch of the Mu-Silicium fork), ACPI tables (DSDT and SSDTs) |
 | [`drivers/`](drivers) | Driver sources (GPU / display, touch, battery and USB-C, fold), definition and offline installer |
 | [`gpu/mesa/`](gpu/mesa) | Mesa patch and build options for the D3D10/11, Vulkan and OpenGL user-mode drivers |
 | [`services/`](services) | Boot tasks for mobile data, sensors, the USB-C display and DWM |

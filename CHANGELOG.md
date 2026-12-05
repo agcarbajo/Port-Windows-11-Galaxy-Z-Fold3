@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-05
+
+- UEFI source published as the `q2q` branch of the Mu-Silicium fork (agcarbajo/Mu-Silicium); the
+  patch is gone. `uefi/build.py` builds that branch and composes the image in daily use (SSDTs, PEP
+  list edit, IPA firmware loader) with `uefi/tools/q2q_image.py`.
+- `acpi/DSDT.asl` now holds the GPU devices of the daily DSDT; added the `Q2QGPU64` and `Q2QTREE` SSDTs.
+- The daily UEFI image is attached to the `uefi-2026-12` release.
+
 ## 2026-12-04
 
 - External display with a powered USB-C hub; folded with the case closed, only the external screen

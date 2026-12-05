@@ -2675,5 +2675,103 @@ PowerResource (R6RR, 0x05, 0x0000)
         }
 
         Include ("buttons.asl")
+
+        Device (MMU1)
+        {
+            Name (_HID, "QCOM1A09")
+            Name (_UID, One)
+            Name (_DEP, Package (One) { PEP0 })
+            Name (_CRS, ResourceTemplate ()
+            {
+                Memory32Fixed (ReadWrite, 0x03DA0000, 0x00020000)
+                Interrupt (ResourceConsumer, Edge, ActiveHigh, Exclusive, ,, )
+                {
+                    0x2C6, 0x2C7, 0x2C8, 0x2C9, 0x2CA,
+                    0x2CB, 0x2CC, 0x2CD, 0x2CE, 0x2CF
+                }
+            })
+        }
+
+        Device (IMM0)
+        {
+            Name (_HID, "QCOM1A8F")
+            Alias (PSUB, _SUB)
+            Name (_UID, Zero)
+        }
+
+        Device (IMM1)
+        {
+            Name (_HID, "QCOM1A8F")
+            Alias (PSUB, _SUB)
+            Name (_UID, One)
+        }
+
+        Device (PILC)
+        {
+            Name (_HID, "QCOM1AE0")
+            Alias (PSUB, _SUB)
+            Name (_STA, 0x0F)
+        }
+
+        Device (RPEN)
+        {
+            Name (_HID, "QCOM1AE1")
+            Alias (PSUB, _SUB)
+            Name (_STA, 0x0F)
+        }
+
+        Device (SCM0)
+        {
+            Name (_HID, "QCOM05DD")
+            Name (_DEP, Package (One) { PEP0 })
+            Alias (PSUB, _SUB)
+            Name (_UID, Zero)
+        }
+
+        Device (GPU0)
+        {
+            Name (_HID, "QCOM1A36")
+            Alias (PSUB, _SUB)
+            Name (_UID, Zero)
+            Name (_DEP, Package (0x07)
+            {
+                MMU0, MMU1, IMM0, IMM1, PEP0, PILC, SCM0
+            })
+            Name (_CRS, ResourceTemplate ()
+            {
+                Memory32Fixed (ReadWrite, 0x0AE00000, 0x00084000)
+                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, ) { 0x73 }
+                Memory32Fixed (ReadWrite, 0x03D00000, 0x00040000)
+                Memory32Fixed (ReadWrite, 0x03D60000, 0x0003F000)
+                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, ) { 0x14C }
+                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, ) { 0x14D }
+                Memory32Fixed (ReadWrite, 0x0B290000, 0x00010000)
+                Memory32Fixed (ReadWrite, 0x0B490000, 0x00010000)
+                Memory32Fixed (ReadWrite, 0x03D90000, 0x00009000)
+                Memory32Fixed (ReadWrite, 0x03DE0000, 0x00010000)
+                Memory32Fixed (ReadWrite, 0x0C200000, 0x0000FFFF)
+            })
+
+            Method (RESI, 0, NotSerialized)
+            {
+                Return (Package (0x0D)
+                {
+                    0x03,
+                    Zero,
+                    Package (0x03) { "RESOURCE", "MDP_REGS", "DISPLAY" },
+                    Package (0x03) { "RESOURCE", "VSYNC_INTERRUPT", "DISPLAY" },
+                    Package (0x03) { "RESOURCE", "GFX_REGS", "GRAPHICS" },
+                    Package (0x03) { "RESOURCE", "GFX_REG_CONT", "GRAPHICS" },
+                    Package (0x03) { "RESOURCE", "GFX_INTERRUPT", "GRAPHICS" },
+                    Package (0x03) { "RESOURCE", "GFX_LPAC_INTERRUPT", "GRAPHICS" },
+                    Package (0x03) { "RESOURCE", "GPU_PDC_SEQ_MEM", "GRAPHICS" },
+                    Package (0x03) { "RESOURCE", "GPU_PDC_REGS", "GRAPHICS" },
+                    Package (0x03) { "RESOURCE", "GPU_CC", "GRAPHICS" },
+                    Package (0x03) { "RESOURCE", "GPU_RSCC", "GRAPHICS" },
+                    Package (0x03) { "RESOURCE", "GPU_RPMH_CPRF", "GRAPHICS" }
+                })
+            }
+        }
+
     }
 }

@@ -6,10 +6,12 @@ The UEFI lives in the `boot` partition; TWRP stays in `recovery`, so a bad UEFI 
 your way back. Only flash `boot`: never touch `recovery`, `vbmeta`, the partition table or
 other partitions.
 
-## 1. Build the image
+## 1. Get the image
 
-Follow [uefi/README.md](../../uefi/README.md). Use the file padded to the partition size:
-`uefi/out/q2q-uefi-<TARGET>-boot-partition.img` (100663296 bytes).
+Download `q2q-uefi-2026-12-boot-partition.img` from
+[Releases](https://github.com/agcarbajo/Port-Windows-11-Galaxy-Z-Fold3/releases/tag/uefi-2026-12) and check its
+SHA-256, or build `uefi/out/q2q-uefi-RELEASE-boot-partition.img` with [uefi/README.md](../../uefi/README.md).
+Both are padded to the size of the partition (100663296 bytes); the commands below use the built file's name.
 
 ## 2. Boot TWRP
 
