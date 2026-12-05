@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-06
+
+- q2qbatt 0.3.18: the battery charge current is set to 1800 mA while charging (Windows inherited
+  100 or 900 mA from the previous boot, so the battery could not take more even with a good charger).
+  The input limit is unchanged.
+
 ## 2026-12-05
 
 - UEFI source published as the `q2q` branch of the Mu-Silicium fork (agcarbajo/Mu-Silicium); the

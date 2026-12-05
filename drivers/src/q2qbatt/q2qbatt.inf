@@ -10,7 +10,7 @@ Class       = Battery
 ClassGuid   = {72631e54-78a4-11d0-bcf7-00aa00b7b32a}
 Provider    = %ProviderName%
 CatalogFile = q2qbatt.cat
-DriverVer   = 12/04/2026,0.3.17.0
+DriverVer   = 12/05/2026,0.3.18.0
 PnpLockdown = 1
 
 [DestinationDirs]

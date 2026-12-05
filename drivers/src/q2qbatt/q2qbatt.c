@@ -133,6 +133,7 @@ typedef struct _Q2Q_CTX {
     volatile ULONG *HallVa; ULONG CaseClosed, HallMapTried;   /* 0.3.15: cover-case hall, read only */
     ULONG IlimSettle, IlimOurs, IlimSaved, IlimHub, IlimRestore, OtgHi, OtgHiCount, OtgHiOff;   /* 0.3.16 hubilim */
     ULONG ChgInt, ChgIntAcc, ChgIntN, BypIN, ChginIN, AiclIN, Dtls00, Dtls02, BypDtlsPolls;   /* 0.3.17 chglog, read only */
+    ULONG CcOurs, CcSaved, CcSet, CcRestore, CcOff;   /* 0.3.18 chgcc */
     ULONG AttachPolls, NoAttachPolls, OnTries, OffReason;
     /* 0.3.6 */
     BOOLEAN FromSource;     /* an external source was attached and no real detach has happened since */
@@ -276,7 +277,7 @@ static NTSTATUS Q2qChgWrite(PQ2Q_CTX c, PQ2Q_CTX bat, UCHAR reg, UCHAR value)
     NTSTATUS st;
     if (!bat || bat->ConnCount <= CONN_CHG || !bat->Target[CONN_CHG] || (c && (c->Role != 1 || c->Observe)))
         return STATUS_ACCESS_DENIED;   /* c == NULL: BAT0 switching the boost off on its own way out of D0 */
-    if (reg == 0xBD) mask = 0x0C; else if (reg == 0xB9) mask = 0xC0; else if (reg == 0xB7) mask = 0x0F;
+    if (reg == 0xBD) mask = 0x0C; else if (reg == 0xB9) mask = 0xFF; else if (reg == 0xB7) mask = 0x0F;   /* 0.3.18: B9 = OTG 7:6 + CHG_CC 5:0 */
     else if (reg == 0xC0) mask = 0x7F;   /* 0.3.12 ilim1: CHGIN_ILIM 6:0 only */
     else return STATUS_ACCESS_DENIED;
     if (!NT_SUCCESS(st = Q2qRead8(c, bat, 1, reg, &cur))) return st;
@@ -313,6 +314,7 @@ static VOID Q2qVbusPublish(PQ2Q_CTX c)
         { L"ChgInt", c->ChgInt }, { L"ChgIntAcc", c->ChgIntAcc }, { L"ChgIntN", c->ChgIntN }, { L"BypIN", c->BypIN },
         { L"ChginIN", c->ChginIN }, { L"AiclIN", c->AiclIN }, { L"Dtls00", c->Dtls00 }, { L"Dtls02", c->Dtls02 },
         { L"BypDtlsPolls", c->BypDtlsPolls },
+        { L"CcOurs", c->CcOurs }, { L"CcSaved", c->CcSaved }, { L"CcSet", c->CcSet }, { L"CcRestore", c->CcRestore }, { L"CcOff", c->CcOff },
         { L"Cnfg09", c->LastCnfg09 }, { L"Cnfg02", c->LastCnfg02 }, { L"IlimSet", c->IlimSet }, { L"IlimOff", c->IlimOff },
         { L"PdMsgMask", c->PdMsgMask }, { L"PdMsgHist", c->PdMsgHist }, { L"PdEnterSeen", c->PdEnterSeen },
         { L"AltMode", c->AltMode }, { L"AltState", c->AltState }, { L"AltErr", c->AltErr }, { L"AltPin", c->AltPin },
@@ -828,6 +830,15 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
             }
             c->OtgHiOff = (oh == 1) ? 1 : 0;
         }
+        {   /* 0.3.18 chgcc: Q2qCcOff = 1 -> CHG_CC left at (or given back to) the boot value */
+            ULONG co = 0;
+            DECLARE_CONST_UNICODE_STRING(coName, L"Q2qCcOff");
+            if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+                if (!NT_SUCCESS(WdfRegistryQueryULong(key, &coName, &co))) co = 0;
+                WdfRegistryClose(key);
+            }
+            c->CcOff = (co == 1) ? 1 : 0;
+        }
     }
     if (cc != 1) { c->IlimDone = 0; c->IlimSettle = 0; }
     else if (c->IlimSettle < 100000) c->IlimSettle++;   /* 0.3.16: polls of this sink connection */
@@ -887,6 +898,21 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
             if ((c09 & 0x7F) < 0x3B && NT_SUCCESS(Q2qChgWrite(c, bat, 0xC0, (UCHAR)((c09 & 0x80) | 0x3B)))) {
                 c->IlimSet++; c->IlimOurs = 1; c->IlimSaved = c09 & 0x7F;   /* 0.3.16: remembered for the give-back */
             }
+        }
+    }
+    {   /* 0.3.18 chgcc: fast-charge current 1800 mA as a charging sink (Android/TWRP value on this cable when warm; boot
+         * leaves 900 mA). Input current untouched. Given back on detach, OTG or Q2qCcOff = 1. */
+        UCHAR c02c = 0, c06c = 0;
+        BOOLEAN sink = (BOOLEAN)(!g_OtgOn && chgin && cc == 1);
+        if (c->CcOurs && (!sink || c->CcOff)) {
+            if (NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB9, &c02c)) &&
+                NT_SUCCESS(Q2qChgWrite(c, bat, 0xB9, (UCHAR)((c02c & 0xC0) | (c->CcSaved & 0x3F))))) { c->CcOurs = 0; c->CcRestore++; }
+        } else if (sink && !c->CcOurs && !c->CcOff && c->IlimSettle >= 8 &&
+                   NT_SUCCESS(Q2qRead8(c, bat, 1, 0xB9, &c02c)) && (c02c & 0x3F) < 0x24 &&
+                   NT_SUCCESS(Q2qRead8(c, bat, 1, 0xBD, &c06c)) &&
+                   ((c06c & 0x0C) == 0x0C || NT_SUCCESS(Q2qChgWrite(c, bat, 0xBD, (UCHAR)(c06c | 0x0C)))) &&
+                   NT_SUCCESS(Q2qChgWrite(c, bat, 0xB9, (UCHAR)((c02c & 0xC0) | 0x24)))) {
+            c->CcSaved = c02c & 0x3F; c->CcOurs = 1; c->CcSet++;
         }
     }
     c->LastChgin = chgin; c->LastSoc = soc;

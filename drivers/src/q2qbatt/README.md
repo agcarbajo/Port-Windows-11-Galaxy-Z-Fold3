@@ -15,7 +15,10 @@ KMDF driver for the MAX77705 PMIC of the Fold3, in two roles:
 - **Charging over USB-C**: when the phone is the sink (PC cable or a hub with its charger) and the
   source offers it (BC1.2 CDP / DCP or Type-C Rp 3.0 A), the charge input limit (`CHGIN_ILIM`) is
   raised to 1500 mA once per connection, except when charging from a hub;
-  `Device Parameters\Q2qIlimOff = 1` turns it off.
+  `Device Parameters\Q2qIlimOff = 1` turns it off. The battery charge current (`CHG_CC`), which
+  Windows inherits from the previous boot (often 100 or 900 mA), is set to 1800 mA while charging,
+  the value Samsung's driver uses on the same cable, and given back on unplug;
+  `Device Parameters\Q2qCcOff = 1` turns it off.
 - **Powered hub**: when the hub's charger makes the phone the sink, the driver starts the
   DisplayPort discovery itself (the MAX77705 only does it as source). While the phone powers the
   hub with the external display up, the boost limit is 1500 mA (`Q2qOtgHiOff = 1` turns it off).
