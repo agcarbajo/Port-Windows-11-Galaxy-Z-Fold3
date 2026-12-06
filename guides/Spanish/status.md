@@ -77,3 +77,6 @@ Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md
 
 - Tras mucho tiempo en TWRP, el controlador USB-C a veces no negocia con el hub hasta arrancar Android una vez.
 - Los drivers están firmados con un certificado de desarrollo: hay que mantener la firma de prueba activada.
+- Con varias apps pesadas abiertas (Chrome, Discord, Steam, Claude) la pantalla puede congelarse 2-10 s y
+  parpadear: DWM se queda sin memoria GPU y se reinicia. La memoria GPU de DWM crece con cada minimizar,
+  restaurar o maximizar de una ventana basada en Chromium y solo se libera al reiniciar DWM; en estudio.

@@ -2,6 +2,9 @@
 
 ## 2026-12-06
 
+- `tools/q2q_anim_probe.cpp`: measures window animations and DWM frame timing (1 ms sampling) and logs
+  per-second system counters (CPU per core, memory, paging, GPU memory per process). With it, the
+  2-10 s freezes under load were traced to DWM running out of GPU memory (known issue in the status page).
 - Cover auto-brightness from the cover's own light sensor. The sensor hub has two light sensors (TCS3407 on
   the inner side, STK3A9X next to the cover), but Qualcomm's `qcSensors.dll` keeps one sensor per type and
   dropped the second. `drivers/tools/make_qcsensors_q2q.py` rebuilds the q2q `qcSensors.dll` from the BSP
