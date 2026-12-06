@@ -144,6 +144,14 @@
  *   brightness of the inner panel would have followed the cover side. The agent keeps DEVPKEY_Sensor_IsPrimary of the light sensor
  *   interfaces as TRUE for the inner-side sensor and FALSE for the cover one (checked every 10 s, set only on a difference;
  *   Parameters\CoverAlsPrimary = 0 turns it off).
+ *
+ * 1.5.0 (2026-12-06, services efficiency): folded, the cover rotation's accelerometer is read by events instead of GetData polling.
+ *   ef3: the whole folded idle cost (~12-14 % of a core in WUDFHost + the sensor service) is the GetData of the accelerometer every
+ *   AccPollMs (1 s); without the accelerometer client it disappears. With Parameters\AccEvents (default 1) the agent registers an
+ *   ISensorEvents sink on the accelerometer (OnDataUpdated), asks Parameters\AccEvtMs as the report interval (default 500, never
+ *   below the sensor's minimum) and, with Parameters\AccEvtSensMg (milli-g, default 0 = not set), a change sensitivity on X/Y/Z; the
+ *   tick uses the newest sample it has not used yet (the same 3-sample confirmation as before, so a turn is applied after 3 samples).
+ *   AccEvents = 0: GetData polling (1.4.0). The journal counts the samples received per folded period.
  */
 #pragma warning(disable: 4201 4214 4005)
 #define COBJMACROS
@@ -184,6 +192,7 @@ static DWORD p_topology = 1, p_rotation = 1, p_frame = 0, p_log = 1, p_tray = 1,
 static DWORD p_accint = 200; /* 1.2.3: sensor report interval in ms asked after opening a sensor; 0 = not set (1.2.2) */
 static DWORD p_accpoll = 1000; /* 1.2.4: folded accelerometer poll period while the orientation is stable; 0 = every tick (1.2.3) */
 static ULONGLONG accNextRead; /* 1.2.4 */
+static DWORD p_accevt = 1, p_accevtms = 500, p_accevtsens = 0; /* 1.5.0: accelerometer by events, report interval, change sensitivity (mg) */
 static DWORD p_foldearly = 1; /* 1.3.0: act on the miniport's published fold state */
 static DWORD p_coveral = 1, p_alspoll = 1000, p_alsprimary = 1; /* 1.4.0: cover light sensor while folded, its poll period, primary fix */
 static const char *role = "svc";
@@ -240,6 +249,10 @@ static void read_params(void)
     p_external = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"External", 7); /* 1.2.0; 1.2.1: default 7 */
     p_accint = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccIntervalMs", 200); /* 1.2.3 */
     p_accpoll = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccPollMs", 1000); /* 1.2.4 */
+    p_accevt = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccEvents", 1); /* 1.5.0 */
+    p_accevtms = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccEvtMs", 500); /* 1.5.0 */
+    if (p_accevtms < 20) p_accevtms = 20;
+    p_accevtsens = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccEvtSensMg", 0); /* 1.5.0 */
     p_foldearly = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"FoldEarly", 1); /* 1.3.0 */
     p_coveral = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverAls", 1); /* 1.4.0 */
     p_alspoll = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverAlsPollMs", 1000); /* 1.4.0 */
@@ -778,7 +791,55 @@ static int current_orientation(const WCHAR *gdi)
 static ISensor *acc;
 static ULONGLONG accNextOpen;
 
-static void acc_close(void) { if (acc) { ISensor_Release(acc); acc = NULL; } }
+/* 1.5.0: accelerometer events (see the 1.5.0 note at the top). The sink is a static object (no lifetime to manage); the newest
+ * sample is kept under accCs and numbered by accEvtSeq; the agent's tick uses a sample once. */
+static CRITICAL_SECTION accCs;
+static volatile LONG accEvtSeq, accEvtBad;
+static LONG accEvtUsed;
+static double accEvtG[3];
+static BOOL accSink;
+static ULONGLONG accSinkAt;
+static BOOL acc_value(ISensorDataReport *rep, REFPROPERTYKEY key, double *out);
+static HRESULT STDMETHODCALLTYPE sink_qi(ISensorEvents *This, REFIID riid, void **ppv)
+{
+    if (!ppv) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_ISensorEvents)) { *ppv = This; return S_OK; }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE sink_addref(ISensorEvents *This) { (void)This; return 2; }
+static ULONG STDMETHODCALLTYPE sink_release(ISensorEvents *This) { (void)This; return 1; }
+static HRESULT STDMETHODCALLTYPE sink_state(ISensorEvents *This, ISensor *s, SensorState st) { (void)This; (void)s; (void)st; return S_OK; }
+static HRESULT STDMETHODCALLTYPE sink_data(ISensorEvents *This, ISensor *s, ISensorDataReport *rep)
+{
+    double g[3];
+    (void)This; (void)s;
+    if (rep && acc_value(rep, &SENSOR_DATA_TYPE_ACCELERATION_X_G, &g[0]) && acc_value(rep, &SENSOR_DATA_TYPE_ACCELERATION_Y_G, &g[1]) &&
+            acc_value(rep, &SENSOR_DATA_TYPE_ACCELERATION_Z_G, &g[2])) {
+        EnterCriticalSection(&accCs);
+        accEvtG[0] = g[0]; accEvtG[1] = g[1]; accEvtG[2] = g[2];
+        InterlockedIncrement(&accEvtSeq);
+        LeaveCriticalSection(&accCs);
+    } else InterlockedIncrement(&accEvtBad);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE sink_event(ISensorEvents *This, ISensor *s, REFGUID id, IPortableDeviceValues *v) { (void)This; (void)s; (void)id; (void)v; return S_OK; }
+static HRESULT STDMETHODCALLTYPE sink_leave(ISensorEvents *This, REFSENSOR_ID id) { (void)This; (void)id; return S_OK; }
+static ISensorEventsVtbl sinkVtbl = { sink_qi, sink_addref, sink_release, sink_state, sink_data, sink_event, sink_leave };
+static ISensorEvents sinkObj = { &sinkVtbl };
+
+static void acc_close(void)
+{
+    if (acc) {
+        if (accSink) {
+            HRESULT hr = ISensor_SetEventSink(acc, NULL);
+            logf_("accelerometer events off (0x%08lx): %ld samples, %ld unreadable, in %llu ms", (unsigned long)hr, (long)accEvtSeq, (long)accEvtBad,
+                GetTickCount64() - accSinkAt);
+            accSink = FALSE;
+        }
+        ISensor_Release(acc); acc = NULL;
+    }
+}
 
 /* 1.2.3: the report interval of a sensor just opened (see the 1.2.3 note at the top) */
 static ULONG sensor_ulong(ISensor *s, REFPROPERTYKEY key)
@@ -791,13 +852,13 @@ static ULONG sensor_ulong(ISensor *s, REFPROPERTYKEY key)
     return r;
 }
 
-static void sensor_interval(ISensor *s, const char *what)
+static void sensor_interval_ms(ISensor *s, const char *what, DWORD ms)
 {
     ULONG mn = sensor_ulong(s, &SENSOR_PROPERTY_MIN_REPORT_INTERVAL), cur = sensor_ulong(s, &SENSOR_PROPERTY_CURRENT_REPORT_INTERVAL), want;
     IPortableDeviceValues *in = NULL, *res = NULL;
     HRESULT hr;
-    if (!p_accint) { logf_("%s report interval: min %ld current %ld (AccIntervalMs 0: not set)", what, (long)mn, (long)cur); return; }
-    want = p_accint;
+    if (!ms) { logf_("%s report interval: min %ld current %ld (AccIntervalMs 0: not set)", what, (long)mn, (long)cur); return; }
+    want = ms;
     if (mn != (ULONG)-1 && want < mn) want = mn;
     hr = CoCreateInstance(&CLSID_PortableDeviceValues, NULL, CLSCTX_INPROC_SERVER, &IID_IPortableDeviceValues, (void **)&in);
     if (SUCCEEDED(hr)) hr = IPortableDeviceValues_SetUnsignedIntegerValue(in, &SENSOR_PROPERTY_CURRENT_REPORT_INTERVAL, want);
@@ -806,6 +867,45 @@ static void sensor_interval(ISensor *s, const char *what)
     if (in) IPortableDeviceValues_Release(in);
     logf_("%s report interval: min %ld current %ld -> asked %lu (0x%08lx), now %ld", what, (long)mn, (long)cur, want, (unsigned long)hr,
         (long)sensor_ulong(s, &SENSOR_PROPERTY_CURRENT_REPORT_INTERVAL));
+}
+
+static void sensor_interval(ISensor *s, const char *what) { sensor_interval_ms(s, what, p_accint); }
+
+/* 1.5.0: change sensitivity of the accelerometer, the same value (g) on X, Y and Z */
+static void acc_sensitivity(ISensor *s, DWORD mg)
+{
+    IPortableDeviceValues *in = NULL, *per = NULL, *res = NULL;
+    HRESULT hr;
+    if (!mg) return;
+    hr = CoCreateInstance(&CLSID_PortableDeviceValues, NULL, CLSCTX_INPROC_SERVER, &IID_IPortableDeviceValues, (void **)&per);
+    if (SUCCEEDED(hr)) hr = IPortableDeviceValues_SetFloatValue(per, &SENSOR_DATA_TYPE_ACCELERATION_X_G, (float)(mg / 1000.0));
+    if (SUCCEEDED(hr)) hr = IPortableDeviceValues_SetFloatValue(per, &SENSOR_DATA_TYPE_ACCELERATION_Y_G, (float)(mg / 1000.0));
+    if (SUCCEEDED(hr)) hr = IPortableDeviceValues_SetFloatValue(per, &SENSOR_DATA_TYPE_ACCELERATION_Z_G, (float)(mg / 1000.0));
+    if (SUCCEEDED(hr)) hr = CoCreateInstance(&CLSID_PortableDeviceValues, NULL, CLSCTX_INPROC_SERVER, &IID_IPortableDeviceValues, (void **)&in);
+    if (SUCCEEDED(hr)) hr = IPortableDeviceValues_SetIPortableDeviceValuesValue(in, &SENSOR_PROPERTY_CHANGE_SENSITIVITY, per);
+    if (SUCCEEDED(hr)) hr = ISensor_SetProperties(s, in, &res);
+    if (res) IPortableDeviceValues_Release(res);
+    if (in) IPortableDeviceValues_Release(in);
+    if (per) IPortableDeviceValues_Release(per);
+    logf_("accelerometer change sensitivity %lu mg asked (0x%08lx)", (unsigned long)mg, (unsigned long)hr);
+}
+
+/* 1.5.0: open the accelerometer (acc_open) with the events sink; TRUE while the sink is set */
+static BOOL acc_open(void);
+static BOOL acc_events_on(void)
+{
+    HRESULT hr;
+    if (accSink) return TRUE;
+    if (!acc_open()) return FALSE;
+    sensor_interval_ms(acc, "accelerometer (events)", p_accevtms);
+    acc_sensitivity(acc, p_accevtsens);
+    accEvtSeq = 0; accEvtBad = 0; accEvtUsed = 0;
+    hr = ISensor_SetEventSink(acc, &sinkObj);
+    accSink = SUCCEEDED(hr);
+    accSinkAt = GetTickCount64();
+    logf_("accelerometer events sink set (0x%08lx), AccEvtMs %lu AccEvtSensMg %lu", (unsigned long)hr, (unsigned long)p_accevtms, (unsigned long)p_accevtsens);
+    if (!accSink) acc_close();
+    return accSink;
 }
 
 static BOOL acc_open(void)
@@ -1551,17 +1651,29 @@ static void agent_tick(void)
         int cur = current_orientation(d.cover.gdi), want;
         BOOL locked = reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0;
         if (cur < 0) return;
-        if (rotCand < 0 && now < accNextRead) return; /* 1.2.4: stable orientation -> one read every AccPollMs */
-        if (!acc_read(w)) return;
-        accNextRead = now + p_accpoll;
+        if (p_accevt) { /* 1.5.0: the newest sample of the events sink, each one used once */
+            LONG seq;
+            if (!acc_events_on()) return;
+            EnterCriticalSection(&accCs);
+            seq = accEvtSeq;
+            w[0] = accEvtG[0]; w[1] = accEvtG[1]; w[2] = accEvtG[2];
+            LeaveCriticalSection(&accCs);
+            if (seq == accEvtUsed) return;
+            accEvtUsed = seq;
+        } else {
+            if (accSink) acc_close(); /* AccEvents switched off while folded: back to polling */
+            if (rotCand < 0 && now < accNextRead) return; /* 1.2.4: stable orientation -> one read every AccPollMs */
+            if (!acc_read(w)) return;
+            accNextRead = now + p_accpoll;
+        }
         cover_frame(w, p_frame, c);
         want = orientation_for(c, cur);
         if (now >= nextSample) {
             nextSample = now + 5000;
             AR_STATE ar = (AR_STATE)0;
             BOOL arOk = GetAutoRotationState(&ar);
-            logf_("folded sample gW=%.3f,%.3f,%.3f gC=%.3f,%.3f,%.3f orientation %d wanted %d locked %d AR %s0x%x (set %d)", w[0], w[1], w[2], c[0], c[1], c[2], cur, want,
-                locked, arOk ? "" : "(failed) ", (unsigned)ar, set);
+            logf_("folded sample gW=%.3f,%.3f,%.3f gC=%.3f,%.3f,%.3f orientation %d wanted %d locked %d AR %s0x%x (set %d; events %d: %ld samples)", w[0], w[1], w[2], c[0], c[1], c[2], cur, want,
+                locked, arOk ? "" : "(failed) ", (unsigned)ar, set, accSink, (long)accEvtSeq);
         }
         if (locked || want == cur) { rotCand = -1; rotCount = 0; return; }
         if (want != rotCand) { rotCand = want; rotCount = 1; return; }
@@ -1572,7 +1684,7 @@ static void agent_tick(void)
             rotCand = -1; rotCount = 0;
             lastChange = GetTickCount64();
         }
-    } else if (acc && !folded) acc_close();
+    } else if (acc && (!folded || accSink)) acc_close(); /* 1.5.0: no events while not rotating the cover (display off, Rotation 0) */
 }
 
 #define WM_KMDLIVE (WM_APP + 9) /* 1.3.0 */
@@ -1638,6 +1750,7 @@ static int agent_main(void)
     MSG msg;
     HANDLE one;
     role = "agent";
+    InitializeCriticalSection(&accCs); /* 1.5.0 */
     read_params();
     one = CreateMutexW(NULL, FALSE, L"Local\\Q2qFoldAgent");
     if (!one || GetLastError() == ERROR_ALREADY_EXISTS) { logf_("another agent runs in this session: exit"); return 0; }

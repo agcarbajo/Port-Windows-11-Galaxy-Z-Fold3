@@ -116,12 +116,12 @@ ls "$T/media/WOAHelperQ2Q/backups/"uefi-boot-*.img >/dev/null 2>&1 && ok "uefi b
 cp "$U/small.img" "$T/media/WOAHelperQ2Q/backups/fake.img"; cp "$U/small.img.sha256" "$T/media/WOAHelperQ2Q/backups/fake.img.sha256"
 $DB restore fake.img >/dev/null 2>&1 && bad "UEFI restored as Android" || ok "UEFI-as-Android restore refused"
 
-# Pinned switch (daily 0bf3453a / fallback EU3e), with mock full-size images standing in for the pinned hashes.
+# Pinned switch (daily 43c95c66 / fallback EU3e), with mock full-size images standing in for the pinned hashes.
 mkimg "$U/daily.img" $SIZE d; h "$U/daily.img" > "$T/daily.sha"; echo "$(cat "$T/daily.sha")  daily.img" > "$U/daily.img.sha256"
 mkimg "$U/eu3e.img" $SIZE e; h "$U/eu3e.img" > "$T/eu3e.sha"; echo "$(cat "$T/eu3e.sha")  eu3e.img" > "$U/eu3e.img.sha256"
 $DB quickboot-pinned other >/dev/null 2>&1 && bad "quickboot-pinned other accepted" || ok "quickboot-pinned other refused"
 out=$($DB quickboot-pinned daily --reboot)
-echo "$out" | grep -q '^READBACK_OK' && echo "$out" | grep -q 'UEFI daily 0bf3453a' && ok "pinned daily readback" || bad "pinned daily: $out"
+echo "$out" | grep -q '^READBACK_OK' && echo "$out" | grep -q 'UEFI daily 43c95c66' && ok "pinned daily readback" || bad "pinned daily: $out"
 cmp -s "$T/sda19" "$U/daily.img" && ok "daily written" || bad "daily content"
 $DB status | grep -q 'BOOT_UEFI daily-data-sensors' && ok "status daily label" || bad "status daily label"
 $DB status >/dev/null && ok "status exit 0" || bad "status exit"

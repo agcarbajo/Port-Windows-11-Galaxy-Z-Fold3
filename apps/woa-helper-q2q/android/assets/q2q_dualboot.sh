@@ -44,9 +44,10 @@ LOG=$BASE/log.txt
 MNT=/mnt/woaq2q/win
 # Known images of this project (SHA-256 of the full 100663296-byte partition content).
 STOCK_BOOT_SHA=192c3d57d30e267bc899bd53150590382d226bee31edb621fdaf709826373a1e   # stock F926BXXSJJZH3 boot
-# Everyday Windows UEFI with mobile data + sensors (2026-11-26): ffb541c6 + Q2QARPC/Q2QSCSN/Q2QSEN2,
-# build/q2q-release-uefi-20261126T160754Z. Default for the Android -> Windows switch.
-DAILY_UEFI_SHA=0bf3453a8f0485978856ad2f6f9ef3f83853b4d1dc0066cd7f7fcab72fab47d0
+# Everyday Windows UEFI (2026-12-06): tz1 43c95c66 = l1v2 (data + sensors + USB-C video rail vote) + SSDT Q2QTZ
+# (ACPI thermal zones), build/q2q-release-uefi-20261206T134627Z. Default for the Android -> Windows switch.
+# Previous daily (2026-11-26): 0bf3453a, build/q2q-release-uefi-20261126T160754Z (no USB-C video rails).
+DAILY_UEFI_SHA=43c95c66998df781f938b98c4eeddc1614e7d8b4e54066404473babcc38e1348
 # Fallback: older stable UEFI EU3e (build/q2q-release-uefi-20261123T135203Z). Boots Windows, but with it
 # there is no mobile data (no PAS 15) and no sensors (no SCSS/SEN2).
 EU3E_UEFI_SHA=e445d3085b21dc1986173c5b9b91938d24de534f393b9a260b55873838edbee4
@@ -329,7 +330,7 @@ act_quickboot() {
     validate_image "$img" "$want"
     flash_validated "$img" "$want" uefi
     case "$(uefi_label "$want")" in
-        daily-data-sensors) echo "UEFI daily 0bf3453a (mobile data + sensors)" ;;
+        daily-data-sensors) echo "UEFI daily 43c95c66 (tz1: data, sensors, USB-C video, thermal zones)" ;;
         eu3e-fallback) echo "UEFI fallback EU3e (no mobile data, no sensors)" ;;
         *) echo "UEFI is not a pinned image (own risk)" ;;
     esac

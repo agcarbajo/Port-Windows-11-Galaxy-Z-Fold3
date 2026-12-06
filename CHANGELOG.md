@@ -2,6 +2,10 @@
 
 ## 2026-12-06
 
+- q2qfold 1.5.0: folded, the cover rotation reads the accelerometer by sensor events instead of polling it every
+  second. Each poll cost the sensor host ~50-100 ms of CPU; folded idle drops from ~12-14 % of a core to the level
+  with no accelerometer at all (~1 %), and a turn is seen after ~0.6 s instead of ~1.4 s. `AccEvents = 0` restores polling.
+- WOA Helper q2q 0.3.0: the Android -> Windows button writes the current everyday UEFI (thermal zones, USB-C video rail).
 - Temperatures. The UEFI gets an SSDT (`uefi/acpi/ssdt/SSDT-Q2QTZ.asl`) with nine read-only ACPI thermal zones
   whose `_TMP` reads the SoC's TSENS sensors (hottest valid sensor of each group: little and big CPU cores, GPU,
   NPU, memory, modem, cameras, video, always-on). Windows lists them as ACPI thermal zones; the temperatures

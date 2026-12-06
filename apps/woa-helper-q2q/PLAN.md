@@ -1,6 +1,6 @@
 # WOA Helper q2q: plan de arranque dual Android / Windows
 
-**Estado (2026-11-26):** la versión 0.1.0 se instaló y se probó en los dos sentidos el 2026-11-24 (ver `docs/work-history.md`). La **versión 0.2.0** (sección 7) fija la UEFI diaria 0bf3453a (datos + sensores) y está **preparada solo en el PC, sin instalar**.
+**Estado (2026-12-06):** instalada la **0.3.0** (sección 8): el botón diario escribe la UEFI diaria tz1 43c95c66. Historia: 0.1.0 probada en los dos sentidos el 2026-11-24; 0.2.0 (sección 7) fijaba 0bf3453a.
 
 **Estado original (2026-11-24): PREPARADO SOLO EN EL PC, sin probar.** No se ha instalado nada en el teléfono, no se ha usado ADB y no se ha escrito ninguna partición. Las comprobaciones son estáticas o del host: tests del back end con dispositivos simulados por archivos, self-test x64 de la herramienta Windows y verificación de la firma del APK. Ninguna acredita el comportamiento en el teléfono.
 
@@ -204,3 +204,10 @@
 
 - **Volver a 0.1.0:** `adb install -r -d build/woa-helper-q2q-20261124T115604Z/woa-helper-q2q-0.1.0-q2q-testsigned.apk`.
 - **Boot:** cualquier copia de `/sdcard/WOAHelperQ2Q/backups/` con «Restaurar boot Android», o desde TWRP con el flasher del proyecto.
+
+## 8. Versión 0.3.0 (2026-12-06): UEFI diaria tz1 43c95c66
+
+- **Motivo:** el botón diario seguía escribiendo 0bf3453a (sin el voto de raíles del vídeo USB-C ni las zonas térmicas).
+- **Back end** (SHA-256 `5fcb17b5…`): `DAILY_UEFI_SHA` = **43c95c66** (`build/q2q-release-uefi-20261206T134627Z`, l1v2 + SSDT Q2QTZ). Nada más cambia; `tests/test_backend.sh` ALL PASS (WSL).
+- **APK** `build/woa-helper-q2q-20261206T145711Z/woa-helper-q2q-0.3.0-q2q-testsigned.apk` **f5f52505**, versionCode 3, misma clave de pruebas.
+- **Instalado [A]:** `adb install -r` en Android; `/data/media/0/WOAHelperQ2Q/UEFI/daily-tz1-43c95c66.img` + `.sha256` (u0_a305:media_rw, 660, contexto como la anterior), un hash = 43c95c66. `list-uefi` del back end instalado: una sola imagen con el hash fijado. `daily-0bf3453a.img` y EU3e quedan como reserva (no coinciden con el pin diario).
