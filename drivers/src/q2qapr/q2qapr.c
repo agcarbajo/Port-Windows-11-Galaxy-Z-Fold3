@@ -21,6 +21,7 @@
  *   AVCS_GET_VERSIONS 0x00012905 (rsp 0x00012906).
  * Everything runs inside DriverEntry: open, wait CONNECTED, queue intents, queries, close, wait LOCAL_DISCONNECTED.
  * Unload is only allowed when the close was confirmed (no callback can arrive afterwards).
+ * v9 (ap10): SMEM step (READ-ONLY item lookup in the global partition: ADSP failure reason, item 423).
  * v8 (ap9): one extra 4 KB rx intent queued per received packet (ap8 stalled after 76 replies).
  * v7 (ap7): ASMREAD step (ASM capture reads into the shared buffer, level per read, PCM file), save of reply word 1.
  * v6 (ap6): cleanup MMIO allowed when MMIO already worked in the run; 800 result pairs.

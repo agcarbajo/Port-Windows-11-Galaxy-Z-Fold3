@@ -411,9 +411,40 @@ def script_ap9():
     return b''.join(s)
 
 
+OP_SMEM = 10
+SMEM_SSR_REASON_LPASS = 423      # Linux qcom_q6v5 / remoteproc: smem item of the ADSP failure reason
+
+
+def smem(item, n=256):
+    return rec(OP_SMEM, struct.pack('<II', item, n))
+
+
+def script_ap10():
+    """ap10 (after ap9: capture stalls after exactly 49 reads (~1 s) in both trials and the DSP no longer answers GET_STATE): the
+    ap8 capture unchanged (main mic DMIC1 -> DEC0, 250 reads) + READ-ONLY reads of SMEM item 423 (ADSP failure reason) before the
+    capture and in the cleanup, and GET_STATE after the stall."""
+    s = [ready(8000), smem(SMEM_SSR_REASON_LPASS),
+         vote(HW_MACRO, 'LPASSMC', 0), vote(HW_DCODEC, 'LPASSDC', 1),
+         clock(CLK_TX_CORE, 19200000), clock(CLK_TX_NPL, 19200000), clock(CLK_VA_CORE, 19200000), clock(CLK_VA_NPL, 19200000),
+         delay(10)]
+    s += codec_on()
+    s += [port_set_param(PORT_TX3, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, cdc_dma_cfg()),
+          shmem(8192)]
+    s += asm_capture_on()
+    s += [asmread(250)]
+    s += [cleanup(), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000), delay(500), smem(SMEM_SSR_REASON_LPASS)]
+    s += asm_capture_off()
+    s += [apr(SVC_AFE, AFE_PORT_CMD_DEVICE_STOP, struct.pack('<HH', PORT_TX3, 0), wait_ms=3000, flags=0)]
+    s += codec_off()
+    s += [clock(CLK_VA_NPL, 19200000, False, 0), clock(CLK_VA_CORE, 19200000, False, 0),
+          clock(CLK_TX_NPL, 19200000, False, 0), clock(CLK_TX_CORE, 19200000, False, 0),
+          devote(HW_DCODEC, 1), devote(HW_MACRO, 0), smem(SMEM_SSR_REASON_LPASS)]
+    return b''.join(s)
+
+
 AVCS_GET_STATE_ = 0x0001290C
 SCRIPTS = {'ap2': script_ap2, 'ap4': script_ap4, 'ap5': script_ap5, 'ap6': script_ap6, 'ap7': script_ap7, 'ap8': script_ap7,
-           'ap9': script_ap9}
+           'ap9': script_ap9, 'ap10': script_ap10}
 
 NAMES = {0x01: 'result', 0x10: 'ifaces st', 0x11: 'ifaces n', 0x12: 'open dev', 0x13: 'query if', 0x14: 'if size/ver',
          0x15: 'script read st', 0x16: 'script len', 0x17: 'if deref fn',
@@ -424,7 +455,8 @@ NAMES = {0x01: 'result', 0x10: 'ifaces st', 0x11: 'ifaces n', 0x12: 'open dev', 
          0x61: 'apr tx', 0x62: 'reply op', 0x63: 'reply w0', 0x64: 'reply w1', 0x65: 'CLEANUP at', 0x66: 'step',
          0x67: 'step ok', 0x68: 'failed step+1', 0x6E: 'bad record at', 0x6F: 'bad pkt len', 0x6D: 'shm op without buffer',
          0x70: 'shm PA lo', 0x71: 'shm PA hi', 0x72: 'shm size', 0x73: 'shm mapped<<8|unmapped', 0x74: 'shm LEFT ALLOCATED', 0x4B: 'remote intents', 0x80: 'read size', 0x81: 'peak', 0x82: 'mean square', 0x83: 'read tx err',
-         0x84: 'read timeout at', 0x85: 'bad frame', 0x86: 'reads ok', 0x87: 'pcm file st', 0x88: 'pcm bytes', 0x4C: 'extra intents'}
+         0x84: 'read timeout at', 0x85: 'bad frame', 0x86: 'reads ok', 0x87: 'pcm file st', 0x88: 'pcm bytes', 0x4C: 'extra intents', 0x90: 'smem bad magic', 0x91: 'smem part size', 0x92: 'smem free uncached',
+         0x93: 'smem bad canary at', 0x94: 'smem item size', 0x95: 'smem item<<8|found'}
 
 
 def decode(regs, mmio=None):
@@ -439,8 +471,12 @@ def decode(regs, mmio=None):
         while o + 12 <= len(mmio):
             phys, n = struct.unpack_from('<QI', mmio, o)
             vals = struct.unpack_from('<%dI' % n, mmio, o + 12)
-            kind = 'WR ' if phys >> 63 else ('RMW' if (phys >> 62) & 1 else ('SHM' if (phys >> 61) & 1 else 'RD '))
-            print(kind, '%08x' % (phys & 0x1FFFFFFFFFFFFFFF), ' '.join('%08x' % x for x in vals))
+            kind = 'WR ' if phys >> 63 else ('RMW' if (phys >> 62) & 1 else ('SHM' if (phys >> 61) & 1 else ('SMEM' if (phys >> 60) & 1 else 'RD ')))
+            if kind == 'SMEM':
+                txt = b''.join(struct.pack('<I', x) for x in vals).split(bytes(1))[0]
+                print('SMEM item %d: %r' % (phys & 0xFFFF, txt.decode('ascii', 'replace')))
+            else:
+                print(kind, '%08x' % (phys & 0x0FFFFFFFFFFFFFFF), ' '.join('%08x' % x for x in vals))
             o += 12 + 4 * n
 
 

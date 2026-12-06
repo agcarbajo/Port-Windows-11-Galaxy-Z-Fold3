@@ -17,6 +17,9 @@
  *           count reads into the shared buffer (lsw = Slot[6], handle = Slot[handle_slot], token = packet token + i, seq_id = i),
  *           each waits for ASM_DATA_EVENT_READ_DONE_V2; per read 0x80 status/size, 0x81 peak |sample|, 0x82 mean square
  *           (16-bit samples); the PCM goes to \SystemRoot\Temp\q2qapr-capture.pcm (up to 1 MB).
+ *  10 SMEM  data = u32 item, u32 bytes (<= 256): READ-ONLY lookup of an item in the SMEM global partition (DT smem 0x80900000,
+ *           partition at +0x1000, q2qsmemprobe layout) into the "Mmio" blob (tag bit 60, phys = item number); used for the
+ *           subsystem failure reason of the ADSP (item 423, as Linux qcom_q6v5 reads it) after a stall.
  *   0xFF    CLEANUP marker: steps after it always run.
  * Shared memory bookkeeping: a reply 0x100EB (AFE map) marks the buffer mapped, a successful 0x100EC (unmap) unmaps it; the
  * buffer is freed after the channel close only when it is not left mapped in the ADSP.
@@ -34,6 +37,8 @@
 #define OP_SHMEM    7
 #define OP_SHMDUMP  8
 #define OP_ASMREAD  9
+#define OP_SMEM     10
+#define SMEM_GLOBAL 0x80901000u
 #define ASM_READ_DONE 0x00010D9Au
 #define PCM_MAX     (1024 * 1024)
 #define OP_CLEANUP  0xFF
@@ -340,6 +345,51 @@ static VOID SavePcm(VOID)
     Pcm = NULL;
 }
 
+static BOOLEAN DoSmem(const UCHAR *d, ULONG len)
+{
+    static ULONG out[64];
+    PHYSICAL_ADDRESS pa;
+    volatile UCHAR *hdr;
+    volatile UCHAR *p;
+    ULONG item, want, size, freeu, off, found = 0;
+    if (len < 8) return FALSE;
+    RtlCopyMemory(&item, d, 4);
+    RtlCopyMemory(&want, d + 4, 4);
+    if (want == 0 || want > 256) return FALSE;
+    pa.QuadPart = SMEM_GLOBAL;
+    hdr = (volatile UCHAR *)MmMapIoSpaceEx(pa, 0x20, PAGE_READONLY | PAGE_NOCACHE);
+    if (!hdr) return FALSE;
+    if (hdr[0] != '$' || hdr[1] != 'P' || hdr[2] != 'R' || hdr[3] != 'T') { Put(0x90, *(volatile ULONG *)hdr); MmUnmapIoSpace((PVOID)hdr, 0x20); return FALSE; }
+    size = *(volatile ULONG *)(hdr + 8);
+    freeu = *(volatile ULONG *)(hdr + 12);
+    MmUnmapIoSpace((PVOID)hdr, 0x20);
+    Put(0x91, size);
+    Put(0x92, freeu);
+    if (size < 0x40 || size > 0x200000 || freeu > size) return FALSE;
+    p = (volatile UCHAR *)MmMapIoSpaceEx(pa, size, PAGE_READONLY | PAGE_NOCACHE);
+    if (!p) return FALSE;
+    for (off = 0x20; off + 16 <= freeu; ) {
+        USHORT canary = *(volatile USHORT *)(p + off), it = *(volatile USHORT *)(p + off + 2), padh = *(volatile USHORT *)(p + off + 10);
+        ULONG sz = *(volatile ULONG *)(p + off + 4), n, k;
+        if (canary != 0xA5A5) { Put(0x93, off); break; }
+        if (it == item) {
+            n = sz < want ? sz : want;
+            if (off + 16 + padh + n > size) break;
+            RtlZeroMemory(out, sizeof(out));
+            for (k = 0; k < n; k++) ((UCHAR *)out)[k] = p[off + 16 + padh + k];
+            MmioRecord((ULONGLONG)item | 0x1000000000000000ull, (n + 3) / 4, out);
+            Put(0x94, sz);
+            found = 1;
+            break;
+        }
+        if (sz > size) break;
+        off += 16 + padh + sz;
+    }
+    MmUnmapIoSpace((PVOID)p, size);
+    Put(0x95, (item << 8) | found);
+    return found != 0;
+}
+
 static VOID ShmRelease(BOOLEAN closed)
 {
     Put(0x73, (ShmMapped << 8) | ShmUnmapped);
@@ -386,6 +436,7 @@ static ULONG RunScript(VOID)
                 else if (op == OP_DELAY && len >= 4) { ULONG ms; RtlCopyMemory(&ms, Script + off + 8, 4); SleepMs(ms); }
                 else if ((op == OP_RD || op == OP_WR || op == OP_RMW) && (!failed || mmioDone)) ok = DoMmio(op, Script + off + 8, len);
                 else if (op == OP_SHMDUMP) ok = DoShmDump(Script + off + 8, len);
+                else if (op == OP_SMEM) ok = DoSmem(Script + off + 8, len);
                 Put(0x67, ok);
                 off += 8 + ((len + 3) & ~3u);
                 idx++;
@@ -402,6 +453,7 @@ static ULONG RunScript(VOID)
             case OP_SHMEM: ok = DoShmem(Script + off + 8, len); break;
             case OP_SHMDUMP: ok = DoShmDump(Script + off + 8, len); break;
             case OP_ASMREAD: ok = DoAsmRead(Script + off + 8, len); break;
+            case OP_SMEM: ok = DoSmem(Script + off + 8, len); break;
             default: ok = FALSE; break;
             }
             Put(0x67, ok);

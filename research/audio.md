@@ -54,5 +54,7 @@ buffers into Windows memory, but the samples are still all zero. There is no aud
 - Main microphone path (from the phone's `mixer_paths.xml`): TX decimator 0 <- DMIC1, `TX_DEC0 Volume` 102 (+18 dB), AFE port
   `TX_CDC_DMA_TX_3`. The DMIC clock is generated in the VA macro (`DMIC0_CTL`, 2.4 MHz) and the DMIC pads are LPASS LPI GPIO 6
   (clock) and 7 (data), function 1.
-- Open: the captured samples are exactly zero, and after ~1 s the DSP stops answering. Next trial: capture phases per DMIC
-  line with pad sampling, and one fresh GLINK receive intent per reply.
+- Open: the captured samples are exactly zero (DMIC0-3 tried), and the DSP stops answering after exactly 49 reads (~1 s) in
+  three trials; more receive intents do not change it, and the DSP failure reason in SMEM (item 423) keeps its boot text, so no
+  fatal error is reported. Next: tell whether the stall comes from the AFE port or the ASM session, and why the TX path
+  delivers zeros (DMIC clock on the pad, TX MCLK frequency bit, AFE port topology).
