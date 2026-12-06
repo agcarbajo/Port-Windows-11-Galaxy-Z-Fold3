@@ -2,6 +2,10 @@
 
 ## 2026-12-06
 
+- Microphone: own APR client for the audio DSP (`drivers/src/q2qapr`, trials only). From Windows it opens the DSP's APR
+  channel through the BSP GLINK driver, votes the LPASS codec power, sets the codec clocks, programs the digital-mic path,
+  starts the codec DMA port and runs an ASM capture session that writes 20 ms PCM buffers into Windows memory. The samples are
+  still zero and there is no endpoint yet. Notes in `research/audio.md`; tools in `tools/adsp`.
 - S Pen: the Wacom digitizer of the inner panel answers under Windows. Its 3.3 V supply (LDO11 of the main s2mpb02 sub-PMIC)
   is off under Windows; with it on, the chip answers on its own pads driven as GPIOs (no GENI serial engine) and returns a
   valid query (14979 x 11994, 4095 pressure levels). New driver `drivers/src/q2qspen` (GPL-2.0, root-enumerated HID pen,

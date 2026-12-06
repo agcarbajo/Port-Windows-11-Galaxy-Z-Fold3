@@ -1,7 +1,8 @@
 # Audio (microphone front)
 
-Status 2026-12-06 (evening): the audio DSP (ADSP, Qualcomm LPASS Q6) runs under Windows, but the BSP audio stack cannot talk
-to it (see "Stack mismatch" below). There is no audio endpoint, and none is expected from the Qualcomm Windows drivers.
+Status 2026-12-06 (night): the audio DSP (ADSP, Qualcomm LPASS Q6) runs under Windows. The BSP audio stack cannot talk to it
+(see "Stack mismatch"), so we talk to it ourselves over APR (see "Own APR client"). A capture session already delivers PCM
+buffers into Windows memory, but the samples are still all zero. There is no audio endpoint yet.
 
 ## What works
 
@@ -39,3 +40,19 @@ to it (see "Stack mismatch" below). There is no audio endpoint, and none is expe
   `adsp_apps`, no SPF. Android on this phone uses `qcom,msm-audio-apr`.
 - Ways left, both large: our own APR client (what Linux's `q6core`/`q6afe`/`q6asm` do) with a capture miniport, or capture from
   the LPASS VA macro and its DMA without the ADSP.
+
+## Own APR client (trials, `drivers/src/q2qapr`)
+
+- Transport: the BSP GLINK driver exports the Qualcomm glink API to other drivers (`IRP_MN_QUERY_INTERFACE`, details in the
+  driver README). Opening `apr_audio_svc` on the `lpass` edge works from a plain WDM driver; the ADSP answers with 32-byte APR
+  headers.
+- Verified on the phone, step by step: AVCS reports the DSP ready; AFE accepts the LPASS hardware votes (macro and digital
+  codec blocks) and sets the codec clocks (TX core/NPL 0x30C/0x30D, VA core/NPL 0x30B/0x310, 19.2 MHz); the VA and TX macro
+  registers can then be read and written from Windows; AFE configures and starts the codec DMA port `TX_CDC_DMA_TX_3`
+  (0xB037); a Windows buffer mapped with `SHARED_MEM_MAP_REGIONS` (physical address with the 0x1801 stream bits, as Android's
+  audio ION) is written by the DSP; an ASM capture session through an ADM COPP (NULL topology) runs and returns 20 ms buffers.
+- Main microphone path (from the phone's `mixer_paths.xml`): TX decimator 0 <- DMIC1, `TX_DEC0 Volume` 102 (+18 dB), AFE port
+  `TX_CDC_DMA_TX_3`. The DMIC clock is generated in the VA macro (`DMIC0_CTL`, 2.4 MHz) and the DMIC pads are LPASS LPI GPIO 6
+  (clock) and 7 (data), function 1.
+- Open: the captured samples are exactly zero, and after ~1 s the DSP stops answering. Next trial: capture phases per DMIC
+  line with pad sampling, and one fresh GLINK receive intent per reply.
