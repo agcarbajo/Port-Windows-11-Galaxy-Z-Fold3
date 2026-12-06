@@ -2,6 +2,11 @@
 
 ## 2026-12-06
 
+- Audio (microphone front, trials only): the audio DSP now starts under Windows. A trial SSDT
+  (`uefi/acpi/ssdt/SSDT-Q2QADSP.asl`) declares the ADSP node and `tools/adsp/adsp-arm.ps1` arms it with the phone's own
+  signed ADSP image; TrustZone authenticates it, the subsystem stays up and charging is not affected. The audio manager
+  (ADCM) is enumerated but does not start yet. The Fold3 has no WCD938x codec in use: its microphones are LPASS digital
+  mics. Notes in `research/audio.md`.
 - q2qbatt 0.3.21: the battery temperature read no longer keeps the PMIC SPMI device open (qcspmi accepts one open), which
   since 0.3.20 kept DpxDaily from checking the USB-C video rails, so external video was off. DpxDaily now waits for
   registry change notifications instead of polling every 1-2 s.
