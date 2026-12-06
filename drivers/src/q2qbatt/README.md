@@ -23,6 +23,12 @@ KMDF driver for the MAX77705 PMIC of the Fold3, in two roles:
   DisplayPort discovery itself (the MAX77705 only does it as source). While the phone powers the
   hub with the external display up, the boost limit is 1500 mA (`Q2qOtgHiOff = 1` turns it off).
 - **Case cover**: the case-closed state is published as `CaseClosed` for the fold agent.
+- **Battery temperature**: every 15 s the battery thermistor (and the sub-pack one) is read through the PMIC ADC
+  (PMK8350 ADC7, channel `wpc_thm` of the PM8350, the channel Android's battery driver uses), through Qualcomm's
+  `qcspmi` driver, and converted with the phone's own thermistor table. Windows gets it as the battery
+  temperature (`BatteryTemperature`); `Q2qLive` has `BatTemp_0p1C` / `SubBatTemp_0p1C`. No reading = no value.
+- The USB-C role writes its `Q2qLive` values only when one of them changes (and once a minute), not on every
+  500 ms poll.
 
 ## Battery device
 

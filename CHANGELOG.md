@@ -2,6 +2,14 @@
 
 ## 2026-12-06
 
+- Temperatures. The UEFI gets an SSDT (`uefi/acpi/ssdt/SSDT-Q2QTZ.asl`) with nine read-only ACPI thermal zones
+  whose `_TMP` reads the SoC's TSENS sensors (hottest valid sensor of each group: little and big CPU cores, GPU,
+  NPU, memory, modem, cameras, video, always-on). Windows lists them as ACPI thermal zones; the temperatures
+  follow the load (idle ~50-60 °C, CPU 85 °C with all cores busy). No trip points, so Windows never throttles
+  on them. q2qbatt 0.3.20 reports the battery temperature, read from the battery thermistor through the PMIC
+  ADC like Android does. Task Manager shows a GPU temperature field, but only fills it from a WDDM 2.4 driver.
+- q2qbatt 0.3.19: the USB-C role no longer rewrites its ~100 diagnostic registry values every 500 ms, only
+  when one changes.
 - Fixed the 2-10 s freezes under load. The D3D10/11 driver never gave the kernel resource of a destroyed
   shared or opened surface back to the runtime (`pfnDeallocateCb`), so it was only freed when the device
   was destroyed: DWM kept every Chromium window surface it had opened and grew by ~20 MB per minimize /

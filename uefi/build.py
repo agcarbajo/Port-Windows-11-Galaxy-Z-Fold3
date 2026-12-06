@@ -30,7 +30,7 @@ TARGET = 'RELEASE'
 ACPI = HERE / 'acpi'
 # SSDTs of the daily image, in the order they sit in the AcpiTables FFS.
 SSDTS = ['Q2QGPU64', 'Q2QTREE', 'Q2QBTUR', 'Q2QBATD', 'Q2QUSBH', 'Q2QVBUS', 'Q2QCTBB', 'Q2QGLNK', 'Q2QSSDD', 'Q2QPDSR',
-         'Q2QMRFS', 'Q2QAMSS', 'Q2QMDSM', 'Q2QMDEP', 'Q2QIPA', 'Q2QPIPA', 'Q2QARPC', 'Q2QSCSN', 'Q2QSEN2', 'Q2QL1W']
+         'Q2QMRFS', 'Q2QAMSS', 'Q2QMDSM', 'Q2QMDEP', 'Q2QIPA', 'Q2QPIPA', 'Q2QARPC', 'Q2QSCSN', 'Q2QSEN2', 'Q2QL1W', 'Q2QTZ']
 Q2Q_ACPI = Path('Silicium-ACPI/Platforms/Samsung/q2q')
 LAHAINA_APIC = Path('Silicium-ACPI/Silicon/Qualcomm/Lahaina/APIC.aml')
 # Upstream Lahaina MADT and the q2q variant: the GICv3 MSI frame is reduced to SPI base 0x320 / count 0x40, matching

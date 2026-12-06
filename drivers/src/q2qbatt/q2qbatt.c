@@ -134,6 +134,8 @@ typedef struct _Q2Q_CTX {
     ULONG IlimSettle, IlimOurs, IlimSaved, IlimHub, IlimRestore, OtgHi, OtgHiCount, OtgHiOff;   /* 0.3.16 hubilim */
     ULONG ChgInt, ChgIntAcc, ChgIntN, BypIN, ChginIN, AiclIN, Dtls00, Dtls02, BypDtlsPolls;   /* 0.3.17 chglog, read only */
     ULONG CcOurs, CcSaved, CcSet, CcRestore, CcOff;   /* 0.3.18 chgcc */
+    ULONG PubLast[160], PubN, PubSince;   /* 0.3.19 pubchg: last VBS0 Q2qLive set written */
+    HANDLE Spmi; LONG TempMain, TempSub; ULONG TempOk, TempErr;   /* 0.3.20 btemp (BAT0 only) */
     ULONG AttachPolls, NoAttachPolls, OnTries, OffReason;
     /* 0.3.6 */
     BOOLEAN FromSource;     /* an external source was attached and no real detach has happened since */
@@ -327,6 +329,15 @@ static VOID Q2qVbusPublish(PQ2Q_CTX c)
         { L"AltSvids", c->AltSvids }, { L"AltPins", c->AltPins }, { L"PsrdySeen", c->PsrdySeen }, { L"AltKeep", c->AltKeep }, { L"FromSource", c->FromSource }, { L"RecoverCount", c->RecoverCount },
     };
     ULONG i;
+    C_ASSERT(ARRAYSIZE(vals) <= ARRAYSIZE(((PQ2Q_CTX)0)->PubLast));
+    /* 0.3.19 pubchg: no registry work when this poll changed nothing (rewritten once every 120 polls anyway) */
+    if (c->PubN == ARRAYSIZE(vals) && c->PubSince < 120) {
+        for (i = 0; i < ARRAYSIZE(vals) && c->PubLast[i] == vals[i].v; i++) { }
+        if (i == ARRAYSIZE(vals)) { c->PubSince++; return; }
+    }
+    c->PubSince = 0;
+    for (i = 0; i < ARRAYSIZE(vals); i++) c->PubLast[i] = vals[i].v;
+    c->PubN = ARRAYSIZE(vals);
     if (!NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_CREATE_SUB_KEY,
                                               WDF_NO_OBJECT_ATTRIBUTES, &parent))) return;
     if (NT_SUCCESS(WdfRegistryCreateKey(parent, &name, KEY_SET_VALUE, REG_OPTION_VOLATILE, NULL,
@@ -1079,6 +1090,7 @@ static VOID Q2qPublish(PQ2Q_CTX c, const Q2Q_SAMPLE *s)
         { L"MainIdischg_mA", s->Pack[0].IdischgMa }, { L"SubValid", s->Pack[1].Valid },
         { L"SubVbat_mV", s->Pack[1].VbatMv }, { L"SubIchg_mA", s->Pack[1].IchgMa },
         { L"SubIdischg_mA", s->Pack[1].IdischgMa }, { L"PowerState", Q2qPowerState(s) }, { L"Failures", c->Failures },
+        { L"BatTemp_0p1C", (ULONG)c->TempMain }, { L"SubBatTemp_0p1C", (ULONG)c->TempSub }, { L"TempOk", c->TempOk }, { L"TempErr", c->TempErr },
     };
     ULONG i;
     if (!NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_CREATE_SUB_KEY,
@@ -1096,12 +1108,113 @@ static VOID Q2qPublish(PQ2Q_CTX c, const Q2Q_SAMPLE *s)
 }
 
 /* Poll: refresh the sample, publish it, notify the battery class on a state / percent change or a threshold. */
+/* ---- 0.3.20 btemp: battery thermistors through the PMK8350 ADC7 (qcspmi IOCTLs; see scripts/build_q2qbatt_btemp.py) ---- */
+#define Q2Q_SPMI_READ 0x85B5240Cu
+#define Q2Q_SPMI_WRITE 0x85B52410u
+#define Q2Q_VADC 0x3100u
+#define Q2Q_TEMP_NONE ((LONG)0x80000000)
+typedef struct { ULONG Unused; ULONG Address; ULONG Length; UCHAR Data[8]; } Q2Q_SPMI_IO;
+static const LONG Q2qTempData[23] = { 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100, 50, 0, -50, -100, -150, -200 };
+static const ULONG Q2qTempMain[23] = { 0x14696, 0x17714, 0x1b15e, 0x1f45b, 0x24430, 0x2a262, 0x330e1, 0x3be49, 0x432d2, 0x4efdc, 0x5a55b, 0x64e32,
+    0x72b9d, 0x815b3, 0x90485, 0x9f940, 0xae868, 0xbbfd3, 0xc88cd, 0xd3f05, 0xddbcf, 0xe5d7b, 0xeded5 };
+static const ULONG Q2qTempSub[23] = { 0x11b6b, 0x14c40, 0x1887b, 0x1cca7, 0x21e83, 0x27e0f, 0x2eeec, 0x37098, 0x4046e, 0x4b001, 0x56e14, 0x63fc0,
+    0x721e6, 0x810b8, 0x90061, 0x9f3c3, 0xae419, 0xbc479, 0xc9258, 0xd493d, 0xde482, 0xe6707, 0xed737 };
+
+static NTSTATUS Q2qSpmiIo(PQ2Q_CTX c, BOOLEAN write, ULONG reg, PUCHAR data, ULONG length)
+{
+    Q2Q_SPMI_IO io;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS st;
+    if (!length || length > 8) return STATUS_INVALID_PARAMETER;
+    /* the only writes: SID 0 ADC7 user 0x3140 (1), 0x3142 (4), 0x3147 (1) */
+    if (write && !((reg == Q2Q_VADC + 0x40 && length == 1) || (reg == Q2Q_VADC + 0x42 && length == 4) || (reg == Q2Q_VADC + 0x47 && length == 1)))
+        return STATUS_ACCESS_DENIED;
+    RtlZeroMemory(&io, sizeof(io));
+    io.Address = reg;   /* SID 0 */
+    io.Length = length;
+    if (write) RtlCopyMemory(io.Data, data, length);
+    iosb.Status = STATUS_UNSUCCESSFUL; iosb.Information = 0;
+    st = ZwDeviceIoControlFile(c->Spmi, NULL, NULL, NULL, &iosb, write ? Q2Q_SPMI_WRITE : Q2Q_SPMI_READ,
+                               &io, write ? 12 + length : 12, write ? NULL : io.Data, write ? 0 : length);
+    if (NT_SUCCESS(st)) st = iosb.Status;
+    if (NT_SUCCESS(st) && !write) {
+        if (iosb.Information != length) return STATUS_DEVICE_DATA_ERROR;
+        RtlCopyMemory(data, io.Data, length);
+    }
+    return st;
+}
+
+/* one ADC7 conversion of channel (sid << 8 | amux), Linux adc7_configure + adc7_do_conversion; returns uV or Q2Q_TEMP_NONE */
+static LONG Q2qAdcUv(PQ2Q_CTX c, ULONG ch)
+{
+    UCHAR sid, dig[4], req = 0x80, st1 = 0, d[2];
+    LARGE_INTEGER t;
+    ULONG code;
+    if (!NT_SUCCESS(Q2qSpmiIo(c, FALSE, Q2Q_VADC + 0x40, &sid, 1))) return Q2Q_TEMP_NONE;
+    sid = (UCHAR)((sid & 0xF0) | ((ch >> 8) & 0x0F));
+    if (!NT_SUCCESS(Q2qSpmiIo(c, TRUE, Q2Q_VADC + 0x40, &sid, 1))) return Q2Q_TEMP_NONE;
+    if (!NT_SUCCESS(Q2qSpmiIo(c, FALSE, Q2Q_VADC + 0x42, dig, 4))) return Q2Q_TEMP_NONE;
+    dig[0] = (UCHAR)((dig[0] & ~0x7C) | (1u << 4) | (2u << 2));   /* timer cal, ratiometric, decimation 2 */
+    dig[1] = (UCHAR)(dig[1] & ~0x07);                              /* 1 sample */
+    dig[2] = (UCHAR)(ch & 0xFF);
+    dig[3] = (UCHAR)((dig[3] & ~0x0F) | 2u);                       /* settle 200 us */
+    if (!NT_SUCCESS(Q2qSpmiIo(c, TRUE, Q2Q_VADC + 0x42, dig, 4))) return Q2Q_TEMP_NONE;
+    if (!NT_SUCCESS(Q2qSpmiIo(c, TRUE, Q2Q_VADC + 0x47, &req, 1))) return Q2Q_TEMP_NONE;
+    t.QuadPart = -10000LL * 20;
+    KeDelayExecutionThread(KernelMode, FALSE, &t);
+    if (!NT_SUCCESS(Q2qSpmiIo(c, FALSE, Q2Q_VADC + 0x08, &st1, 1)) || (st1 & 0x80)) return Q2Q_TEMP_NONE;
+    if (!NT_SUCCESS(Q2qSpmiIo(c, FALSE, Q2Q_VADC + 0x50, d, 2))) return Q2Q_TEMP_NONE;
+    code = (ULONG)d[0] | ((ULONG)d[1] << 8);
+    if (code == 0x8000 || code > 0x7FFF) return Q2Q_TEMP_NONE;
+    return (LONG)((ULONGLONG)code * 1875000ULL / 0x70E4ULL);
+}
+
+static LONG Q2qThermC10(LONG uv, const ULONG *tab)
+{
+    ULONG i;
+    if (uv == Q2Q_TEMP_NONE || (ULONG)uv < tab[0] || (ULONG)uv > tab[22]) return Q2Q_TEMP_NONE;   /* outside the table: no value */
+    for (i = 0; i < 22; i++)
+        if ((ULONG)uv <= tab[i + 1])
+            return Q2qTempData[i] - (LONG)((LONGLONG)(Q2qTempData[i] - Q2qTempData[i + 1]) * (LONG)((ULONG)uv - tab[i]) / (LONG)(tab[i + 1] - tab[i]));
+    return Q2Q_TEMP_NONE;
+}
+
+static VOID Q2qTemp(PQ2Q_CTX c)
+{
+    LONG m, s;
+    if (!c->Spmi) {
+        UNICODE_STRING dev = RTL_CONSTANT_STRING(L"\\Device\\Spmi\\SUPERUSER");
+        OBJECT_ATTRIBUTES a;
+        IO_STATUS_BLOCK io;
+        HANDLE h = NULL;
+        InitializeObjectAttributes(&a, &dev, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+        if (!NT_SUCCESS(ZwCreateFile(&h, FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, &a, &io, NULL, FILE_ATTRIBUTE_NORMAL,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0))) {
+            c->TempErr++; c->TempOk = 0; return;
+        }
+        c->Spmi = h;
+    }
+    m = Q2qThermC10(Q2qAdcUv(c, 0x14b), Q2qTempMain);
+    s = Q2qThermC10(Q2qAdcUv(c, 0x14c), Q2qTempSub);
+    if (m == Q2Q_TEMP_NONE) c->TempErr++;
+    c->TempMain = m;
+    c->TempSub = s;
+    c->TempOk = (m != Q2Q_TEMP_NONE);
+}
+
+static VOID Q2qTempClose(PQ2Q_CTX c)
+{
+    if (c->Spmi) { ZwClose(c->Spmi); c->Spmi = NULL; }
+    c->TempOk = 0;
+}
+
 static VOID Q2qRefresh(PQ2Q_CTX c, BOOLEAN notify)
 {
     Q2Q_SAMPLE s;
     NTSTATUS st;
     ULONG ps, pct, cap;
     BOOLEAN changed = FALSE;
+    Q2qTemp(c);   /* 0.3.20: outside the lock (two 20 ms conversions) */
     WdfWaitLockAcquire(c->Lock, NULL);
     st = Q2qSample(c, &s);
     if (NT_SUCCESS(st)) {
@@ -1182,7 +1295,11 @@ static NTSTATUS Q2qQueryInformation(PVOID Context, ULONG BatteryTag, BATTERY_QUE
             ul = (ULONG)(((ULONGLONG)s.Soc0p1 * s.FullCapRepMah / 1000) * 3600 / (ULONG)(-s.AvgCurrentMa));
         src = &ul; n = sizeof(ul);
         break;
-    case BatteryTemperature:         /* FG TEMPERATURE is stale (thermal_source = ADC) */
+    case BatteryTemperature:         /* FG TEMPERATURE is stale (thermal_source = ADC); 0.3.20: the ADC thermistor, tenths of K */
+        if (!c->TempOk || c->TempMain == Q2Q_TEMP_NONE) return STATUS_INVALID_DEVICE_REQUEST;
+        ul = (ULONG)(c->TempMain + 2732);
+        src = &ul; n = sizeof(ul);
+        break;
     case BatteryGranularityInformation:
     case BatteryManufactureDate:
     case BatterySerialNumber:
@@ -1339,6 +1456,7 @@ static VOID Q2qSelfManagedIoCleanup(WDFDEVICE Device)
     PQ2Q_CTX c = Q2qGetCtx(Device);
     Q2qBatLink(c, FALSE);   /* 0.3: boost off + unlink before the targets close; 0.3.6: before the timer stops, so VBS0 cannot re-arm it (no-op for VBS0) */
     WdfTimerStop(c->Timer, TRUE);
+    Q2qTempClose(c);   /* 0.3.20 */
     if (c->Role == 1) {   /* never leave the boost on */
         ExAcquireFastMutex(&g_BatMx);
         if (g_Bat) {

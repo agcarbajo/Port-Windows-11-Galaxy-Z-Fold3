@@ -78,9 +78,10 @@ Only RELEASE is built: a DEBUG build leaves no room in FVMAIN for the extra tabl
 | `Q2QIPA`, `Q2QPIPA` | IPA (mobile data) and its PEP entry |
 | `Q2QARPC`, `Q2QSCSN`, `Q2QSEN2` | Sensor DSP: FastRPC, sensor devices |
 | `Q2QL1W` | PEP device list (UFS0, IPA, USB0); USB0 votes LDO1_B for the USB-C DisplayPort PHY |
+| `Q2QTZ` | Thermal zones (read only): CPU little / big cores, GPU, NPU, memory, modem, cameras, video and always-on block, from the TSENS sensors; no trip points |
 
 `build.py` reproduces the image of the release: every module is identical except `SmBiosTableDxe`, which
-carries the build date.
+carries the build date. `Q2QTZ` (2026-12-06) is newer than the published release image.
 
 Bluetooth also needs a PEP with corrected clock data for the UART (`gcc_qupv3_wrap2_s4_clk`): with the BSP PEP,
 opening the UART bug-checks (0x14E).

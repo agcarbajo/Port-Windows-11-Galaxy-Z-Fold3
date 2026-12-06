@@ -35,7 +35,8 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Mobile data | ✅ | 5G / LTE |
 | GPS | ❌ | The driver loads but gets no fix |
 | USB | ✅ | Host mode: hubs, keyboard, mouse |
-| Battery | ✅ | Both packs reported as one battery |
+| Battery | ✅ | Both packs reported as one battery; battery temperature |
+| Temperatures | ✅ | CPU, GPU, NPU, memory, modem and camera sensors as Windows thermal zones (Task Manager shows the GPU temperature as not available) |
 | Charging | ⚠️ | From the PC cable and from a powered USB-C hub |
 | Buttons | ✅ | Power, volume up, volume down |
 | Storage (UFS) | ✅ | |

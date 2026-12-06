@@ -59,7 +59,8 @@ Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md
 
 | Función | Estado | Notas |
 | --- | :---: | --- |
-| Batería | ✅ | Driver propio para el medidor MAX77705; las dos baterías se ven como una |
+| Batería | ✅ | Driver propio para el medidor MAX77705; las dos baterías se ven como una; temperatura de la batería por el termistor del ADC del PMIC |
+| Temperaturas | ✅ | Sensores del SoC (TSENS) como zonas térmicas ACPI: `\_TZ.CPUL`, `CPUB`, `GPUS`, `NSPS`, `DDRM`, `MDMS`, `CAMS`, `VIDS`, `AOSS` (contador "Thermal Zone Information", WMI `MSAcpi_ThermalZoneTemperature`). La temperatura de GPU del Administrador de tareas necesita un driver WDDM 2.4: no disponible |
 | Carga | ⚠️ | Carga con el cable del PC y con un hub USB-C alimentado |
 | Suspensión | ❔ | Hibernación desactivada |
 

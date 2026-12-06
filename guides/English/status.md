@@ -59,7 +59,8 @@ per-game tool: [GPU driver and games](gpu-en.md).
 
 | Feature | Status | Notes |
 | --- | :---: | --- |
-| Battery | ✅ | Own driver for the MAX77705 fuel gauge; both packs reported as one battery |
+| Battery | ✅ | Own driver for the MAX77705 fuel gauge; both packs reported as one battery; battery temperature from the PMIC ADC thermistor |
+| Temperatures | ✅ | SoC sensors (TSENS) as ACPI thermal zones: `\_TZ.CPUL`, `CPUB`, `GPUS`, `NSPS`, `DDRM`, `MDMS`, `CAMS`, `VIDS`, `AOSS` (performance counter "Thermal Zone Information", WMI `MSAcpi_ThermalZoneTemperature`). Task Manager's GPU temperature needs a WDDM 2.4 driver: not available |
 | Charging | ⚠️ | Charges from the PC cable and from a powered USB-C hub |
 | Sleep / resume | ❔ | Hibernation disabled |
 
