@@ -79,4 +79,4 @@ per-game tool: [GPU driver and games](gpu-en.md).
   Android has been booted once.
 - Drivers are signed with a development certificate: test signing must stay enabled.
 - Fixed on 2026-12-06: the 2-10 s freezes with several heavy apps open (DWM running out of GPU memory).
-  The fix is in the ARM64 D3D driver; the x64 and x86 builds (Discord, Steam) are being tested.
+  The fix is in the ARM64, ARM64EC (x64 apps) and x86 builds of the D3D driver.

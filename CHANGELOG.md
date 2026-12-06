@@ -5,8 +5,9 @@
 - Fixed the 2-10 s freezes under load. The D3D10/11 driver never gave the kernel resource of a destroyed
   shared or opened surface back to the runtime (`pfnDeallocateCb`), so it was only freed when the device
   was destroyed: DWM kept every Chromium window surface it had opened and grew by ~20 MB per minimize /
-  maximize until it ran out of GPU memory. Now DWM stays at ~250-380 MB under load. Mesa patch updated;
-  `tools/q2q_share_probe.cpp` reproduces the problem without DWM.
+  maximize until it ran out of GPU memory. Now DWM stays at ~250-390 MB under load, also with Discord
+  and Steam (the same fix in the ARM64EC and x86 builds). Mesa patch updated; `tools/q2q_share_probe.cpp`
+  reproduces the problem without DWM.
 - `tools/q2q_anim_probe.cpp`: measures window animations and DWM frame timing (1 ms sampling) and logs
   per-second system counters (CPU per core, memory, paging, GPU memory per process). With it, the
   2-10 s freezes under load were traced to DWM running out of GPU memory (known issue in the status page).

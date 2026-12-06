@@ -78,4 +78,4 @@ Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md
 - Tras mucho tiempo en TWRP, el controlador USB-C a veces no negocia con el hub hasta arrancar Android una vez.
 - Los drivers están firmados con un certificado de desarrollo: hay que mantener la firma de prueba activada.
 - Arreglado el 2026-12-06: las paradas de 2-10 s con varias apps pesadas abiertas (DWM sin memoria GPU).
-  El arreglo está en el driver D3D ARM64; las versiones x64 y x86 (Discord, Steam) están en prueba.
+  El arreglo está en las versiones ARM64, ARM64EC (apps x64) y x86 del driver D3D.
