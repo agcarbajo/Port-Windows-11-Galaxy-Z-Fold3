@@ -1200,6 +1200,7 @@ static VOID Q2qTemp(PQ2Q_CTX c)
     c->TempMain = m;
     c->TempSub = s;
     c->TempOk = (m != Q2Q_TEMP_NONE);
+    ZwClose(c->Spmi); c->Spmi = NULL;   /* 0.3.21: qcspmi admits one open of SUPERUSER: never keep it (DpxDaily rails probe) */
 }
 
 static VOID Q2qTempClose(PQ2Q_CTX c)

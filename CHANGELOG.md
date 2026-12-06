@@ -2,6 +2,9 @@
 
 ## 2026-12-06
 
+- q2qbatt 0.3.21: the battery temperature read no longer keeps the PMIC SPMI device open (qcspmi accepts one open), which
+  since 0.3.20 kept DpxDaily from checking the USB-C video rails, so external video was off. DpxDaily now waits for
+  registry change notifications instead of polling every 1-2 s.
 - q2qfold 1.5.0: folded, the cover rotation reads the accelerometer by sensor events instead of polling it every
   second. Each poll cost the sensor host ~50-100 ms of CPU; folded idle drops from ~12-14 % of a core to the level
   with no accelerometer at all (~1 %), and a turn is seen after ~0.6 s instead of ~1.4 s. `AccEvents = 0` restores polling.

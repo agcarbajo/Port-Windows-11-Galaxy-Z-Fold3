@@ -1,315 +1,353 @@
-# q2qdpxdaily (2026-12-03, kit build/q2q-usbcvideo-kit-daily1-20261203, scripts/build_q2q_usbcvideo_kit_daily1.py): the DAILY
-# runtime half of the USB-C DisplayPort output (DP alt mode -> external monitor as VidPN child 2 of the KMD wddm136port_h4r6).
-# Runs at every boot as SYSTEM (scheduled task q2q\DpxDaily, boot trigger) from C:\Windows\Q2qDpxDaily. It replaces the runtime
-# part of the trial hooks pdl15-pdl22 (hook-pdl22/pdl22.ps1) and nothing else:
-#  1. rails: PM8350 L1 / L6 read with the read-only probe q2ql1probe.sys (cc1848f7: qcspmi read IOCTL only, the l1p1 method; the
-#     audited qcspmi 214f60fb must be the running driver). Only when both are READY in range is the VOLATILE
-#     Services\Q2qA660Pnp\Parameters\DpxIn\DpxRails = 1 set. Without it the KMD poll thread stops before its first QMP read
-#     (rail L1 off = no QMP access). Retried while the xHCI is in D0 until up 600 s (the KMD waits about 600 s for DpxRails);
-#     never proven -> logged, the script ends, no external video in this boot (inner and cover displays unaffected).
-#  2. DpxRot: the inner panel orientation (CCD set with the latest Timestamp, 00\00 Rotation 1..4 -> 0..3) in the volatile DpxIn,
-#     on change, every 2 s while the external monitor is up (the KMD reads it only for the clone flips, every 250 ms, and
-#     re-applies a changed value by itself); nothing is read while no external monitor is up.
-#  3. power: while the external monitor is up (Q2qLive AltState 8 and AltHpd 1, the KMD's own HPD test) a power request
-#     (display, system, execution) keeps the phone out of modern standby (pdl11: Idle Timeout standby with the DP link up; resume
-#     with the link up is untested). Released at the unplug. No keep-awake without an external monitor.
-# Not done here: alt mode (q2qbatt 0.3.11 starts the PD init + alt mode at load, off only with Device Parameters\Q2qAltOff = 1;
-# Q2qAltMode and the volatile Q2qAltTrial of the hooks are no longer read), DpxChild (persistent, set offline), any watchdog,
-# TWRP staging or restart. Kill switch: C:\Windows\Q2qDpxDaily\disabled (the revert writes it).
-# Log: C:\Windows\Q2qDpxDaily\log\dpxdaily.log, state changes only, rotated at 128 KiB (dpxdaily.1.log).
-# 2026-12-04 (pdlog): 4. a persistent, READ-ONLY log of every USB-C / PD / alt-mode / charger state CHANGE seen in q2qbatt's
-#     volatile Q2qLive (VBS0, + BAT0 current/voltage as context): C:\Windows\Q2qDpxDaily\log\pdlog.log, rotated at 512 KiB
-#     (pdlog.1.log). Polled every 0.5 s while something is on the USB-C port, 1 s otherwise; a line only when a state field
-#     changes; pure counter changes (latched charger interrupts, bus errors) at most one line per 5 s. Runs in every path of
-#     this script except the mutex and the kill switch (also while waiting for the rails and when the DP part does nothing).
-#     Own kill switch: C:\Windows\Q2qDpxDaily\pdlog-disabled. Reads registry only; writes nothing but its log.
-$ErrorActionPreference = 'Continue'
-$dir = $PSScriptRoot
-$logDir = Join-Path $dir 'log'
-$log = Join-Path $logDir 'dpxdaily.log'
-$KmdOk = @('F1077F64F37AEA3D23A92D1E1C5F775A0FA08B74B7F7CDB43DDC742132226601',   # h4r6: reads DpxIn\DpxRails (wait) and DpxRot (clone)
-           'D5F87FF029E32F18FAFF36E4E8AEF7A08CB924306D5DC242B7551D1C6620BA77',   # h4r6ab (2026-12-03): h4r6 + animation boost, same DpxIn contract
-           '76724CC2EF57930CEA60D12DA76CAC71BFDCF4D77553CC10CF5D80B108989000',   # h4r6it2 (2026-12-03): h4r6ab + idle tick, same DpxIn contract
-           '6C0623E6D97A2D125A484B5AE3A7DFD7E97D87186B3CED6760E9E1AA26390F25',   # h4r6cv (2026-12-06): h4r6it2 + fold poll / Live key / Q2qFoldKeep, same DpxIn contract
-           '7BBDF2C80631F7126634AFCB5F486EAA2E370B40EAAC84C9C5E35EF06C128086')   # h4r6cv2 (2026-12-06): h4r6cv + cover brightness owned by q2qfold folded, same DpxIn contract
-$ProbeSha = 'CC1848F7B26980EA2277E62E9F7A434147937B91FCC89191A06B02EC13D38361'
-$AuditedSpmi = '214F60FB300BE751F708A11A954248680B1CA5A644D449648A29568BF521D888'
-$RailsUntil = 600
-$pkPath = 'SYSTEM\CurrentControlSet\Services\Q2qA660Pnp\Parameters'
-$liveKey = 'SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B02\1\Device Parameters\Q2qLive'
-$hk = [Microsoft.Win32.Registry]::LocalMachine
-function Up { [math]::Round([uint32][Environment]::TickCount / 1000.0, 1) }
-function Note($t) {
-    try {
-        if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Force $logDir | Out-Null }
-        if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 131072) { Move-Item -LiteralPath $log -Destination (Join-Path $logDir 'dpxdaily.1.log') -Force }
-        $line = (Get-Date -Format o) + ' up ' + (Up) + ' ' + $t + "`r`n"
-        $fs = [System.IO.File]::Open($log, 'Append', 'Write', 'Read'); $b = [System.Text.Encoding]::UTF8.GetBytes($line); $fs.Write($b, 0, $b.Length); $fs.Flush($true); $fs.Close()
-    } catch { }
-}
-function FH($p) { if (Test-Path -LiteralPath $p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash } else { 'missing' } }
-function RegV($path, $name) { try { $k = $hk.OpenSubKey($path); if (-not $k) { return $null }; $v = $k.GetValue($name); $k.Close(); return $v } catch { return $null } }
-
-# ---- 4. pdlog: persistent change log of q2qbatt's Q2qLive (read only) ----
-$pdLog = Join-Path $logDir 'pdlog.log'
-$pdOff = Test-Path -LiteralPath (Join-Path $dir 'pdlog-disabled')
-# state fields (any change = a line); register values printed in hex
-$pdState = @('CcStat', 'CcStatus0', 'OtgOn', 'Chgin', 'ChgIntOk', 'Cnfg00', 'Cnfg02', 'Cnfg09', 'Dtls00', 'Dtls02', 'BcStatus',
-             'PdStatus0', 'PdStatus1', 'PdMsgHist', 'SinkDfp', 'SinkIdN', 'AltState', 'AltErr', 'AltHpd', 'AltPin', 'AltKeep',
-             'HrCount', 'OtgHi', 'IlimOurs', 'IlimHub', 'IlimSet', 'IlimRestore', 'VbusOnCount', 'VbusOffCount', 'OffReason',
-             'OnTries', 'RecoverCount', 'ComUsbTx', 'ChgIntAcc')
-$pdHex = @('CcStatus0', 'ChgIntOk', 'Cnfg00', 'Cnfg02', 'Cnfg09', 'Dtls00', 'Dtls02', 'BcStatus', 'PdStatus0', 'PdStatus1', 'PdMsgHist', 'ChgIntAcc', 'ChgInt')
-# counters (change alone = at most one line per 5 s)
-$pdCount = @('ChgIntN', 'BypIN', 'ChginIN', 'AiclIN', 'BypDtlsPolls', 'Errors')
-$script:pdLastState = $null; $script:pdLastCount = $null; $script:pdCountAt = 0.0; $script:pdActive = $false
-$script:pdBatKey = $null; $script:pdBatTry = -100.0; $script:pdLines = 0
-function PdU32($v) { if ($null -eq $v) { return $null }; return [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$v), 0) }
-function PdFmt($k, $name) {
-    $v = $null; try { $v = $k.GetValue($name) } catch { }
-    if ($null -eq $v) { return "$name=-" }
-    $u = PdU32 $v
-    if ($u -eq 4294967295) { return "$name=FAIL" }
-    if ($pdHex -contains $name) { return ('{0}=0x{1:X2}' -f $name, $u) }
-    return "$name=$u"
-}
-function PdWrite($t) {
-    try {
-        if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Force $logDir | Out-Null }
-        if ((Test-Path -LiteralPath $pdLog) -and (Get-Item -LiteralPath $pdLog).Length -gt 524288) { Move-Item -LiteralPath $pdLog -Destination (Join-Path $logDir 'pdlog.1.log') -Force }
-        $line = (Get-Date -Format o) + ' up ' + (Up) + ' ' + $t + "`r`n"
-        $fs = [System.IO.File]::Open($pdLog, 'Append', 'Write', 'Read'); $b = [System.Text.Encoding]::UTF8.GetBytes($line); $fs.Write($b, 0, $b.Length); $fs.Flush($true); $fs.Close()
-        $script:pdLines++
-    } catch { }
-}
-function PdBat {
-    # BAT0 (ACPI\Q2QC0B01\<instance>) Q2qLive: fuel-gauge current / voltage / SOC as context (BAT0 refreshes every 15 s)
-    if (-not $script:pdBatKey -and (Up) -ge $script:pdBatTry + 30) {
-        $script:pdBatTry = (Up)
-        try { $e = $hk.OpenSubKey('SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B01'); if ($e) { foreach ($n in $e.GetSubKeyNames()) { $p = "SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B01\$n\Device Parameters\Q2qLive"; $t = $hk.OpenSubKey($p); if ($t) { $t.Close(); $script:pdBatKey = $p; break } } ; $e.Close() } } catch { }
-    }
-    if (-not $script:pdBatKey) { return 'bat=-' }
-    try {
-        $k = $hk.OpenSubKey($script:pdBatKey); if (-not $k) { return 'bat=-' }
-        $cur = $k.GetValue('FgCurrent_mA'); $mv = $k.GetValue('FgVcell_mV'); $soc = $k.GetValue('FgSoc_0p1pct'); $ps = $k.GetValue('PowerState'); $k.Close()
-        return ('bat cur={0}mA vcell={1}mV soc={2} ps={3}' -f $(if ($null -ne $cur) { [int]$cur } else { '-' }), $mv, $soc, $ps)
-    } catch { return 'bat=-' }
-}
-function PdLog {
-    if ($pdOff) { return }
-    try {
-        $k = $hk.OpenSubKey($liveKey)
-        if (-not $k) { if ($script:pdLastState -ne 'absent') { $script:pdLastState = 'absent'; PdWrite 'pd Q2qLive absent (q2qbatt VBS0 not running)' }; $script:pdActive = $false; return }
-        # cheap per poll: raw values only (no formatting, no function calls); formatted only when a line is written
-        $sv = foreach ($n in $pdState) { $k.GetValue($n) }
-        $cv = foreach ($n in $pdCount) { $k.GetValue($n) }
-        $s = $sv -join ','; $c = $cv -join ','
-        $script:pdActive = (($null -ne $sv[0] -and $sv[0] -ne 0) -or $sv[2] -eq 1 -or $sv[3] -eq 1)   # CcStat, OtgOn, Chgin
-        if ($s -eq $script:pdLastState -and ($c -eq $script:pdLastCount -or (Up) -lt $script:pdCountAt + 5)) { $k.Close(); return }
-        $fs = (($pdState | ForEach-Object { PdFmt $k $_ }) -join ' '); $fc = (($pdCount | ForEach-Object { PdFmt $k $_ }) -join ' ')
-        $ctx = (PdFmt $k 'ChgInt') + ' ' + (PdFmt $k 'Soc_pct')
-        $k.Close()
-        $first = ($null -eq $script:pdLastState -or $script:pdLastState -eq 'absent')
-        $why = ''
-        if ($s -ne $script:pdLastState) { $why = $(if ($first) { 'pd snapshot' } else { 'pd change' }) }
-        elseif ($c -ne $script:pdLastCount -and (Up) -ge $script:pdCountAt + 5) { $why = 'pd counters' }
-        if ($why) {
-            PdWrite "$why | $fs | $fc | $ctx | $(PdBat)"
-            $script:pdLastState = $s; $script:pdLastCount = $c; $script:pdCountAt = (Up)
-        }
-    } catch { }
-}
-function PdWait($sec) {
-    # sleep $sec seconds, logging Q2qLive changes meanwhile (0.5 s steps while something is on the port, 1 s otherwise)
-    $end = (Up) + $sec
-    while ((Up) -lt $end) { PdLog; Start-Sleep -Milliseconds $(if ($script:pdActive) { 500 } else { 1000 }) }
-}
-function PdOnly($why) {
-    # the DP part does nothing in this boot: keep only the change log (until the kill switch)
-    Note "$why; pdlog continues"
-    if ($pdOff) { exit 0 }
-    while (-not (Test-Path -LiteralPath (Join-Path $dir 'disabled'))) { PdWait 5 }
-    exit 0
-}
-
-# ---- one instance per boot; kill switch; only with the external child and a known DpxIn reader ----
-$mx = New-Object System.Threading.Mutex($false, 'Global\Q2qDpxDaily')
-$own = $false
-try { $own = $mx.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $own = $true }
-if (-not $own) { exit 0 }
-if (Test-Path -LiteralPath (Join-Path $dir 'disabled')) { Note 'kill switch present: nothing done'; exit 0 }
-$child = RegV $pkPath 'DpxChild'; $trial = RegV $pkPath 'DpxTrial'
-$kmd = FH (Join-Path $env:windir 'Q2qBaseline\20261122T211406283628Z\Q2qA660Pnp.sys')
-$lv0 = "AltMode=$(RegV $liveKey 'AltMode') Ini=$(RegV $liveKey 'Ini') AltOff=$(RegV 'SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B02\1\Device Parameters' 'Q2qAltOff')"
-Note "start: DpxChild=[$child] DpxTrial=[$trial] kmd=$(if ($kmd.Length -ge 8) { $kmd.Substring(0, 8) } else { $kmd }) q2qbatt $lv0 pdlog=$(if ($pdOff) { 'off' } else { 'on' })"
-PdLog
-if ($child -ne 2) { PdOnly 'DpxChild is not 2: the KMD has no external child in this boot; nothing done' }
-if ($null -ne $trial -and $trial -ne 0) { PdOnly 'DpxTrial is set: a DP trial thread owns the DP in this boot; nothing done' }
-if ($KmdOk -notcontains $kmd) { PdOnly 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2 / h4r6cv / h4r6cv2): nothing done' }
-
-# ---- the volatile DpxIn key. A DpxIn that is persistent (left by an old trial) is refused: DpxRails must never survive a boot ----
-function DpxInSet($name, [int]$value) {
-    try {
-        $pk = $hk.OpenSubKey($pkPath, $true)
-        $ik = $pk.CreateSubKey('DpxIn', [Microsoft.Win32.RegistryKeyPermissionCheck]::Default, [Microsoft.Win32.RegistryOptions]::Volatile)
-        $persistent = $false
-        try { $t = $ik.CreateSubKey('q2qvolprobe', [Microsoft.Win32.RegistryKeyPermissionCheck]::Default, [Microsoft.Win32.RegistryOptions]::None); $t.Close(); $ik.DeleteSubKey('q2qvolprobe', $false); $persistent = $true } catch { }
-        if ($persistent) { $ik.Close(); $pk.Close(); Note "GUARD Parameters\DpxIn is a PERSISTENT key: $name not written (remove it offline)"; return $false }
-        $ik.SetValue($name, $value, [Microsoft.Win32.RegistryValueKind]::DWord); $ik.Close(); $pk.Close()
-        return $true
-    } catch { Note ("DpxIn $name not written: " + $_.Exception.Message); return $false }
-}
-
-# ---- 1. rails (read only: qcspmi read IOCTL through q2ql1probe; no MMIO, no SPMI write) ----
-function SpmiGate {
-    $svc = Get-Service qcspmi -ErrorAction SilentlyContinue
-    if (-not $svc -or $svc.Status -ne 'Running') { return 'qcspmi not running' }
-    $img = RegV 'SYSTEM\CurrentControlSet\Services\qcspmi' 'ImagePath'
-    $img = ($img -replace '^\\SystemRoot\\', "$env:SystemRoot\") -replace '^\\\?\?\\', ''
-    if ($img -notmatch '^[A-Za-z]:') { $img = Join-Path $env:SystemRoot $img }
-    if ((FH $img) -ne $AuditedSpmi) { return "qcspmi $img is not the audited binary" }
-    return ''
-}
-function XhciPower {
-    # DEVPKEY_Device_PowerData bytes 4-7 = most recent D-state (1 = D0, 4 = D3); '' when unknown
-    try {
-        $x = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_.InstanceId -like 'ACPI\PNP0D10\*' })
-        if (-not $x.Count) { return 'none' }
-        $raw = @((Get-PnpDeviceProperty -InstanceId $x[0].InstanceId -KeyName 'DEVPKEY_Device_PowerData' -ErrorAction Stop).Data)
-        if ($raw.Count -ge 8) { return 'D' + ([int]$raw[4] - 1) }
-    } catch { }
-    return ''
-}
-function Rails($ldo) {
-    # LDO records of slave 1 (28 bytes: ppid, type, subtype, pad, 3 samples of 8): record 0 = L1 (ppid 0xC1), record 5 = L6 (0xC6);
-    # sample 0 = ok, STATUS1 (bit 7 READY), VSET lo, hi, mode, EN_CTL (bit 7). L1 912-920 mV and L6 1200-1208 mV, both READY.
-    if (-not $ldo -or $ldo.Length -lt 168) { return @{ Ok = $false; Text = 'no Ldo value' } }
-    $r = foreach ($i in 0, 5) { $o = $i * 28; [pscustomobject]@{ Ppid = [int]$ldo[$o]; Ok = [int]$ldo[$o + 4]; Ready = ([int]$ldo[$o + 5] -shr 7); Mv = ([int]$ldo[$o + 6] -bor ([int]$ldo[$o + 7] -shl 8)); En = ([int]$ldo[$o + 9] -shr 7) } }
-    $l1 = $r[0]; $l6 = $r[1]
-    $ok = ($l1.Ppid -eq 0xC1 -and $l1.Ok -eq 1 -and $l1.Ready -eq 1 -and $l1.Mv -ge 912 -and $l1.Mv -le 920 -and $l6.Ppid -eq 0xC6 -and $l6.Ok -eq 1 -and $l6.Ready -eq 1 -and $l6.Mv -ge 1200 -and $l6.Mv -le 1208)
-    return @{ Ok = $ok; Text = ('L1 ppid=0x{0:X2} ok={1} READY={2} EN={3} {4} mV | L6 ppid=0x{5:X2} ok={6} READY={7} EN={8} {9} mV' -f $l1.Ppid, $l1.Ok, $l1.Ready, $l1.En, $l1.Mv, $l6.Ppid, $l6.Ok, $l6.Ready, $l6.En, $l6.Mv) }
-}
-function ProbeOnce {
-    $sys = Join-Path $dir 'q2ql1probe.sys'
-    if ((FH $sys) -ne $ProbeSha) { return @{ Ok = $false; Text = 'probe hash mismatch'; Final = $true } }
-    $old = RegV 'SYSTEM\CurrentControlSet\Services\Q2qL1Probe' 'ImagePath'
-    if ($null -ne $old) {
-        # a key left by an interrupted run of this script (same binary path) is removed; any other user of the name is left alone
-        if ($old -notlike ('*' + $sys)) { return @{ Ok = $false; Text = "service Q2qL1Probe exists with another binary ($old)"; Final = $false } }
-        $null = & sc.exe stop Q2qL1Probe 2>&1; $null = & sc.exe delete Q2qL1Probe 2>&1
-        return @{ Ok = $false; Text = 'stale Q2qL1Probe service of this script removed; next try later'; Final = $false }
-    }
-    $c = (& sc.exe create Q2qL1Probe type= kernel start= demand error= ignore binPath= "$sys" 2>&1 | Out-String) -replace '\s+', ' '
-    if ($LASTEXITCODE -ne 0) { return @{ Ok = $false; Text = "sc create: $c"; Final = $false } }
-    $res = @{ Ok = $false; Text = 'no Dump key'; Final = $false }
-    try {
-        $null = & sc.exe start Q2qL1Probe 2>&1
-        $k = $hk.OpenSubKey('SYSTEM\CurrentControlSet\Services\Q2qL1Probe\Dump')
-        if ($k) {
-            $os = [uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$k.GetValue('OpenStatus', 0)), 0))
-            $res = Rails ([byte[]]$k.GetValue('Ldo')); $k.Close()
-            $res.Text = ('open 0x{0:X8} ' -f $os) + $res.Text; $res.Final = $false
-        }
-    } finally {
-        $null = & sc.exe stop Q2qL1Probe 2>&1
-        $null = & sc.exe delete Q2qL1Probe 2>&1
-    }
-    return $res
-}
-$railsOk = $false
-if ((RegV ($pkPath + '\DpxIn') 'DpxRails') -eq 1) { Note 'DpxRails is already 1 in this boot: rails step skipped'; $railsOk = $true }
-$probes = 0; $lastWhy = ''
-while (-not $railsOk -and (Up) -lt $RailsUntil -and $probes -lt 12) {
-    $why = SpmiGate
-    if (-not $why) { $xp = XhciPower; if ($xp -and $xp -ne 'D0') { $why = "xHCI $xp (L1 is voted in D0 only)" } }
-    if ($why) { if ($why -ne $lastWhy) { Note "rails: waiting ($why)"; $lastWhy = $why }; PdWait 10; continue }
-    $probes++
-    $p = ProbeOnce
-    Note "rails probe $probes ($(XhciPower)): $($p.Text)"
-    if ($p.Ok) { if (DpxInSet 'DpxRails' 1) { $railsOk = $true; Note 'volatile DpxIn DpxRails=1 set: the KMD may read the QMP and run child 2' }; break }
-    if ($p.Final) { break }
-    $lastWhy = ''
-    PdWait 20
-}
-if (-not $railsOk) { PdOnly "rails NOT proven (probes $probes, up $(Up)): DpxRails not set; the KMD stops child 2 before any QMP access; no external video in this boot" }
-
-# ---- 2 + 3. DpxRot and the power request while the external monitor is up ----
-function RotNow {
-    # the CCD database (readable from session 0): the configuration set with the latest Timestamp, 00\00\Rotation 1..4
-    $best = $null; $bt = [int64]-1
-    try {
-        foreach ($cs in (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration' -ErrorAction Stop)) {
-            $t = (Get-ItemProperty $cs.PSPath -ErrorAction SilentlyContinue).Timestamp
-            if ($null -ne $t -and [int64]$t -gt $bt) { $bt = [int64]$t; $best = $cs }
-        }
-    } catch { }
-    $rot = 0
-    if ($best) { $r = (Get-ItemProperty (Join-Path $best.PSPath '00\00') -ErrorAction SilentlyContinue).Rotation; if ($r -ge 1 -and $r -le 4) { $rot = [int]$r - 1 } }
-    return $rot
-}
-$script:awake = $null
-function AwakeType {
-    if ($script:awake) { return $true }
-    try {
-        Add-Type -ErrorAction Stop -TypeDefinition @'
-using System; using System.Runtime.InteropServices;
-public static class Q2qDpxAwake {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct RC { public uint Version; public uint Flags; [MarshalAs(UnmanagedType.LPWStr)] public string Simple; }
-  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr PowerCreateRequest(ref RC c);
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool PowerSetRequest(IntPtr h, int t);
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool PowerClearRequest(IntPtr h, int t);
-  [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);
-  public static IntPtr H = IntPtr.Zero;
-  public static string Hold() {
-    if (H == IntPtr.Zero) {
-      RC c = new RC(); c.Version = 0; c.Flags = 1; c.Simple = "q2q dpxdaily: external DP monitor connected";
-      H = PowerCreateRequest(ref c);
-      if (H == new IntPtr(-1)) { H = IntPtr.Zero; return "PowerCreateRequest failed " + Marshal.GetLastWin32Error(); }
-    }
-    return "display=" + PowerSetRequest(H, 0) + " system=" + PowerSetRequest(H, 1) + " execution=" + PowerSetRequest(H, 3) + " es=0x" + SetThreadExecutionState(0x80000003u).ToString("X");
-  }
-  public static string Release() {
-    if (H == IntPtr.Zero) return "no request";
-    return "display=" + PowerClearRequest(H, 0) + " system=" + PowerClearRequest(H, 1) + " execution=" + PowerClearRequest(H, 3) + " es=0x" + SetThreadExecutionState(0x80000000u).ToString("X");
-  }
-}
-'@
-        $script:awake = $true
-    } catch { Note ('power request type failed: ' + $_.Exception.Message); $script:awake = $false }
-    return $script:awake
-}
-$rotSent = $null; $nextRot = 0; $up = $false; $holding = $false; $refreshAt = 0
-Note 'watching Q2qLive for the external monitor (AltState 8 + AltHpd 1)'
-while ($true) {
-    if (Test-Path -LiteralPath (Join-Path $dir 'disabled')) { if ($holding) { $null = [Q2qDpxAwake]::Release() }; Note 'kill switch written: stop'; exit 0 }
-    $st = RegV $liveKey 'AltState'; $hpd = RegV $liveKey 'AltHpd'
-    $now = ($st -eq 8 -and $hpd -eq 1)
-    if ($now -ne $up) {
-        $up = $now; $nextRot = 0
-        $o = RegV ($pkPath + '\DpxOut') 'ExtConnects'
-        if ($up) {
-            $h = 'not available'
-            if (AwakeType) { $h = [Q2qDpxAwake]::Hold(); $holding = $true; $refreshAt = (Up) + 30 }
-            Note "external monitor UP (AltPin=$(RegV $liveKey 'AltPin') ExtConnects=$o): power request $h"
-        } else {
-            $h = if ($holding) { [Q2qDpxAwake]::Release() } else { 'none held' }
-            $holding = $false
-            Note "external monitor DOWN (AltState=$st AltHpd=$hpd ExtConnects=$o): power request released $h"
-        }
-    }
-    if ($holding -and (Up) -ge $refreshAt) { $refreshAt = (Up) + 30; try { $null = [Q2qDpxAwake]::SetThreadExecutionState([uint32]2147483651) } catch { } }
-    if ($up -and (Up) -ge $nextRot) {
-        $nextRot = (Up) + 2
-        $rn = RotNow
-        if ($rn -ne $rotSent) { if (DpxInSet 'DpxRot' $rn) { Note "DpxRot $rotSent -> $rn"; $rotSent = $rn } }
-    }
-    PdWait 2   # was Start-Sleep 2: same 2 s cadence for the monitor / rotation checks, Q2qLive changes logged meanwhile
-}
+# q2qdpxdaily (2026-12-03, kit build/q2q-usbcvideo-kit-daily1-20261203, scripts/build_q2q_usbcvideo_kit_daily1.py): the DAILY
+# runtime half of the USB-C DisplayPort output (DP alt mode -> external monitor as VidPN child 2 of the KMD wddm136port_h4r6).
+# Runs at every boot as SYSTEM (scheduled task q2q\DpxDaily, boot trigger) from C:\Windows\Q2qDpxDaily. It replaces the runtime
+# part of the trial hooks pdl15-pdl22 (hook-pdl22/pdl22.ps1) and nothing else:
+#  1. rails: PM8350 L1 / L6 read with the read-only probe q2ql1probe.sys (cc1848f7: qcspmi read IOCTL only, the l1p1 method; the
+#     audited qcspmi 214f60fb must be the running driver). Only when both are READY in range is the VOLATILE
+#     Services\Q2qA660Pnp\Parameters\DpxIn\DpxRails = 1 set. Without it the KMD poll thread stops before its first QMP read
+#     (rail L1 off = no QMP access). Retried while the xHCI is in D0 until up 600 s (the KMD waits about 600 s for DpxRails);
+#     never proven -> logged, the script ends, no external video in this boot (inner and cover displays unaffected).
+#  2. DpxRot: the inner panel orientation (CCD set with the latest Timestamp, 00\00 Rotation 1..4 -> 0..3) in the volatile DpxIn,
+#     on change, every 2 s while the external monitor is up (the KMD reads it only for the clone flips, every 250 ms, and
+#     re-applies a changed value by itself); nothing is read while no external monitor is up.
+#  3. power: while the external monitor is up (Q2qLive AltState 8 and AltHpd 1, the KMD's own HPD test) a power request
+#     (display, system, execution) keeps the phone out of modern standby (pdl11: Idle Timeout standby with the DP link up; resume
+#     with the link up is untested). Released at the unplug. No keep-awake without an external monitor.
+# Not done here: alt mode (q2qbatt 0.3.11 starts the PD init + alt mode at load, off only with Device Parameters\Q2qAltOff = 1;
+# Q2qAltMode and the volatile Q2qAltTrial of the hooks are no longer read), DpxChild (persistent, set offline), any watchdog,
+# TWRP staging or restart. Kill switch: C:\Windows\Q2qDpxDaily\disabled (the revert writes it).
+# Log: C:\Windows\Q2qDpxDaily\log\dpxdaily.log, state changes only, rotated at 128 KiB (dpxdaily.1.log).
+# 2026-12-06 ev1 (scripts/derive/make_dpxdaily_ev1.py): waits on a change notification of the Q2qLive key (q2qbatt >= 0.3.19
+#     writes it only on a change) instead of 0.5 / 1 / 2 s sleeps; idle without an external monitor: up to 30 s per wait.
+# 2026-12-04 (pdlog): 4. a persistent, READ-ONLY log of every USB-C / PD / alt-mode / charger state CHANGE seen in q2qbatt's
+#     volatile Q2qLive (VBS0, + BAT0 current/voltage as context): C:\Windows\Q2qDpxDaily\log\pdlog.log, rotated at 512 KiB
+#     (pdlog.1.log). Polled every 0.5 s while something is on the USB-C port, 1 s otherwise; a line only when a state field
+#     changes; pure counter changes (latched charger interrupts, bus errors) at most one line per 5 s. Runs in every path of
+#     this script except the mutex and the kill switch (also while waiting for the rails and when the DP part does nothing).
+#     Own kill switch: C:\Windows\Q2qDpxDaily\pdlog-disabled. Reads registry only; writes nothing but its log.
+$ErrorActionPreference = 'Continue'
+$dir = $PSScriptRoot
+$logDir = Join-Path $dir 'log'
+$log = Join-Path $logDir 'dpxdaily.log'
+$KmdOk = @('F1077F64F37AEA3D23A92D1E1C5F775A0FA08B74B7F7CDB43DDC742132226601',   # h4r6: reads DpxIn\DpxRails (wait) and DpxRot (clone)
+           'D5F87FF029E32F18FAFF36E4E8AEF7A08CB924306D5DC242B7551D1C6620BA77',   # h4r6ab (2026-12-03): h4r6 + animation boost, same DpxIn contract
+           '76724CC2EF57930CEA60D12DA76CAC71BFDCF4D77553CC10CF5D80B108989000',   # h4r6it2 (2026-12-03): h4r6ab + idle tick, same DpxIn contract
+           '6C0623E6D97A2D125A484B5AE3A7DFD7E97D87186B3CED6760E9E1AA26390F25',   # h4r6cv (2026-12-06): h4r6it2 + fold poll / Live key / Q2qFoldKeep, same DpxIn contract
+           '7BBDF2C80631F7126634AFCB5F486EAA2E370B40EAAC84C9C5E35EF06C128086')   # h4r6cv2 (2026-12-06): h4r6cv + cover brightness owned by q2qfold folded, same DpxIn contract
+$ProbeSha = 'CC1848F7B26980EA2277E62E9F7A434147937B91FCC89191A06B02EC13D38361'
+$AuditedSpmi = '214F60FB300BE751F708A11A954248680B1CA5A644D449648A29568BF521D888'
+$RailsUntil = 600
+$pkPath = 'SYSTEM\CurrentControlSet\Services\Q2qA660Pnp\Parameters'
+$liveKey = 'SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B02\1\Device Parameters\Q2qLive'
+$hk = [Microsoft.Win32.Registry]::LocalMachine
+function Up { [math]::Round([uint32][Environment]::TickCount / 1000.0, 1) }
+function Note($t) {
+    try {
+        if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Force $logDir | Out-Null }
+        if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 131072) { Move-Item -LiteralPath $log -Destination (Join-Path $logDir 'dpxdaily.1.log') -Force }
+        $line = (Get-Date -Format o) + ' up ' + (Up) + ' ' + $t + "`r`n"
+        $fs = [System.IO.File]::Open($log, 'Append', 'Write', 'Read'); $b = [System.Text.Encoding]::UTF8.GetBytes($line); $fs.Write($b, 0, $b.Length); $fs.Flush($true); $fs.Close()
+    } catch { }
+}
+function FH($p) { if (Test-Path -LiteralPath $p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash } else { 'missing' } }
+function RegV($path, $name) { try { $k = $hk.OpenSubKey($path); if (-not $k) { return $null }; $v = $k.GetValue($name); $k.Close(); return $v } catch { return $null } }
+# ev1 (2026-12-06): wait for a change of q2qbatt's Q2qLive (written only on a change since q2qbatt 0.3.19) instead of sleeping
+$script:evOk = $false
+try {
+    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Threading;
+public static class Q2qLiveWait {
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int RegOpenKeyEx(UIntPtr k, string s, int o, int sam, out UIntPtr r);
+  [DllImport("advapi32.dll")] static extern int RegNotifyChangeKeyValue(UIntPtr k, bool sub, int filter, IntPtr ev, bool async);
+  [DllImport("advapi32.dll")] static extern int RegCloseKey(UIntPtr k);
+  static UIntPtr K = UIntPtr.Zero; static AutoResetEvent E = new AutoResetEvent(false); static bool Armed;
+  public static int Fails;
+  static void Drop() { if (K != UIntPtr.Zero) RegCloseKey(K); K = UIntPtr.Zero; Armed = false; Fails++; }
+  // 1 = the key changed, 0 = timeout, -1 = no notification possible (the caller sleeps instead)
+  public static int Wait(string sub, int ms) {
+    if (ms <= 0) return 0;
+    if (K == UIntPtr.Zero && RegOpenKeyEx(new UIntPtr(0x80000002u), sub, 0, 0x20019, out K) != 0) { K = UIntPtr.Zero; Fails++; return -1; }
+    if (!Armed) {
+      if (RegNotifyChangeKeyValue(K, false, 4, E.SafeWaitHandle.DangerousGetHandle(), true) != 0) { Drop(); return -1; }
+      Armed = true;
+    }
+    if (!E.WaitOne(ms)) return 0;
+    Armed = false;
+    return 1;
+  }
+}
+'@
+    $script:evOk = $true
+} catch { }
+
+# ---- 4. pdlog: persistent change log of q2qbatt's Q2qLive (read only) ----
+$pdLog = Join-Path $logDir 'pdlog.log'
+$pdOff = Test-Path -LiteralPath (Join-Path $dir 'pdlog-disabled')
+# state fields (any change = a line); register values printed in hex
+$pdState = @('CcStat', 'CcStatus0', 'OtgOn', 'Chgin', 'ChgIntOk', 'Cnfg00', 'Cnfg02', 'Cnfg09', 'Dtls00', 'Dtls02', 'BcStatus',
+             'PdStatus0', 'PdStatus1', 'PdMsgHist', 'SinkDfp', 'SinkIdN', 'AltState', 'AltErr', 'AltHpd', 'AltPin', 'AltKeep',
+             'HrCount', 'OtgHi', 'IlimOurs', 'IlimHub', 'IlimSet', 'IlimRestore', 'VbusOnCount', 'VbusOffCount', 'OffReason',
+             'OnTries', 'RecoverCount', 'ComUsbTx', 'ChgIntAcc')
+$pdHex = @('CcStatus0', 'ChgIntOk', 'Cnfg00', 'Cnfg02', 'Cnfg09', 'Dtls00', 'Dtls02', 'BcStatus', 'PdStatus0', 'PdStatus1', 'PdMsgHist', 'ChgIntAcc', 'ChgInt')
+# counters (change alone = at most one line per 5 s)
+$pdCount = @('ChgIntN', 'BypIN', 'ChginIN', 'AiclIN', 'BypDtlsPolls', 'Errors')
+$script:pdLastState = $null; $script:pdLastCount = $null; $script:pdCountAt = 0.0; $script:pdActive = $false
+$script:pdBatKey = $null; $script:pdBatTry = -100.0; $script:pdLines = 0
+function PdU32($v) { if ($null -eq $v) { return $null }; return [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$v), 0) }
+function PdFmt($k, $name) {
+    $v = $null; try { $v = $k.GetValue($name) } catch { }
+    if ($null -eq $v) { return "$name=-" }
+    $u = PdU32 $v
+    if ($u -eq 4294967295) { return "$name=FAIL" }
+    if ($pdHex -contains $name) { return ('{0}=0x{1:X2}' -f $name, $u) }
+    return "$name=$u"
+}
+function PdWrite($t) {
+    try {
+        if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Force $logDir | Out-Null }
+        if ((Test-Path -LiteralPath $pdLog) -and (Get-Item -LiteralPath $pdLog).Length -gt 524288) { Move-Item -LiteralPath $pdLog -Destination (Join-Path $logDir 'pdlog.1.log') -Force }
+        $line = (Get-Date -Format o) + ' up ' + (Up) + ' ' + $t + "`r`n"
+        $fs = [System.IO.File]::Open($pdLog, 'Append', 'Write', 'Read'); $b = [System.Text.Encoding]::UTF8.GetBytes($line); $fs.Write($b, 0, $b.Length); $fs.Flush($true); $fs.Close()
+        $script:pdLines++
+    } catch { }
+}
+function PdBat {
+    # BAT0 (ACPI\Q2QC0B01\<instance>) Q2qLive: fuel-gauge current / voltage / SOC as context (BAT0 refreshes every 15 s)
+    if (-not $script:pdBatKey -and (Up) -ge $script:pdBatTry + 30) {
+        $script:pdBatTry = (Up)
+        try { $e = $hk.OpenSubKey('SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B01'); if ($e) { foreach ($n in $e.GetSubKeyNames()) { $p = "SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B01\$n\Device Parameters\Q2qLive"; $t = $hk.OpenSubKey($p); if ($t) { $t.Close(); $script:pdBatKey = $p; break } } ; $e.Close() } } catch { }
+    }
+    if (-not $script:pdBatKey) { return 'bat=-' }
+    try {
+        $k = $hk.OpenSubKey($script:pdBatKey); if (-not $k) { return 'bat=-' }
+        $cur = $k.GetValue('FgCurrent_mA'); $mv = $k.GetValue('FgVcell_mV'); $soc = $k.GetValue('FgSoc_0p1pct'); $ps = $k.GetValue('PowerState'); $k.Close()
+        return ('bat cur={0}mA vcell={1}mV soc={2} ps={3}' -f $(if ($null -ne $cur) { [int]$cur } else { '-' }), $mv, $soc, $ps)
+    } catch { return 'bat=-' }
+}
+function PdLog {
+    if ($pdOff) { return }
+    try {
+        $k = $hk.OpenSubKey($liveKey)
+        if (-not $k) { if ($script:pdLastState -ne 'absent') { $script:pdLastState = 'absent'; PdWrite 'pd Q2qLive absent (q2qbatt VBS0 not running)' }; $script:pdActive = $false; return }
+        # cheap per poll: raw values only (no formatting, no function calls); formatted only when a line is written
+        $sv = foreach ($n in $pdState) { $k.GetValue($n) }
+        $cv = foreach ($n in $pdCount) { $k.GetValue($n) }
+        $s = $sv -join ','; $c = $cv -join ','
+        $script:pdActive = (($null -ne $sv[0] -and $sv[0] -ne 0) -or $sv[2] -eq 1 -or $sv[3] -eq 1)   # CcStat, OtgOn, Chgin
+        if ($s -eq $script:pdLastState -and ($c -eq $script:pdLastCount -or (Up) -lt $script:pdCountAt + 5)) { $k.Close(); return }
+        $fs = (($pdState | ForEach-Object { PdFmt $k $_ }) -join ' '); $fc = (($pdCount | ForEach-Object { PdFmt $k $_ }) -join ' ')
+        $ctx = (PdFmt $k 'ChgInt') + ' ' + (PdFmt $k 'Soc_pct')
+        $k.Close()
+        $first = ($null -eq $script:pdLastState -or $script:pdLastState -eq 'absent')
+        $why = ''
+        if ($s -ne $script:pdLastState) { $why = $(if ($first) { 'pd snapshot' } else { 'pd change' }) }
+        elseif ($c -ne $script:pdLastCount -and (Up) -ge $script:pdCountAt + 5) { $why = 'pd counters' }
+        if ($why) {
+            PdWrite "$why | $fs | $fc | $ctx | $(PdBat)"
+            $script:pdLastState = $s; $script:pdLastCount = $c; $script:pdCountAt = (Up)
+        }
+    } catch { }
+}
+function PdWait($sec, $wake) {
+    # sleep $sec seconds, logging Q2qLive changes meanwhile; ev1: woken by a change of the key (fallback: 0.5 / 1 s steps);
+    # with $wake, return right after the first change (the caller re-checks the monitor state)
+    $end = (Up) + $sec
+    while ((Up) -lt $end) {
+        PdLog
+        $r = -1
+        if ($script:evOk) { $r = [Q2qLiveWait]::Wait($liveKey, [int][math]::Max(0, [math]::Min(30000, ($end - (Up)) * 1000))) }
+        if ($r -lt 0) { Start-Sleep -Milliseconds $(if ($script:pdActive) { 500 } else { 1000 }) }
+        elseif ($r -eq 1) { if ($script:pdActive) { Start-Sleep -Milliseconds 100 }; if ($wake) { PdLog; return } }
+    }
+}
+function PdOnly($why) {
+    # the DP part does nothing in this boot: keep only the change log (until the kill switch)
+    Note "$why; pdlog continues"
+    if ($pdOff) { exit 0 }
+    while (-not (Test-Path -LiteralPath (Join-Path $dir 'disabled'))) { PdWait 5 }
+    exit 0
+}
+
+# ---- one instance per boot; kill switch; only with the external child and a known DpxIn reader ----
+$mx = New-Object System.Threading.Mutex($false, 'Global\Q2qDpxDaily')
+$own = $false
+try { $own = $mx.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $own = $true }
+if (-not $own) { exit 0 }
+if (Test-Path -LiteralPath (Join-Path $dir 'disabled')) { Note 'kill switch present: nothing done'; exit 0 }
+$child = RegV $pkPath 'DpxChild'; $trial = RegV $pkPath 'DpxTrial'
+$kmd = FH (Join-Path $env:windir 'Q2qBaseline\20261122T211406283628Z\Q2qA660Pnp.sys')
+$lv0 = "AltMode=$(RegV $liveKey 'AltMode') Ini=$(RegV $liveKey 'Ini') AltOff=$(RegV 'SYSTEM\CurrentControlSet\Enum\ACPI\Q2QC0B02\1\Device Parameters' 'Q2qAltOff')"
+Note "start: DpxChild=[$child] DpxTrial=[$trial] kmd=$(if ($kmd.Length -ge 8) { $kmd.Substring(0, 8) } else { $kmd }) q2qbatt $lv0 pdlog=$(if ($pdOff) { 'off' } else { 'on' })"
+PdLog
+if ($child -ne 2) { PdOnly 'DpxChild is not 2: the KMD has no external child in this boot; nothing done' }
+if ($null -ne $trial -and $trial -ne 0) { PdOnly 'DpxTrial is set: a DP trial thread owns the DP in this boot; nothing done' }
+if ($KmdOk -notcontains $kmd) { PdOnly 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2 / h4r6cv / h4r6cv2): nothing done' }
+
+# ---- the volatile DpxIn key. A DpxIn that is persistent (left by an old trial) is refused: DpxRails must never survive a boot ----
+function DpxInSet($name, [int]$value) {
+    try {
+        $pk = $hk.OpenSubKey($pkPath, $true)
+        $ik = $pk.CreateSubKey('DpxIn', [Microsoft.Win32.RegistryKeyPermissionCheck]::Default, [Microsoft.Win32.RegistryOptions]::Volatile)
+        $persistent = $false
+        try { $t = $ik.CreateSubKey('q2qvolprobe', [Microsoft.Win32.RegistryKeyPermissionCheck]::Default, [Microsoft.Win32.RegistryOptions]::None); $t.Close(); $ik.DeleteSubKey('q2qvolprobe', $false); $persistent = $true } catch { }
+        if ($persistent) { $ik.Close(); $pk.Close(); Note "GUARD Parameters\DpxIn is a PERSISTENT key: $name not written (remove it offline)"; return $false }
+        $ik.SetValue($name, $value, [Microsoft.Win32.RegistryValueKind]::DWord); $ik.Close(); $pk.Close()
+        return $true
+    } catch { Note ("DpxIn $name not written: " + $_.Exception.Message); return $false }
+}
+
+# ---- 1. rails (read only: qcspmi read IOCTL through q2ql1probe; no MMIO, no SPMI write) ----
+function SpmiGate {
+    $svc = Get-Service qcspmi -ErrorAction SilentlyContinue
+    if (-not $svc -or $svc.Status -ne 'Running') { return 'qcspmi not running' }
+    $img = RegV 'SYSTEM\CurrentControlSet\Services\qcspmi' 'ImagePath'
+    $img = ($img -replace '^\\SystemRoot\\', "$env:SystemRoot\") -replace '^\\\?\?\\', ''
+    if ($img -notmatch '^[A-Za-z]:') { $img = Join-Path $env:SystemRoot $img }
+    if ((FH $img) -ne $AuditedSpmi) { return "qcspmi $img is not the audited binary" }
+    return ''
+}
+function XhciPower {
+    # DEVPKEY_Device_PowerData bytes 4-7 = most recent D-state (1 = D0, 4 = D3); '' when unknown
+    try {
+        $x = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_.InstanceId -like 'ACPI\PNP0D10\*' })
+        if (-not $x.Count) { return 'none' }
+        $raw = @((Get-PnpDeviceProperty -InstanceId $x[0].InstanceId -KeyName 'DEVPKEY_Device_PowerData' -ErrorAction Stop).Data)
+        if ($raw.Count -ge 8) { return 'D' + ([int]$raw[4] - 1) }
+    } catch { }
+    return ''
+}
+function Rails($ldo) {
+    # LDO records of slave 1 (28 bytes: ppid, type, subtype, pad, 3 samples of 8): record 0 = L1 (ppid 0xC1), record 5 = L6 (0xC6);
+    # sample 0 = ok, STATUS1 (bit 7 READY), VSET lo, hi, mode, EN_CTL (bit 7). L1 912-920 mV and L6 1200-1208 mV, both READY.
+    if (-not $ldo -or $ldo.Length -lt 168) { return @{ Ok = $false; Text = 'no Ldo value' } }
+    $r = foreach ($i in 0, 5) { $o = $i * 28; [pscustomobject]@{ Ppid = [int]$ldo[$o]; Ok = [int]$ldo[$o + 4]; Ready = ([int]$ldo[$o + 5] -shr 7); Mv = ([int]$ldo[$o + 6] -bor ([int]$ldo[$o + 7] -shl 8)); En = ([int]$ldo[$o + 9] -shr 7) } }
+    $l1 = $r[0]; $l6 = $r[1]
+    $ok = ($l1.Ppid -eq 0xC1 -and $l1.Ok -eq 1 -and $l1.Ready -eq 1 -and $l1.Mv -ge 912 -and $l1.Mv -le 920 -and $l6.Ppid -eq 0xC6 -and $l6.Ok -eq 1 -and $l6.Ready -eq 1 -and $l6.Mv -ge 1200 -and $l6.Mv -le 1208)
+    return @{ Ok = $ok; Text = ('L1 ppid=0x{0:X2} ok={1} READY={2} EN={3} {4} mV | L6 ppid=0x{5:X2} ok={6} READY={7} EN={8} {9} mV' -f $l1.Ppid, $l1.Ok, $l1.Ready, $l1.En, $l1.Mv, $l6.Ppid, $l6.Ok, $l6.Ready, $l6.En, $l6.Mv) }
+}
+function ProbeOnce {
+    $sys = Join-Path $dir 'q2ql1probe.sys'
+    if ((FH $sys) -ne $ProbeSha) { return @{ Ok = $false; Text = 'probe hash mismatch'; Final = $true } }
+    $old = RegV 'SYSTEM\CurrentControlSet\Services\Q2qL1Probe' 'ImagePath'
+    if ($null -ne $old) {
+        # a key left by an interrupted run of this script (same binary path) is removed; any other user of the name is left alone
+        if ($old -notlike ('*' + $sys)) { return @{ Ok = $false; Text = "service Q2qL1Probe exists with another binary ($old)"; Final = $false } }
+        $null = & sc.exe stop Q2qL1Probe 2>&1; $null = & sc.exe delete Q2qL1Probe 2>&1
+        return @{ Ok = $false; Text = 'stale Q2qL1Probe service of this script removed; next try later'; Final = $false }
+    }
+    $c = (& sc.exe create Q2qL1Probe type= kernel start= demand error= ignore binPath= "$sys" 2>&1 | Out-String) -replace '\s+', ' '
+    if ($LASTEXITCODE -ne 0) { return @{ Ok = $false; Text = "sc create: $c"; Final = $false } }
+    $res = @{ Ok = $false; Text = 'no Dump key'; Final = $false }
+    try {
+        $null = & sc.exe start Q2qL1Probe 2>&1
+        $k = $hk.OpenSubKey('SYSTEM\CurrentControlSet\Services\Q2qL1Probe\Dump')
+        if ($k) {
+            $os = [uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$k.GetValue('OpenStatus', 0)), 0))
+            $res = Rails ([byte[]]$k.GetValue('Ldo')); $k.Close()
+            $res.Text = ('open 0x{0:X8} ' -f $os) + $res.Text; $res.Final = $false
+        }
+    } finally {
+        $null = & sc.exe stop Q2qL1Probe 2>&1
+        $null = & sc.exe delete Q2qL1Probe 2>&1
+    }
+    return $res
+}
+$railsOk = $false
+if ((RegV ($pkPath + '\DpxIn') 'DpxRails') -eq 1) { Note 'DpxRails is already 1 in this boot: rails step skipped'; $railsOk = $true }
+$probes = 0; $lastWhy = ''
+while (-not $railsOk -and (Up) -lt $RailsUntil -and $probes -lt 12) {
+    $why = SpmiGate
+    if (-not $why) { $xp = XhciPower; if ($xp -and $xp -ne 'D0') { $why = "xHCI $xp (L1 is voted in D0 only)" } }
+    if ($why) { if ($why -ne $lastWhy) { Note "rails: waiting ($why)"; $lastWhy = $why }; PdWait 10; continue }
+    $probes++
+    $p = ProbeOnce
+    Note "rails probe $probes ($(XhciPower)): $($p.Text)"
+    if ($p.Ok) { if (DpxInSet 'DpxRails' 1) { $railsOk = $true; Note 'volatile DpxIn DpxRails=1 set: the KMD may read the QMP and run child 2' }; break }
+    if ($p.Final) { break }
+    $lastWhy = ''
+    PdWait 20
+}
+if (-not $railsOk) { PdOnly "rails NOT proven (probes $probes, up $(Up)): DpxRails not set; the KMD stops child 2 before any QMP access; no external video in this boot" }
+
+# ---- 2 + 3. DpxRot and the power request while the external monitor is up ----
+function RotNow {
+    # the CCD database (readable from session 0): the configuration set with the latest Timestamp, 00\00\Rotation 1..4
+    $best = $null; $bt = [int64]-1
+    try {
+        foreach ($cs in (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration' -ErrorAction Stop)) {
+            $t = (Get-ItemProperty $cs.PSPath -ErrorAction SilentlyContinue).Timestamp
+            if ($null -ne $t -and [int64]$t -gt $bt) { $bt = [int64]$t; $best = $cs }
+        }
+    } catch { }
+    $rot = 0
+    if ($best) { $r = (Get-ItemProperty (Join-Path $best.PSPath '00\00') -ErrorAction SilentlyContinue).Rotation; if ($r -ge 1 -and $r -le 4) { $rot = [int]$r - 1 } }
+    return $rot
+}
+$script:awake = $null
+function AwakeType {
+    if ($script:awake) { return $true }
+    try {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Q2qDpxAwake {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct RC { public uint Version; public uint Flags; [MarshalAs(UnmanagedType.LPWStr)] public string Simple; }
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr PowerCreateRequest(ref RC c);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool PowerSetRequest(IntPtr h, int t);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool PowerClearRequest(IntPtr h, int t);
+  [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);
+  public static IntPtr H = IntPtr.Zero;
+  public static string Hold() {
+    if (H == IntPtr.Zero) {
+      RC c = new RC(); c.Version = 0; c.Flags = 1; c.Simple = "q2q dpxdaily: external DP monitor connected";
+      H = PowerCreateRequest(ref c);
+      if (H == new IntPtr(-1)) { H = IntPtr.Zero; return "PowerCreateRequest failed " + Marshal.GetLastWin32Error(); }
+    }
+    return "display=" + PowerSetRequest(H, 0) + " system=" + PowerSetRequest(H, 1) + " execution=" + PowerSetRequest(H, 3) + " es=0x" + SetThreadExecutionState(0x80000003u).ToString("X");
+  }
+  public static string Release() {
+    if (H == IntPtr.Zero) return "no request";
+    return "display=" + PowerClearRequest(H, 0) + " system=" + PowerClearRequest(H, 1) + " execution=" + PowerClearRequest(H, 3) + " es=0x" + SetThreadExecutionState(0x80000000u).ToString("X");
+  }
+}
+'@
+        $script:awake = $true
+    } catch { Note ('power request type failed: ' + $_.Exception.Message); $script:awake = $false }
+    return $script:awake
+}
+$rotSent = $null; $nextRot = 0; $up = $false; $holding = $false; $refreshAt = 0
+Note 'watching Q2qLive for the external monitor (AltState 8 + AltHpd 1)'
+while ($true) {
+    if (Test-Path -LiteralPath (Join-Path $dir 'disabled')) { if ($holding) { $null = [Q2qDpxAwake]::Release() }; Note 'kill switch written: stop'; exit 0 }
+    $st = RegV $liveKey 'AltState'; $hpd = RegV $liveKey 'AltHpd'
+    $now = ($st -eq 8 -and $hpd -eq 1)
+    if ($now -ne $up) {
+        $up = $now; $nextRot = 0
+        $o = RegV ($pkPath + '\DpxOut') 'ExtConnects'
+        if ($up) {
+            $h = 'not available'
+            if (AwakeType) { $h = [Q2qDpxAwake]::Hold(); $holding = $true; $refreshAt = (Up) + 30 }
+            Note "external monitor UP (AltPin=$(RegV $liveKey 'AltPin') ExtConnects=$o): power request $h"
+        } else {
+            $h = if ($holding) { [Q2qDpxAwake]::Release() } else { 'none held' }
+            $holding = $false
+            Note "external monitor DOWN (AltState=$st AltHpd=$hpd ExtConnects=$o): power request released $h"
+        }
+    }
+    if ($holding -and (Up) -ge $refreshAt) { $refreshAt = (Up) + 30; try { $null = [Q2qDpxAwake]::SetThreadExecutionState([uint32]2147483651) } catch { } }
+    if ($up -and (Up) -ge $nextRot) {
+        $nextRot = (Up) + 2
+        $rn = RotNow
+        if ($rn -ne $rotSent) { if (DpxInSet 'DpxRot' $rn) { Note "DpxRot $rotSent -> $rn"; $rotSent = $rn } }
+    }
+    if ($up) { PdWait 2 } else { PdWait 30 $true }   # ev1: monitor up = 2 s (DpxRot); else woken by any Q2qLive change, 30 s at most
+}
+
 
 # SIG # Begin signature block
 # MIIHVwYJKoZIhvcNAQcCoIIHSDCCB0QCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAUv7euXy/CMTBz
-# EkWEv0lAYrQ66XBjaWxQgS8tYmwd/6CCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBPV29wgBPGiPiZ
+# nAz4KDMmwzJEXWXXPkKB8TQK9LBcn6CCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
 # rUbzsct30wuEMA0GCSqGSIb3DQEBCwUAMDExLzAtBgNVBAMMJlEycVNpZ25pbmdQ
 # cm9iZS0yMDI2MTAxM1QxNzM3NDkwMDIzOTFaMB4XDTI2MTAxMjE0MzAwMloXDTI3
 # MTAxMzE1NDE1MVowMTEvMC0GA1UEAwwmUTJxU2lnbmluZ1Byb2JlLTIwMjYxMDEz
@@ -336,14 +374,14 @@ while ($true) {
 # MTNUMTczNzQ5MDAyMzkxWgIQF6pvE2l13q1G87HLd9MLhDANBglghkgBZQMEAgEF
 # AKCBhDAYBgorBgEEAYI3AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgor
 # BgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3
-# DQEJBDEiBCCiVNNc3XqKOSsyuUgRoRi+YLB7lOWLx0Bn3uU0lP3FJTANBgkqhkiG
-# 9w0BAQEFAASCAYA7malBJRBMjnteQjVSYjCpOdvn6Jxs7Oh+hmplyxBXSH9Gpds+
-# U40yXGPtzAYOzCaZjOAiRrNscLHWMAYr3ZfdWHe5e12wMcrkqc/E0MVB9T+/mgQ1
-# NoeOEGZ7D9lTjuL9iawDL0dz9lCvQwHoC37b8UpLo6ORkiTQLiqCkUavVs3W4DwK
-# c3OgxECR9nE5fdKARDwJecU9UU7GB+OPRoSGC9vCxVjFNM6khS69UtAYdPwlkZYD
-# 4O9oIbv+gI6QHHjjcIjY7D0OLeuWKZjFXCu0/BkbzrX3ITF9ZN9WYgzmICir3asm
-# ZyDEnkn0XFq9mvkmz2fBus5IUOGzfnpBWPNNMZE1LxLzi70cvrcvpMNm57bXPoJi
-# AUnzRXxKGZyPOhQZOWVz5E4LkGnGuhsZuOB7ElJyKkMzOf3RZT0cV0odcCfxNNd/
-# NA9PZGu+aQUbAd2AVhssZgAgKohIQArkxPp1O4rmN+uPpjX3d/VQT+6WkHD4zHKE
-# tmqqBuYVw3//L7o=
+# DQEJBDEiBCC3q1H1yVHltDqGObulwvocBr4qA5UfXlSt+4h2/qKw8DANBgkqhkiG
+# 9w0BAQEFAASCAYCRMoQJCTqT+a8lJMTbB6R7NLJUGGU+kNeVrlOxtxKU1aHl2yQ7
+# V5rG4Ly66n03uZ+nPfVmWyKQeIz/JZRt6LNDloeaZ7rEreLZ+XxbMbkoJQfVISyA
+# XiAVmX/ijCz4zrXz8XfrTe8XukuJV0fav61M8sJ0Bk1HahUFiUERLDyLrh5/oTdT
+# 30/2VTZAuNjbSmeQamh5AmHeZAmEpJlDKAB4G9kc/7UENKsRV2Jq4N4IUJNWMT8g
+# TfCKDpFs721g8lhl7vPuhrQEBK4B2+wSpnI5J4w9ZA6jxC6GQzoMfwO7RNzl3LR8
+# UKDgoBGteSx10uLUu7pbEVba5ybcYMBrOXS8m5eRHkEYcOAJQV//9HNsoCKq567B
+# jVjufvrltKtuiAEmiToD53oDUWrmjhOeEJdKpxzBJ8KXvL3KEXPl5EQ1EXp43RtI
+# ekyqI22oviUxEiZw/5oL3ulqncjNXqKxj8XrO/u64PCGs7CxSVrf6cAimlXShUmm
+# L9UFDArkvaOupMg=
 # SIG # End signature block
