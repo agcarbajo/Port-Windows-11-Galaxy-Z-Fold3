@@ -39,7 +39,7 @@ Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md
 | --- | :---: | --- |
 | Acelerómetro / giroscopio | ✅ | Rotación automática de la pantalla interior |
 | Magnetómetro / brújula | ⚠️ | Da lecturas; sin calibrar |
-| Luz ambiente | ⚠️ | El brillo automático de la interior funciona; el sensor de la exterior aún no se lee |
+| Luz ambiente | ✅ | Brillo automático con el sensor de cada lado: abierto, la interior con el suyo (Windows); cerrado, la exterior con el suyo (q2qfold). Necesita el qcSensors parcheado (`drivers/tools/make_qcsensors_q2q.py`) |
 | Proximidad | ✅ | |
 | Ángulo de bisagra | ❌ | El concentrador de sensores no lo publica |
 | Barómetro | ❌ | |

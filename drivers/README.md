@@ -17,6 +17,7 @@ Driver set for Windows 11 ARM64 on the Galaxy Z Fold3 (`q2q`, SM-F926B).
 | `inf/` | INFs of the q2q packages for the modem / IPA path (`q2qipa`, `q2qrfsfile`, `q2qmssdep`) |
 | `tools/Fetch-Dependencies.ps1` | Downloads the BSP, the Wi-Fi package and DriverUpdater (pinned hashes / commits) and generates the PEP |
 | `tools/make_pep_lmh.py` | Patches the BSP `qcpep8350.sys` (three instructions) into the LMH-fixed PEP |
+| `tools/make_qcsensors_q2q.py` | Patches the BSP `qcSensors.dll`: light sensor readings, proximity events and the cover light sensor (second Windows light sensor) |
 | `tools/Install-Drivers.ps1` | Installs everything into the phone's offline Windows partition and applies the q2q defaults |
 | `tools/make_definition.py` | Regenerates `definitions/q2q.xml` from `bsp/` and `components/` |
 
@@ -26,7 +27,7 @@ The GPU user-mode stack (Mesa) is in [`gpu/mesa`](../gpu/mesa); usage: [GPU driv
 
 - Test signing enabled in the Windows BCD on the phone's ESP (`testsigning on`, `nointegritychecks on`).
 - Python 3 and the .NET 8 Desktop Runtime (for DriverUpdater) on the PC.
-- The Windows Driver Kit (`Inf2Cat`, `signtool`) to sign the PEP.
+- The Windows Driver Kit (`Inf2Cat`, `signtool`) to sign the PEP and qcSensors.
 
 ## Installing
 
@@ -45,6 +46,7 @@ $pep = '.\drivers\components\PEP\q2q_pep_lmh'
 signtool sign /fd SHA256 /sha1 $cert.Thumbprint "$pep\qcpep8350.sys"
 Inf2Cat /driver:$pep /os:10_GE_ARM64
 signtool sign /fd SHA256 /sha1 $cert.Thumbprint "$pep\q2q_pep_lmh.cat"
+signtool sign /fd SHA256 /sha1 $cert.Thumbprint '.\drivers\components\Sensors\q2q_qcsensors\qcSensors.dll'
 ```
 
 Then install:
@@ -58,6 +60,8 @@ Besides the drivers, `Install-Drivers.ps1` applies these defaults to the offline
 - `qcppx` (Qualcomm PCIe platform extension) disabled — it crashes Windows on this phone
   (bugcheck 0x9F); PCIe/Wi-Fi is brought up by the UEFI and works without it.
 - `qcpep` service pointed at the LMH-fixed PEP (prevents the 0x133 DPC watchdog).
+- The q2q `qcSensors.dll` (when generated and signed) copied over the BSP one in the DriverStore:
+  ambient light readings, proximity events and the cover-side light sensor.
 - Display scaling 200% for the built-in panel (logon screen, OOBE and every new user). It is
   written offline for the known panel ID and reapplied at the end of OOBE by
   `Windows\Setup\Scripts\SetupComplete.cmd` for whatever panel ID that unit enumerates.

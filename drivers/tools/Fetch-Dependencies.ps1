@@ -9,6 +9,8 @@
     - DriverUpdater (WOA-Project) -> drivers\tools\DriverUpdater
     - LMH-fixed Qualcomm PEP built from the BSP binary by make_pep_lmh.py
       -> drivers\components\PEP\q2q_pep_lmh\qcpep8350.sys (unsigned: sign it, see drivers\README.md)
+    - q2q qcSensors built from the BSP binary by make_qcsensors_q2q.py
+      -> drivers\components\Sensors\q2q_qcsensors\qcSensors.dll (unsigned: sign it, see drivers\README.md)
 
     Every download is verified against a pinned SHA-256 / commit.
 #>
@@ -78,6 +80,15 @@ if (-not (Test-Path $pepSys)) {
     & python (Join-Path $PSScriptRoot 'make_pep_lmh.py') (Join-Path $Bsp.Path 'Drivers\SOC\PowerManagement\qcpep8350.sys') $pepSys
     if ($LASTEXITCODE) { throw 'make_pep_lmh.py failed' }
     Write-Warning "Sign $pepSys and create q2q_pep_lmh.cat before installing (see drivers\README.md)"
+}
+
+# q2q qcSensors (not redistributed: generated from the BSP binary; light sensor fixes and the cover light sensor)
+$qcsDll = Join-Path $Drivers 'components\Sensors\q2q_qcsensors\qcSensors.dll'
+if (-not (Test-Path $qcsDll)) {
+    New-Item -ItemType Directory -Path (Split-Path $qcsDll -Parent) -Force | Out-Null
+    & python (Join-Path $PSScriptRoot 'make_qcsensors_q2q.py') (Join-Path $Bsp.Path 'Drivers\Sensors\SSC\qcSensors.dll') $qcsDll
+    if ($LASTEXITCODE) { throw 'make_qcsensors_q2q.py failed' }
+    Write-Warning "Sign $qcsDll before installing (see drivers\README.md); Install-Drivers.ps1 puts it over the BSP one"
 }
 
 & python (Join-Path $PSScriptRoot 'make_definition.py') --check

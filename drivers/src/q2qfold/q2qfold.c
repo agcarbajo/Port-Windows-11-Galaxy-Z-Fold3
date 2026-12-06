@@ -126,6 +126,24 @@
  *   (b) folded, q2qfold owns the cover brightness (Q2qCoverBr bit 9, KMD h4r6cv2): Windows' levels then reach only the inner
  *   panel, so adaptive brightness from the inner-side sensor (0-4 lux folded) no longer dims the cover; the cover follows the
  *   user's level (the slider writes it to the power setting) within ~250 ms.
+ *
+ * 1.4.0 (2026-12-06, cover ambient light): qcSensors v6 (drivers/tools/make_qcsensors_q2q.py) exposes the SLPI's second ambient light
+ *   sensor, the STK3A9X under the cover panel (SUID 6a96..1071; device interface reference string {4795ECEA-145F-6A96-xxxx-
+ *   2EAC2A9A1071}), as a second Windows light sensor; Windows' own adaptive brightness keeps the default one (TCS3407, inner side)
+ *   for the inner panel. Folded, with "change brightness automatically" on (the power setting Windows' switch writes, AC or DC),
+ *   the agent reads THAT sensor (picked by the device path, never the default) once every Parameters\CoverAlsPollMs (default
+ *   1000), smooths the lux in log10(lux + 1) (time constant 1.5 s brightening, 4 s dimming) and sets the cover level from the
+ *   light response curve qcSensors publishes for both light sensors (SENSOR_PROPERTY_LIGHT_RESPONSE_CURVE, al1: 11 % at 0 lux,
+ *   66 % at 100 lux, 100 % at 500 lux, linear in between: the curve Windows' adaptive brightness uses on the inner panel)
+ *   shifted by the user's slider level ((user - 50) / 2), clamped 5..100. A sensor-driven change
+ *   is written when it is 2 or more levels, or any difference after 4 s; a change of the user's level or of the switch at once.
+ *   Automatic off (or no cover sensor): the user's level, as 1.3.1. Parameters\CoverAls = 0 turns the sensor off;
+ *   Parameters\CoverLuxSim (test only, absent by default) = lux + 1 replaces the sensor reading (the trials inject light this way).
+ *   Journal: "cover als" lines (raw and smoothed lux, level) at most every 5 s while folded, plus every level write.
+ *   Default light sensor: with two light sensors Windows (LightSensor.GetDefault, al1) took the cover one, so Windows' adaptive
+ *   brightness of the inner panel would have followed the cover side. The agent keeps DEVPKEY_Sensor_IsPrimary of the light sensor
+ *   interfaces as TRUE for the inner-side sensor and FALSE for the cover one (checked every 10 s, set only on a difference;
+ *   Parameters\CoverAlsPrimary = 0 turns it off).
  */
 #pragma warning(disable: 4201 4214 4005)
 #define COBJMACROS
@@ -141,6 +159,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <wctype.h>
 #include <shellapi.h>
 #include <cfgmgr32.h>
 #pragma comment(lib, "cfgmgr32.lib") /* 1.0.4: monitor presence */
@@ -166,6 +185,7 @@ static DWORD p_accint = 200; /* 1.2.3: sensor report interval in ms asked after 
 static DWORD p_accpoll = 1000; /* 1.2.4: folded accelerometer poll period while the orientation is stable; 0 = every tick (1.2.3) */
 static ULONGLONG accNextRead; /* 1.2.4 */
 static DWORD p_foldearly = 1; /* 1.3.0: act on the miniport's published fold state */
+static DWORD p_coveral = 1, p_alspoll = 1000, p_alsprimary = 1; /* 1.4.0: cover light sensor while folded, its poll period, primary fix */
 static const char *role = "svc";
 
 /* ---- journal ---- */
@@ -221,6 +241,10 @@ static void read_params(void)
     p_accint = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccIntervalMs", 200); /* 1.2.3 */
     p_accpoll = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccPollMs", 1000); /* 1.2.4 */
     p_foldearly = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"FoldEarly", 1); /* 1.3.0 */
+    p_coveral = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverAls", 1); /* 1.4.0 */
+    p_alspoll = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverAlsPollMs", 1000); /* 1.4.0 */
+    if (p_alspoll < 200) p_alspoll = 200;
+    p_alsprimary = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverAlsPrimary", 1); /* 1.4.0 */
 }
 
 /* 1.3.0: the miniport's published fold state (KMD h4r6cv). Interrupt time in ms, the clock of the miniport's FoldMs / CoverCommitMs /
@@ -853,8 +877,34 @@ static ULONGLONG alsNextOpen, covbrNext, covbrWriteAt;
 static int covbrSent = -1, covbrLogs;
 static DWORD covbrSeq;
 static double alsLux = -1;
+static int alsMissLogs; /* 1.4.0 */
+static double coverLog = -1; /* 1.4.0: smoothed log10(lux + 1) of the cover sensor, -1 = none */
+static ULONGLONG coverAlsAt, coverAlsNext, coverAlsLogAt;
+static DWORD covbrUser = (DWORD)-1, covbrAdapt = (DWORD)-1;
 
-static void als_close(void) { if (als) { ISensor_Release(als); als = NULL; } alsLux = -1; }
+/* 1.4.0: the device path of the cover-side light sensor (qcSensors v6) */
+static BOOL is_cover_als_path(const WCHAR *p)
+{
+    static const WCHAR key[] = L"2EAC2A9A1071";
+    size_t n = wcslen(p), k = ARRAYSIZE(key) - 1, i, j;
+    for (i = 0; i + k <= n; ++i) {
+        for (j = 0; j < k && towupper(p[i + j]) == key[j]; ++j) { }
+        if (j == k) return TRUE;
+    }
+    return FALSE;
+}
+
+/* 1.4.0, pure (host self-tested): one smoothing step in log10(lux + 1); prev < 0 = no history; dt in ms */
+static double als_smooth(double prev, double lux, ULONGLONG dt)
+{
+    double x = log10((lux < 0 ? 0 : lux) + 1.0), tau, a;
+    if (prev < 0) return x;
+    tau = x > prev ? 1500.0 : 4000.0;
+    a = 1.0 - exp(-(double)dt / tau);
+    return prev + (x - prev) * a;
+}
+
+static void als_close(void) { if (als) { ISensor_Release(als); als = NULL; } alsLux = -1; coverLog = -1; }
 
 static BOOL als_lux(double *lux)
 {
@@ -867,13 +917,26 @@ static BOOL als_lux(double *lux)
         ULONG count = 0;
         if (GetTickCount64() < alsNextOpen) return FALSE;
         alsNextOpen = GetTickCount64() + 3000;
+        ULONG i;
         if (FAILED(CoCreateInstance(&CLSID_SensorManager, NULL, CLSCTX_INPROC_SERVER, &IID_ISensorManager, (void **)&mgr))) return FALSE;
-        if (SUCCEEDED(ISensorManager_GetSensorsByType(mgr, &SENSOR_TYPE_AMBIENT_LIGHT, &col)) && col &&
-                SUCCEEDED(ISensorCollection_GetCount(col, &count)) && count) (void)ISensorCollection_GetAt(col, 0, &als);
+        if (SUCCEEDED(ISensorManager_GetSensorsByType(mgr, &SENSOR_TYPE_AMBIENT_LIGHT, &col)) && col) (void)ISensorCollection_GetCount(col, &count);
+        /* 1.4.0: the cover-side sensor only (qcSensors v6: interface reference string ends in the STK3A9X SUID 2EAC2A9A1071) */
+        for (i = 0; col && i < count && !als; ++i) {
+            ISensor *s = NULL;
+            PROPVARIANT pv;
+            if (FAILED(ISensorCollection_GetAt(col, i, &s)) || !s) continue;
+            PropVariantInit(&pv);
+            if (SUCCEEDED(ISensor_GetProperty(s, &SENSOR_PROPERTY_DEVICE_PATH, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal && is_cover_als_path(pv.pwszVal)) {
+                als = s; s = NULL;
+                logf_("cover light sensor opened (%lu of that type, #%lu): %ls", count, i, pv.pwszVal);
+            }
+            PropVariantClear(&pv);
+            if (s) ISensor_Release(s);
+        }
         if (col) ISensorCollection_Release(col);
         ISensorManager_Release(mgr);
-        if (als) { logf_("light sensor opened (%lu of that type)", count); sensor_interval(als, "light sensor"); }
-        if (!als) return FALSE;
+        if (!als) { if (alsMissLogs < 5) { ++alsMissLogs; logf_("no cover light sensor among %lu light sensors (qcSensors v6 needed)", count); } return FALSE; }
+        sensor_interval(als, "cover light sensor");
     }
     if (FAILED(ISensor_GetData(als, &rep)) || !rep) { als_close(); return FALSE; }
     PropVariantInit(&v);
@@ -904,7 +967,10 @@ static int cover_level_for(DWORD user, BOOL adaptive, double lux)
 {
     double l;
     if (!adaptive || lux < 0) l = (double)user;
-    else l = 8.0 + 23.0 * log10(lux + 1.0) + ((double)user - 50.0) / 2.0;
+    else { /* 1.4.0: qcSensors' light response curve (11 % @ 0, 66 % @ 100, 100 % @ 500 lux), linear, + the user's offset */
+        double c = lux <= 100.0 ? 11.0 + 0.55 * lux : lux <= 500.0 ? 66.0 + (lux - 100.0) * 34.0 / 400.0 : 100.0;
+        l = c + ((double)user - 50.0) / 2.0;
+    }
     if (l < 5.0) l = 5.0;
     if (l > 100.0) l = 100.0;
     return (int)(l + 0.5);
@@ -920,14 +986,35 @@ static void cover_brightness(ULONGLONG now)
     if (now < covbrNext) return;
     covbrNext = now + 250; /* 1.3.1: was 1000; the slider reaches the cover through the power setting */
     user_brightness(&user, &adaptive);
-    /* 1.1.1: the only light sensor Windows has sits on the inner side; folded it reads 0-6 lux whatever the room (user session of
-     * 2026-11-29: 0.0 folded, 99.6 a second after the unfold), so the cover took 5-10 % and ignored the user's level. Folded, the
-     * user's Windows level is used as it is; the sensor is not opened. */
-    adaptive = 0;
-    if (als) als_close();
-    (void)lux;
-    want = cover_level_for(user, adaptive != 0, adaptive ? alsLux : -1);
+    /* 1.1.1: the light sensor Windows uses sits on the inner side; folded it reads 0-6 lux whatever the room (user session of
+     * 2026-11-29: 0.0 folded, 99.6 a second after the unfold), so the cover took 5-10 % and ignored the user's level. 1.4.0: with
+     * automatic brightness on, the cover-side sensor (qcSensors v6) drives the cover; without it the user's level as it is. */
+    if (adaptive && p_coveral) {
+        DWORD sim = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverLuxSim", 0);
+        if (now >= coverAlsNext) {
+            coverAlsNext = now + p_alspoll;
+            if (sim) { if (als) { ISensor_Release(als); als = NULL; } lux = (double)(sim - 1); }
+            else if (!als_lux(&lux)) lux = -1;
+            if (lux >= 0) {
+                coverLog = als_smooth(coverLog, lux, coverAlsAt ? now - coverAlsAt : 0);
+                coverAlsAt = now;
+                alsLux = pow(10.0, coverLog) - 1.0;
+            }
+            if (now >= coverAlsLogAt) {
+                coverAlsLogAt = now + 5000;
+                logf_("cover als%s raw %.1f smoothed %.1f -> level %d (user %lu)", sim ? " (CoverLuxSim)" : "", lux, alsLux,
+                    cover_level_for(user, TRUE, alsLux), user);
+            }
+        }
+    } else {
+        if (als || coverLog >= 0) als_close();
+        coverAlsAt = 0;
+    }
+    want = cover_level_for(user, adaptive && p_coveral && coverLog >= 0, alsLux);
     if (covbrSent >= 0 && want == covbrSent) return; /* 1.3.1: no 10 s hysteresis (the level is the user's, not a sensor's) */
+    /* 1.4.0: a sensor-driven change needs 2 levels or 4 s; the user's level or the switch changing is applied at once */
+    if (covbrSent >= 0 && user == covbrUser && adaptive == covbrAdapt && abs(want - covbrSent) < 2 && now - covbrWriteAt < 4000) return;
+    covbrUser = user; covbrAdapt = adaptive;
     covbrSeq = (covbrSeq % 0x7fffU) + 1;
     v = (covbrSeq << 16) | 0x200U | 0x100U | (DWORD)want; /* 1.3.1: bit 9 = q2qfold owns the cover level while folded (KMD h4r6cv2) */
     rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, KMD_PARAM_KEY, 0, KEY_SET_VALUE, &k);
@@ -1270,11 +1357,41 @@ static void unfold_watch(const DISPLAYS *d, const char *what)
         got, w[0], w[1], w[2]);
 }
 
+/* 1.4.0: the inner-side light sensor stays Windows' default one (see the header) */
+DEFINE_DEVPROPKEY(Q2Q_DEVPKEY_Sensor_IsPrimary, 0xd4247382, 0x969d, 0x4f24, 0xbb, 0x14, 0xfb, 0x96, 0x71, 0x87, 0x0b, 0xbf, 5);
+static const GUID Q2Q_LIGHT_CLASS = { 0x97f115c8, 0x599a, 0x4153, { 0x88, 0x94, 0xd2, 0xd1, 0x28, 0x99, 0x91, 0x8a } };
+static ULONGLONG primNext;
+static int primLogs;
+static void als_primary_fix(ULONGLONG now)
+{
+    ULONG len = 0;
+    WCHAR *list = NULL, *p;
+    int ifaces = 0, cover = 0;
+    if (!p_alsprimary || now < primNext) return;
+    primNext = now + 10000;
+    if (CM_Get_Device_Interface_List_SizeW(&len, (LPGUID)&Q2Q_LIGHT_CLASS, NULL, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS || len < 2) return;
+    list = (WCHAR *)calloc(len, sizeof(WCHAR));
+    if (!list) return;
+    if (CM_Get_Device_Interface_ListW((LPGUID)&Q2Q_LIGHT_CLASS, NULL, list, len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS) { free(list); return; }
+    for (p = list; *p; p += wcslen(p) + 1) { ++ifaces; if (is_cover_als_path(p)) ++cover; }
+    for (p = list; cover && ifaces > 1 && *p; p += wcslen(p) + 1) {
+        DEVPROP_BOOLEAN want = is_cover_als_path(p) ? DEVPROP_FALSE : DEVPROP_TRUE, cur = 0;
+        DEVPROPTYPE type = 0;
+        ULONG size = sizeof(cur);
+        CONFIGRET g = CM_Get_Device_Interface_PropertyW(p, &Q2Q_DEVPKEY_Sensor_IsPrimary, &type, (PBYTE)&cur, &size, 0), s = CR_SUCCESS;
+        if (g == CR_SUCCESS && type == DEVPROP_TYPE_BOOLEAN && cur == want) continue;
+        s = CM_Set_Device_Interface_PropertyW(p, &Q2Q_DEVPKEY_Sensor_IsPrimary, DEVPROP_TYPE_BOOLEAN, (PBYTE)&want, sizeof(want), 0);
+        if (primLogs < 40) { ++primLogs; logf_("light sensor IsPrimary %d (get %lu type 0x%lx) -> %d set %lu: %ls", g == CR_SUCCESS ? (int)(cur != 0) : -1, (unsigned long)g, (unsigned long)type, want ? 1 : 0, (unsigned long)s, p); }
+    }
+    free(list);
+}
+
 static void agent_tick(void)
 {
     ULONGLONG now = GetTickCount64();
     DISPLAYS d;
     int set, folded, innerRaw;
+    als_primary_fix(now); /* 1.4.0 */
     if (!dirty && now < nextPoll && !pendingDefault && lastSet != 2 && kmd.folded != 1 && !rotCheckAt && now >= diagUntil) return;
     if (dirty || now >= nextPoll || pendingDefault) {
         dirty = FALSE;
@@ -1427,7 +1544,7 @@ static void agent_tick(void)
         return;
     }
     if (folded && d.cover.active && displayOn && p_covbr) cover_brightness(now); /* 1.1.0; 1.3.0: folded */
-    else if (covbrSent >= 0 || als) { covbrSent = -1; als_close(); }
+    else if (covbrSent >= 0 || als) { covbrSent = -1; als_close(); covbrUser = covbrAdapt = (DWORD)-1; coverAlsAt = 0; }
     /* folded: only the cover panel is connected */
     if (folded && d.cover.active && displayOn && p_rotation) { /* 1.3.0: folded */
         double w[3], c[3];
@@ -1741,9 +1858,20 @@ int wmain(int argc, WCHAR **argv)
         };
         int i, bad = 0;
         /* 1.1.0: cover level */
-        if (cover_level_for(40, FALSE, 500) != 40 || cover_level_for(40, TRUE, -1) != 40 || cover_level_for(50, TRUE, 0) != 8 ||
-                cover_level_for(50, TRUE, 9) != 31 || cover_level_for(50, TRUE, 100000) != 100 || cover_level_for(0, TRUE, 0) != 5) {
+        if (cover_level_for(40, FALSE, 500) != 40 || cover_level_for(40, TRUE, -1) != 40 || cover_level_for(50, TRUE, 0) != 11 ||
+                cover_level_for(50, TRUE, 9) != 16 || cover_level_for(50, TRUE, 100) != 66 || cover_level_for(50, TRUE, 300) != 83 ||
+                cover_level_for(30, TRUE, 100) != 56 || cover_level_for(50, TRUE, 100000) != 100 || cover_level_for(0, TRUE, 0) != 5) {
             printf("cover level curve: unexpected\n"); ++bad;
+        }
+        {   /* 1.4.0: smoothing in log10(lux + 1): first sample taken as is, brightening faster than dimming, converges */
+            double a = als_smooth(-1, 99, 0), b = als_smooth(0, 99, 1500), c = als_smooth(2, 0, 1500), d = 0;
+            int k;
+            for (k = 0; k < 30; ++k) d = als_smooth(d, 999, 1000);
+            if (fabs(a - 2.0) > 1e-9 || fabs(b - 2.0 * (1.0 - exp(-1.0))) > 1e-9 || fabs(c - (2.0 - 2.0 * (1.0 - exp(-0.375)))) > 1e-9 ||
+                    fabs(d - 3.0) > 1e-3 || !is_cover_als_path(L"ACPI#QCOM1A93#2&daba3ff&0#{97f115c8-599a-4153-8894-d2d12899918a}#{4795ECEA-145F-6A96-1234-2eac2a9a1071}") ||
+                    is_cover_als_path(L"ACPI#QCOM1A93#2&daba3ff&0#{97f115c8-599a-4153-8894-d2d12899918a}#{2B64EE57-BEA8-44A2-4F91-FE8E66F4CD25}")) {
+                printf("cover als smoothing / path: unexpected\n"); ++bad;
+            }
         }
         for (i = 0; i < (int)ARRAYSIZE(t); ++i) {
             double c[3];
@@ -1781,7 +1909,7 @@ int wmain(int argc, WCHAR **argv)
                 if (ch != s[k].change || st != s[k].state) { printf("case debounce step %d: change %d state %d\n", k, ch, st); ++bad; }
             }
         }
-        printf("self-test %s (%d cases)\n", bad ? "FAILED" : "ok", (int)(ARRAYSIZE(t) + ARRAYSIZE(p) + 4));
+        printf("self-test %s (%d cases)\n", bad ? "FAILED" : "ok", (int)(ARRAYSIZE(t) + ARRAYSIZE(p) + 5));
         return bad ? 1 : 0;
     }
     if (!StartServiceCtrlDispatcherW(table)) {

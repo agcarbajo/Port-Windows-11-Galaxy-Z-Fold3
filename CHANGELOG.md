@@ -2,6 +2,15 @@
 
 ## 2026-12-06
 
+- Cover auto-brightness from the cover's own light sensor. The sensor hub has two light sensors (TCS3407 on
+  the inner side, STK3A9X next to the cover), but Qualcomm's `qcSensors.dll` keeps one sensor per type and
+  dropped the second. `drivers/tools/make_qcsensors_q2q.py` rebuilds the q2q `qcSensors.dll` from the BSP
+  binary (the earlier light / proximity fixes plus a small routine that registers the cover sensor as a
+  second Windows light sensor); `Fetch-Dependencies.ps1` generates it and `Install-Drivers.ps1` installs it
+  once signed. q2qfold 1.4.0: folded with "change brightness automatically" on, the cover level follows the
+  cover sensor (qcSensors' own light response curve, the one Windows uses on the inner display, shifted by
+  the slider; smoothed, brightening in about 1.5 s and dimming in about 4 s); off, the slider level as
+  before. Open, Windows keeps the inner sensor as its default light sensor (q2qfold keeps it primary).
 - Cover display when folded: the switch to the cover takes about 0.3 s instead of 2-6 s, and the
   Windows brightness slider and rotation lock work. The GPU / display driver (`h4r6cv2`) reads the fold
   sensor every 128 ms, publishes the fold state for q2qfold and keeps the inner panel connected (dark)

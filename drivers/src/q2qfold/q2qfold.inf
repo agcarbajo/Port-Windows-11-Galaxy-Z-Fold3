@@ -9,7 +9,7 @@ Signature   = "$WINDOWS NT$"
 Class       = System
 ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Provider%
-DriverVer   = 12/05/2026,1.3.1.0
+DriverVer   = 12/06/2026,1.4.0.0
 CatalogFile = q2qfold.cat
 PnpLockdown = 1
 
@@ -48,6 +48,7 @@ HKR, Parameters, CoverBrightness, 0x00010001, 1   ; 1.1.0: cover brightness whil
 HKR, Parameters, External,   0x00010001, 7   ; 1.2.0: external monitor policy (bit 0 folded: external only; bit 1 open: inner + external); 1.2.1: bit 2 folded keeps the cover on (default 7)
 HKR, Parameters, Log,        0x00010001, 1
 HKR, Parameters, Tray,       0x00010001, 0   ; 2026-11-29: tray icon untested, off by default
+HKR, Parameters, CoverAls,   0x00010001, 1   ; 1.4.0: folded + automatic brightness: the cover-side light sensor (qcSensors v6) drives the cover level
 
 [Strings]
 Provider           = "q2q WOA project"

@@ -7,6 +7,9 @@
 /drivers/components/PEP/q2q_pep_lmh/qcpep8350.sys
 /drivers/components/PEP/q2q_pep_lmh/q2q_pep_lmh.cat
 
+# Generated from the BSP by drivers/tools/make_qcsensors_q2q.py and signed locally
+/drivers/components/Sensors/q2q_qcsensors/
+
 # UEFI build output
 /uefi/out/
 

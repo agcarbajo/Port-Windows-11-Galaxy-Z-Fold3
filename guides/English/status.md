@@ -39,7 +39,7 @@ per-game tool: [GPU driver and games](gpu-en.md).
 | --- | :---: | --- |
 | Accelerometer / gyroscope | ✅ | Auto-rotation of the inner display |
 | Magnetometer / compass | ⚠️ | Readings work; not calibrated |
-| Ambient light | ⚠️ | Inner display auto-brightness works; the cover sensor is not read yet |
+| Ambient light | ✅ | Auto-brightness from each side's own sensor: open, the inner display with its sensor (Windows); folded, the cover with its sensor (q2qfold). Needs the patched qcSensors (`drivers/tools/make_qcsensors_q2q.py`) |
 | Proximity | ✅ | |
 | Hinge angle | ❌ | Not published by the sensor hub |
 | Barometer | ❌ | |

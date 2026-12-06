@@ -28,7 +28,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Cover touch | ✅ | |
 | Fold detection | ✅ | Switches to the cover in about 0.3 s when folding |
 | Rotation | ✅ | Auto-rotation from the accelerometer / gyroscope |
-| Ambient light | ⚠️ | Auto-brightness on the inner display; the cover sensor is not read yet |
+| Ambient light | ✅ | Auto-brightness on both displays, each from its own light sensor |
 | Proximity | ✅ | |
 | Wi-Fi | ✅ | |
 | Bluetooth | ✅ | |

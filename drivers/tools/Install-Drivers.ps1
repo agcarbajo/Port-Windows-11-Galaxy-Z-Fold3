@@ -48,6 +48,15 @@ if (-not $SkipDrivers) {
     if (-not $updater) { throw 'DriverUpdater not found: run tools\Fetch-Dependencies.ps1 first' }
     & $updater.FullName -d (Join-Path $Drivers 'definitions\q2q.xml') -r $Drivers -p $Target
     if ($LASTEXITCODE) { throw "DriverUpdater failed ($LASTEXITCODE)" }
+    # q2q qcSensors over the BSP one (light sensor readings, the cover light sensor); generated and signed beforehand
+    $qcsDll = Join-Path $Drivers 'components\Sensors\q2q_qcsensors\qcSensors.dll'
+    $qcsStore = Get-ChildItem (Join-Path $Target 'Windows\System32\DriverStore\FileRepository') -Directory -Filter 'qcsensors.inf_arm64_*' | Select-Object -First 1
+    if ((Test-Path $qcsDll) -and (Get-AuthenticodeSignature $qcsDll).Status -ne 'NotSigned' -and $qcsStore) {
+        Copy-Item -LiteralPath $qcsDll -Destination (Join-Path $qcsStore.FullName 'qcSensors.dll') -Force
+        Write-Host "qcSensors -> $($qcsStore.Name) (q2q)"
+    } else {
+        Write-Warning 'q2q qcSensors not installed (missing, unsigned, or no qcsensors package in the DriverStore): ambient light stays without readings'
+    }
 }
 
 function Invoke-Reg([string[]]$Arguments) {
