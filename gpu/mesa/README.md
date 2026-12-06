@@ -4,7 +4,8 @@
 `62f1e49a1eb3a408f748725326fe53447887f97d`. It includes the WDDM backend from
 [topaz-woa](https://github.com/MakrSas/topaz-woa) (`src/freedreno/drm/wddm`, `tu_knl_wddm.cc`,
 `topaz_wddm.cpp`) and our changes on top: A660 support, MSAA, ARM64EC, buffer renaming and flush
-fixes in the D3D10/11 frontend, submit merging, geometry shaders in `tgsi_to_nir`, the turnip
+fixes in the D3D10/11 frontend, submit merging, geometry shaders in `tgsi_to_nir`, kernel resources of
+destroyed shared or opened surfaces given back with `pfnDeallocateCb` (`TOPAZ_DEALLOC`, on unless set to 0), the turnip
 Win32 WSI (vsync pacing, cacheable present buffers), zink fixes.
 
 ```sh

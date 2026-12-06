@@ -78,6 +78,5 @@ per-game tool: [GPU driver and games](gpu-en.md).
 - After long periods in TWRP, the USB-C controller sometimes fails to negotiate with a hub until
   Android has been booted once.
 - Drivers are signed with a development certificate: test signing must stay enabled.
-- With several heavy apps open (Chrome, Discord, Steam, Claude), the screen can freeze for 2-10 s and
-  flash: DWM runs out of GPU memory and restarts. DWM's GPU memory grows with every minimize, restore
-  or maximize of a Chromium-based window and is only released when DWM restarts; under investigation.
+- Fixed on 2026-12-06: the 2-10 s freezes with several heavy apps open (DWM running out of GPU memory).
+  The fix is in the ARM64 D3D driver; the x64 and x86 builds (Discord, Steam) are being tested.

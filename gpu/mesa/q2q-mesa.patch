@@ -1624,7 +1624,7 @@ index dd0b24c..ddcd418 100644
     for (i = 0; i < (gmem->nbins_x * gmem->nbins_y); i++) {
        struct fd_tile *tile = &gmem->tile[i];
 diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
-index 68735df..0951dd2 100644
+index 68735df..769018a 100644
 --- a/src/gallium/drivers/freedreno/freedreno_resource.c
 +++ b/src/gallium/drivers/freedreno/freedreno_resource.c
 @@ -100,12 +100,16 @@ rebind_resource_in_ctx(struct fd_context *ctx,
@@ -1665,7 +1665,7 @@ index 68735df..0951dd2 100644
     }
  
     prsc =
-@@ -1799,3 +1809,123 @@ fd_resource_context_init(struct pipe_context *pctx)
+@@ -1799,3 +1809,135 @@ fd_resource_context_init(struct pipe_context *pctx)
     pctx->invalidate_resource = fd_invalidate_resource;
     pctx->get_sample_position = u_default_get_sample_position;
  }
@@ -1778,6 +1778,18 @@ index 68735df..0951dd2 100644
 +   return false;
 +}
 +
++/* q2q v29 (diagnostic, d3d10umd TOPAZ_LEAKLOG): size and KMD handle of the BO behind a resource (0 when none) */
++unsigned
++fd_resource_q2q_bo_info(struct pipe_resource *prsc, uint32_t *handle)
++{
++   struct fd_resource *rsc = prsc ? fd_resource(prsc) : NULL;
++   *handle = 0;
++   if (!rsc || !rsc->bo)
++      return 0;
++   *handle = rsc->bo->handle;   /* not fd_bo_handle(): it marks the BO shared */
++   return rsc->bo->size;
++}
++
 +/* TopazGpu debug (d3d10umd TOPAZ_MAPLOG): BO pointer and batch-tracking state of a resource */
 +void
 +fd_resource_debug_state(struct pipe_resource *prsc, void **bo, unsigned *batch_mask, int *write_batch,
@@ -1877,15 +1889,17 @@ index 7ff8576..f236535 100644
  static inline void
  emit_marker(struct fd_ringbuffer *ring, int scratch_idx)
 diff --git a/src/gallium/frontends/d3d10umd/Adapter.cpp b/src/gallium/frontends/d3d10umd/Adapter.cpp
-index 9078a80..969cd7d 100644
+index 9078a80..649e362 100644
 --- a/src/gallium/frontends/d3d10umd/Adapter.cpp
 +++ b/src/gallium/frontends/d3d10umd/Adapter.cpp
-@@ -104,6 +104,12 @@ OpenAdapter10(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
+@@ -104,6 +104,14 @@ OpenAdapter10(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
  {
     LOG_ENTRYPOINT();
  
 +   /* TopazGpu: opt-in only while the driver is experimental. Our adapter is DXGI adapter 0, so
 +    * without this explorer/DWM render on it and a GPU hang freezes the desktop. */
++   if (TopazWddmDenied())   /* q2q v28 */
++      return E_FAIL;
 +   if (!TopazWddmEnabled() && !TopazWddmKernelGate(pOpenData)) {
 +      return E_FAIL;
 +   }
@@ -1893,12 +1907,14 @@ index 9078a80..969cd7d 100644
     /*
      * This is checked here and not on the common code because MSDN docs
      * state that it should be ignored on OpenAdapter10_2.
-@@ -223,6 +229,12 @@ OpenAdapter10_2(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
+@@ -223,6 +231,14 @@ OpenAdapter10_2(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
  {
     LOG_ENTRYPOINT();
  
 +   /* TopazGpu: opt-in only while the driver is experimental. Our adapter is DXGI adapter 0, so
 +    * without this explorer/DWM render on it and a GPU hang freezes the desktop. */
++   if (TopazWddmDenied())   /* q2q v28 */
++      return E_FAIL;
 +   if (!TopazWddmEnabled() && !TopazWddmKernelGate(pOpenData)) {
 +      return E_FAIL;
 +   }
@@ -1928,7 +1944,7 @@ index 17f7292..473dc95 100644
  
  
 diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
-index b22f602..e97c50a 100644
+index b22f602..493ec79 100644
 --- a/src/gallium/frontends/d3d10umd/Device.cpp
 +++ b/src/gallium/frontends/d3d10umd/Device.cpp
 @@ -44,7 +44,11 @@
@@ -1974,7 +1990,15 @@ index b22f602..e97c50a 100644
     pDevice->empty_fs = CreateEmptyShader(pDevice, PIPE_SHADER_FRAGMENT);
  
     pipe->bind_vs_state(pipe, pDevice->empty_vs);
-@@ -345,6 +366,7 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
+@@ -337,6 +358,7 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
+    struct pipe_context *pipe = pDevice->pipe;
+ 
+    pipe->flush(pipe, NULL, 0);
++   TopazWddmDeallocFlush(pDevice, "destroy device");   /* q2q v32 */
+ 
+    for (i = 0; i < PIPE_MAX_SO_BUFFERS; ++i) {
+       pipe_so_target_reference(&pDevice->so_targets[i], NULL);
+@@ -345,6 +367,7 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
        pipe_so_target_reference(&pDevice->draw_so_target, NULL);
     }
  
@@ -1982,7 +2006,7 @@ index b22f602..e97c50a 100644
     pipe->bind_fs_state(pipe, NULL);
     pipe->bind_vs_state(pipe, NULL);
     cso_destroy_context(pDevice->cso);
-@@ -368,14 +390,15 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
+@@ -368,15 +391,17 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
     static struct pipe_sampler_view * sampler_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
     memset(sampler_views, 0, sizeof sampler_views);
     pipe->set_sampler_views(pipe, PIPE_SHADER_FRAGMENT, 0,
@@ -1999,9 +2023,19 @@ index b22f602..e97c50a 100644
     pDevice->screen->destroy(pDevice->screen);
 +   fd_wddm_detach(&pDevice->device.base);   /* TopazGpu: its escape context dies with the device */
  
++   free(pDevice->q2qDealloc);   /* q2q v32 */
     mtx_destroy(&pDevice->CreateResourceMtx);
  }
-@@ -460,6 +483,117 @@ Flush(D3D10DDI_HDEVICE hDevice)  // IN
+ 
+@@ -446,6 +471,7 @@ Flush(D3D10DDI_HDEVICE hDevice)  // IN
+    struct pipe_context *pipe = CastPipeContext(hDevice);
+ 
+    pipe->flush(pipe, NULL, 0);
++   TopazWddmDeallocFlush(CastDevice(hDevice), "flush");   /* q2q v32 */
+ }
+ 
+ 
+@@ -460,6 +486,117 @@ Flush(D3D10DDI_HDEVICE hDevice)  // IN
   * ----------------------------------------------------------------------
   */
  
@@ -2119,7 +2153,7 @@ index b22f602..e97c50a 100644
  void APIENTRY
  CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
                     DXGI_FORMAT Format,       // IN
-@@ -469,6 +603,12 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
+@@ -469,6 +606,12 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
  
     struct pipe_context *pipe = CastPipeContext(hDevice);
     struct pipe_screen *screen = pipe->screen;
@@ -2132,7 +2166,7 @@ index b22f602..e97c50a 100644
  
     *pFormatCaps = 0;
  
-@@ -478,6 +618,15 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
+@@ -478,6 +621,15 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
        return;
     }
  
@@ -2148,7 +2182,7 @@ index b22f602..e97c50a 100644
     if (Format == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM) {
        /*
         * We only need to support creation.
-@@ -492,7 +641,7 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
+@@ -492,7 +644,7 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
        *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_BLENDABLE;
  
  #if SUPPORT_MSAA
@@ -2157,7 +2191,7 @@ index b22f602..e97c50a 100644
                                        PIPE_BIND_RENDER_TARGET)) {
           *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET;
        }
-@@ -504,12 +653,30 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
+@@ -504,12 +656,30 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
        *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
  
  #if SUPPORT_MSAA
@@ -2189,7 +2223,7 @@ index b22f602..e97c50a 100644
  }
  
  
-@@ -533,8 +700,49 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
+@@ -533,8 +703,49 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
  {
     //LOG_ENTRYPOINT();
  
@@ -2575,7 +2609,7 @@ index ca071b6..61faadb 100644
      */
     pDevice->velems_changed = true;
 diff --git a/src/gallium/frontends/d3d10umd/OutputMerger.cpp b/src/gallium/frontends/d3d10umd/OutputMerger.cpp
-index dad1251..2b94de8 100644
+index dad1251..0d4815d 100644
 --- a/src/gallium/frontends/d3d10umd/OutputMerger.cpp
 +++ b/src/gallium/frontends/d3d10umd/OutputMerger.cpp
 @@ -40,6 +40,52 @@
@@ -2631,17 +2665,20 @@ index dad1251..2b94de8 100644
  
  static inline struct pipe_surface *
  GetPipeRenderTargetView(D3D10DDI_HRENDERTARGETVIEW hRenderTargetView)
-@@ -202,6 +248,9 @@ ClearRenderTargetView(D3D10DDI_HDEVICE hDevice,                      // IN
+@@ -202,6 +248,12 @@ ClearRenderTargetView(D3D10DDI_HDEVICE hDevice,                      // IN
     struct pipe_surface *surface = GetPipeRenderTargetView(hRenderTargetView);
     union pipe_color_union clear_color;
  
 +   TopazStripsRestore(CastDevice(hDevice));
 +   TopazLogDraw("ClearRTV", 0, NULL, (void *)surface->texture, surface->width, surface->height);
++   if (TopazDrawLogOn())   /* q2q v28 */
++      TopazWddmLogf("  clear rgba %.3f %.3f %.3f %.3f fmt %d lvl %u layer %u\n", pColorRGBA[0], pColorRGBA[1], pColorRGBA[2],
++                    pColorRGBA[3], (int)surface->format, surface->u.tex.level, surface->u.tex.first_layer);
 +
     /*
      * DX10 always uses float clear color but gallium does not.
      * Conversion should just be ordinary conversion. Actual clamping will
-@@ -253,6 +302,24 @@ ClearRenderTargetView(D3D10DDI_HDEVICE hDevice,                      // IN
+@@ -253,6 +305,24 @@ ClearRenderTargetView(D3D10DDI_HDEVICE hDevice,                      // IN
        clear_color.f[3] = pColorRGBA[3];
     }
  
@@ -2666,7 +2703,7 @@ index dad1251..2b94de8 100644
     pipe->clear_render_target(pipe,
                               surface,
                               &clear_color,
-@@ -400,6 +467,30 @@ ClearDepthStencilView(D3D10DDI_HDEVICE hDevice,                      // IN
+@@ -400,6 +470,30 @@ ClearDepthStencilView(D3D10DDI_HDEVICE hDevice,                      // IN
        flags |= PIPE_CLEAR_STENCIL;
     }
  
@@ -2697,7 +2734,42 @@ index dad1251..2b94de8 100644
     pipe->clear_depth_stencil(pipe,
                               surface,
                               flags,
-@@ -772,6 +863,7 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
+@@ -625,6 +719,10 @@ CreateBlendState(D3D10DDI_HDEVICE hDevice,                     // IN
+ 
+    state.alpha_to_coverage = pBlendDesc->AlphaToCoverageEnable;
+ 
++   pBlendState->q2qSummary[0] = state.rt[0].blend_enable | (state.independent_blend_enable << 1) | (state.alpha_to_coverage << 2);
++   pBlendState->q2qSummary[1] = state.rt[0].rgb_src_factor | (state.rt[0].alpha_src_factor << 8);
++   pBlendState->q2qSummary[2] = state.rt[0].rgb_dst_factor | (state.rt[0].alpha_dst_factor << 8);
++   pBlendState->q2qSummary[3] = state.rt[0].colormask;
+    pBlendState->handle = pipe->create_blend_state(pipe, &state);
+ }
+ 
+@@ -684,6 +782,10 @@ CreateBlendState1(D3D10DDI_HDEVICE hDevice,                     // IN
+       }
+    }
+ 
++   pBlendState->q2qSummary[0] = state.rt[0].blend_enable | (state.independent_blend_enable << 1) | (state.alpha_to_coverage << 2);
++   pBlendState->q2qSummary[1] = state.rt[0].rgb_src_factor | (state.rt[0].alpha_src_factor << 8);
++   pBlendState->q2qSummary[2] = state.rt[0].rgb_dst_factor | (state.rt[0].alpha_dst_factor << 8);
++   pBlendState->q2qSummary[3] = state.rt[0].colormask;
+    pBlendState->handle = pipe->create_blend_state(pipe, &state);
+ }
+ 
+@@ -734,6 +836,12 @@ SetBlendState(D3D10DDI_HDEVICE hDevice,      // IN
+    struct pipe_context *pipe = CastPipeContext(hDevice);
+    void *state = CastPipeBlendState(hState);
+ 
++   {  /* q2q v28: summary of the bound blend state for TOPAZ_DRAWLOG */
++      extern unsigned g_topazBlendSummary[4];
++      BlendState *bs = hState.pDrvPrivate ? CastBlendState(hState) : NULL;
++      for (int i = 0; i < 4; i++)
++         g_topazBlendSummary[i] = bs ? bs->q2qSummary[i] : 0xffffffffu;
++   }
+    pipe->bind_blend_state(pipe, state);
+ 
+    struct pipe_blend_color color;
+@@ -772,6 +880,7 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
  
     struct pipe_context *pipe = pDevice->pipe;
  
@@ -2705,7 +2777,7 @@ index dad1251..2b94de8 100644
     pDevice->fb.nr_cbufs = 0;
     for (unsigned i = 0; i < RTargets; ++i) {
        pipe_surface_reference(&pDevice->fb.cbufs[i],
-@@ -798,6 +890,8 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
+@@ -798,6 +907,8 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
     pDevice->fb.height = height;
  
     pipe->set_framebuffer_state(pipe, &pDevice->fb);
@@ -2714,7 +2786,7 @@ index dad1251..2b94de8 100644
  }
  
  
-@@ -964,6 +1058,27 @@ CreateDepthStencilState(
+@@ -964,6 +1075,27 @@ CreateDepthStencilState(
  
     pDepthStencilState->handle =
        pipe->create_depth_stencil_alpha_state(pipe, &state);
@@ -2742,7 +2814,7 @@ index dad1251..2b94de8 100644
  }
  
  
-@@ -986,7 +1101,11 @@ DestroyDepthStencilState(D3D10DDI_HDEVICE hDevice,                         // IN
+@@ -986,7 +1118,11 @@ DestroyDepthStencilState(D3D10DDI_HDEVICE hDevice,                         // IN
     struct pipe_context *pipe = CastPipeContext(hDevice);
     DepthStencilState *pDepthStencilState = CastDepthStencilState(hDepthStencilState);
  
@@ -2754,7 +2826,7 @@ index dad1251..2b94de8 100644
  }
  
  
-@@ -1014,6 +1133,11 @@ SetDepthStencilState(D3D10DDI_HDEVICE hDevice,           // IN
+@@ -1014,6 +1150,11 @@ SetDepthStencilState(D3D10DDI_HDEVICE hDevice,           // IN
     psr.ref_value[0] = StencilRef;
     psr.ref_value[1] = StencilRef;
  
@@ -2843,10 +2915,10 @@ index e7c2a1c..0189977 100644
        ret = pipe->get_query_result(pipe, state, wait, &result);
     } else {
 diff --git a/src/gallium/frontends/d3d10umd/Rasterizer.cpp b/src/gallium/frontends/d3d10umd/Rasterizer.cpp
-index a0262da..f83609b 100644
+index a0262da..fd56bf5 100644
 --- a/src/gallium/frontends/d3d10umd/Rasterizer.cpp
 +++ b/src/gallium/frontends/d3d10umd/Rasterizer.cpp
-@@ -31,12 +31,404 @@
+@@ -31,12 +31,420 @@
   */
  
  
@@ -2870,6 +2942,7 @@ index a0262da..f83609b 100644
 +static bool g_topazRsScissor;
 +static bool g_topazDrawLog;
 +static bool g_topazDrawLogInit;
++unsigned g_topazBlendSummary[4];   /* q2q v28: OutputMerger.cpp SetBlendState */
 +static float g_topazFsSc[4];
 +
 +static bool
@@ -3217,6 +3290,17 @@ index a0262da..f83609b 100644
 +   }
 +}
 +
++extern "C" bool
++TopazDrawLogOn(void)
++{
++   if (!g_topazDrawLogInit) {
++      const char *e = TOPAZ_GETENV("TOPAZ_DRAWLOG");
++      g_topazDrawLog = e && e[0] == '1';
++      g_topazDrawLogInit = true;
++   }
++   return g_topazDrawLog;
++}
++
 +extern "C" void
 +TopazLogDraw(const char *kind, unsigned count, void *device, void *rt, unsigned rtw, unsigned rth)
 +{
@@ -3243,15 +3327,19 @@ index a0262da..f83609b 100644
 +                          sv->texture->width0, sv->texture->height0, (int)sv->format);
 +      }
 +   }
-+   TopazWddmLogf("DRAW %s n=%u rt=%p %ux%u vp=%.0f,%.0f %.0fx%.0f rs_scissor=%d sc=%d,%d,%d,%d%s\n", kind, count, rt, rtw, rth,
-+                 g_topazVp[0], g_topazVp[1], g_topazVp[2], g_topazVp[3], g_topazRsScissor ? 1 : 0,
-+                 g_topazSc[0], g_topazSc[1], g_topazSc[2], g_topazSc[3], srv);
++   int rtfmt = -1;
++   if (device && ((Device *)device)->fb.cbufs[0])
++      rtfmt = (int)((Device *)device)->fb.cbufs[0]->format;
++   TopazWddmLogf("DRAW %s n=%u rt=%p %ux%u f%d vp=%.0f,%.0f %.0fx%.0f rs_scissor=%d sc=%d,%d,%d,%d bl=%x/%x/%x/%x%s\n", kind, count, rt, rtw, rth,
++                 rtfmt, g_topazVp[0], g_topazVp[1], g_topazVp[2], g_topazVp[3], g_topazRsScissor ? 1 : 0,
++                 g_topazSc[0], g_topazSc[1], g_topazSc[2], g_topazSc[3], g_topazBlendSummary[0], g_topazBlendSummary[1],
++                 g_topazBlendSummary[2], g_topazBlendSummary[3], srv);
 +}
 +
  /*
   * ----------------------------------------------------------------------
   *
-@@ -80,6 +472,10 @@ SetViewports(D3D10DDI_HDEVICE hDevice,                                        //
+@@ -80,6 +488,10 @@ SetViewports(D3D10DDI_HDEVICE hDevice,                                        //
        states[i].translate[1] = half_height + y;
        states[i].translate[2] = z;
     }
@@ -3262,7 +3350,7 @@ index a0262da..f83609b 100644
     if (ClearViewports) {
        memset(states + NumViewports, 0,
               sizeof(struct pipe_viewport_state) * ClearViewports);
-@@ -122,6 +518,37 @@ SetScissorRects(D3D10DDI_HDEVICE hDevice,                            // IN
+@@ -122,6 +534,37 @@ SetScissorRects(D3D10DDI_HDEVICE hDevice,                            // IN
        states[i].miny = pRect->top    < 0 ? 0 : pRect->top;
        states[i].maxx = pRect->right  < 0 ? 0 : pRect->right;
        states[i].maxy = pRect->bottom < 0 ? 0 : pRect->bottom;
@@ -3300,7 +3388,7 @@ index a0262da..f83609b 100644
     }
     if (ClearScissorRects) {
        memset(states + NumScissorRects, 0,
-@@ -129,6 +556,7 @@ SetScissorRects(D3D10DDI_HDEVICE hDevice,                            // IN
+@@ -129,6 +572,7 @@ SetScissorRects(D3D10DDI_HDEVICE hDevice,                            // IN
     }
     pipe->set_scissor_states(pipe, 0, NumScissorRects + ClearScissorRects,
                              states);
@@ -3308,7 +3396,7 @@ index a0262da..f83609b 100644
  }
  
  
-@@ -220,7 +648,7 @@ CreateRasterizerState(
+@@ -220,7 +664,7 @@ CreateRasterizerState(
     state.offset_units = (float)pRasterizerDesc->DepthBias;
     state.offset_scale = pRasterizerDesc->SlopeScaledDepthBias;
     state.offset_clamp = pRasterizerDesc->DepthBiasClamp;
@@ -3317,7 +3405,7 @@ index a0262da..f83609b 100644
     state.half_pixel_center = 1;
     state.bottom_edge_rule = 0;
     state.clip_halfz = 1;
-@@ -236,6 +664,7 @@ CreateRasterizerState(
+@@ -236,6 +680,7 @@ CreateRasterizerState(
     state.line_rectangular = 0;
  
     pRasterizerState->handle = pipe->create_rasterizer_state(pipe, &state);
@@ -3325,7 +3413,7 @@ index a0262da..f83609b 100644
  }
  
  
-@@ -283,5 +712,16 @@ SetRasterizerState(D3D10DDI_HDEVICE hDevice,                   // IN
+@@ -283,5 +728,16 @@ SetRasterizerState(D3D10DDI_HDEVICE hDevice,                   // IN
     struct pipe_context *pipe = CastPipeContext(hDevice);
     void *state = CastPipeRasterizerState(hRasterizerState);
  
@@ -3343,7 +3431,7 @@ index a0262da..f83609b 100644
 +   topaz_upload_fs_scissor(pipe);
  }
 diff --git a/src/gallium/frontends/d3d10umd/Resource.cpp b/src/gallium/frontends/d3d10umd/Resource.cpp
-index 24131e5..e90c021 100644
+index 24131e5..815a304 100644
 --- a/src/gallium/frontends/d3d10umd/Resource.cpp
 +++ b/src/gallium/frontends/d3d10umd/Resource.cpp
 @@ -32,6 +32,15 @@
@@ -3435,7 +3523,7 @@ index 24131e5..e90c021 100644
        SetError(hDevice, E_OUTOFMEMORY);
        goto unlock;
     }
-@@ -332,6 +369,12 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
+@@ -332,6 +369,20 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
     pResource->transfers = (struct pipe_transfer **)calloc(pResource->NumSubResources,
                                                            sizeof *pResource->transfers);
  
@@ -3443,12 +3531,20 @@ index 24131e5..e90c021 100644
 +      if (FAILED(TopazWddmCreateAllocation(device, pResource, pCreateResource, topazNoScanout))) {
 +         SetError(hDevice, E_OUTOFMEMORY);
 +      }
++      if (pResource->hAllocation) {   /* q2q v32 */
++         pResource->q2qRT = hRTResource.handle;
++         pResource->q2qPrimary = pCreateResource->pPrimaryDesc != NULL;
++      }
 +   }
++
++   if (pResource->resource)   /* q2q v29 */
++      TopazLeakTrack(pResource, pResource->hAllocation ? 2 : 1, pCreateResource->Format, pCreateResource->BindFlags,
++                     pCreateResource->MiscFlags);
 +
     if (pCreateResource->pInitialDataUP) {
        if (pResource->buffer) {
           assert(pResource->NumSubResources == 1);
-@@ -441,6 +484,8 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
+@@ -441,6 +492,8 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
     LOG_ENTRYPOINT();
     
     Device *pDevice = CastDevice(hDevice);
@@ -3457,7 +3553,7 @@ index 24131e5..e90c021 100644
     if (!pDevice->screen->resource_from_handle) {
        SetError(hDevice, E_OUTOFMEMORY);
        return;
-@@ -457,8 +502,10 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
+@@ -457,8 +510,10 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
     whandle.type = WINSYS_HANDLE_TYPE_WIN32_HANDLE;
     whandle.handle = (HANDLE)pOpenResource->hKMResource.handle;
     
@@ -3470,15 +3566,33 @@ index 24131e5..e90c021 100644
     
     if (!pResource->resource) {
        SetError(hDevice, E_OUTOFMEMORY);
-@@ -518,6 +565,7 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
+@@ -472,6 +527,8 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
+       pResource->MipLevels * pResource->resource->array_size;
+    pResource->transfers = (struct pipe_transfer **)calloc(
+       pResource->NumSubResources, sizeof *pResource->transfers);
++   TopazLeakTrack(pResource, 3, pResource->Format, 0, 0);   /* q2q v29 */
++   pResource->q2qRT = hRTResource.handle;   /* q2q v32 */
+ 
+ unlock:
+    pDevice->device.pOpenResource = NULL;
+@@ -518,7 +575,16 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
     }
     free(pResource->transfers);
  
++   TopazLeakUntrack(pResource);   /* q2q v29 */
++   bool q2qKick = pResource->hAllocation != 0;   /* q2q v30: created shared / present, or opened */
++   bool q2qOwed = TopazWddmDeallocQueue(CastDevice(hDevice), pResource);   /* q2q v32 */
 +   TopazWddmDestroyAllocation(CastDevice(hDevice), pResource);
     pipe_resource_reference(&pResource->resource, NULL);
++   if (q2qKick)
++      TopazWddmDestroyKick(CastDevice(hDevice), true);   /* q2q v30 */
++   if (q2qOwed && pResource->q2qPrimary)
++      TopazWddmDeallocFlush(CastDevice(hDevice), "primary");   /* q2q v32: primaries are never deferred */
++   pResource->q2qRT = NULL;
  }
  
-@@ -559,6 +607,28 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
+ 
+@@ -559,6 +625,28 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
        break;
     case D3D10_DDI_MAP_WRITE_DISCARD:
        usage = PIPE_MAP_WRITE;
@@ -3507,7 +3621,7 @@ index 24131e5..e90c021 100644
        if (resource->last_level == 0 && resource->array_size == 1) {
           usage |= PIPE_MAP_DISCARD_WHOLE_RESOURCE;
        } else {
-@@ -567,6 +637,28 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
+@@ -567,6 +655,28 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
        break;
     case D3D10_DDI_MAP_WRITE_NOOVERWRITE:
        usage = PIPE_MAP_WRITE | PIPE_MAP_UNSYNCHRONIZED;
@@ -3536,7 +3650,7 @@ index 24131e5..e90c021 100644
        break;
     default:
        assert(0);
-@@ -575,6 +667,20 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
+@@ -575,6 +685,20 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
  
     assert(SubResource < pResource->NumSubResources);
  
@@ -3557,7 +3671,7 @@ index 24131e5..e90c021 100644
     unsigned level;
     struct pipe_box box;
     subResourceBox(resource, SubResource, &level, &box);
-@@ -603,6 +709,12 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
+@@ -603,6 +727,12 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
        return;
     }
  
@@ -3570,7 +3684,7 @@ index 24131e5..e90c021 100644
     pMappedSubResource->pData = map;
     pMappedSubResource->RowPitch = pResource->transfers[SubResource]->stride;
     pMappedSubResource->DepthPitch = pResource->transfers[SubResource]->layer_stride;
-@@ -716,6 +828,7 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
+@@ -716,6 +846,7 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
     LOG_ENTRYPOINT();
  
     Device *pDevice = CastDevice(hDevice);
@@ -3578,7 +3692,7 @@ index 24131e5..e90c021 100644
     if (!CheckPredicate(pDevice)) {
        return;
     }
-@@ -723,6 +836,12 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
+@@ -723,6 +854,16 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
     struct pipe_context *pipe = pDevice->pipe;
     Resource *pDstResource = CastResource(hDstResource);
     Resource *pSrcResource = CastResource(hSrcResource);
@@ -3587,11 +3701,15 @@ index 24131e5..e90c021 100644
 +      if (++topazCopies <= 3000)
 +         TopazWddmLogf("%s dst %p(alloc 0x%x) <- src %p(alloc 0x%x)\n", __func__, pDstResource->resource,
 +                       pDstResource->hAllocation, pSrcResource->resource, pSrcResource->hAllocation);
++   } else if (TopazDrawLogOn()) {   /* q2q v28 */
++      TopazWddmLogf("%s dst %p %ux%u f%d <- src %p %ux%u f%d\n", __func__, pDstResource->resource, pDstResource->resource->width0,
++                    pDstResource->resource->height0, (int)pDstResource->resource->format, pSrcResource->resource,
++                    pSrcResource->resource->width0, pSrcResource->resource->height0, (int)pSrcResource->resource->format);
 +   }
     struct pipe_resource *dst_resource = pDstResource->resource;
     struct pipe_resource *src_resource = pSrcResource->resource;
     bool compatible;
-@@ -790,6 +909,7 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
+@@ -790,6 +931,7 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
     LOG_ENTRYPOINT();
  
     Device *pDevice = CastDevice(hDevice);
@@ -3599,7 +3717,7 @@ index 24131e5..e90c021 100644
     if (!CheckPredicate(pDevice)) {
        return;
     }
-@@ -797,6 +917,12 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
+@@ -797,6 +939,16 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
     struct pipe_context *pipe = pDevice->pipe;
     Resource *pDstResource = CastResource(hDstResource);
     Resource *pSrcResource = CastResource(hSrcResource);
@@ -3608,15 +3726,19 @@ index 24131e5..e90c021 100644
 +      if (++topazCopies <= 3000)
 +         TopazWddmLogf("%s dst %p(alloc 0x%x) <- src %p(alloc 0x%x)\n", __func__, pDstResource->resource,
 +                       pDstResource->hAllocation, pSrcResource->resource, pSrcResource->hAllocation);
++   } else if (TopazDrawLogOn()) {   /* q2q v28 */
++      TopazWddmLogf("%s dst %p %ux%u f%d <- src %p %ux%u f%d\n", __func__, pDstResource->resource, pDstResource->resource->width0,
++                    pDstResource->resource->height0, (int)pDstResource->resource->format, pSrcResource->resource,
++                    pSrcResource->resource->width0, pSrcResource->resource->height0, (int)pSrcResource->resource->format);
 +   }
     struct pipe_resource *dst_resource = pDstResource->resource;
     struct pipe_resource *src_resource = pSrcResource->resource;
  
-@@ -822,6 +948,17 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
+@@ -822,6 +974,17 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
        src_box.depth  = u_minify(src_resource->depth0,  src_level);
     }
  
-+   if (pDstResource->hAllocation || pSrcResource->hAllocation)
++   if (pDstResource->hAllocation || pSrcResource->hAllocation || TopazDrawLogOn())   /* q2q v28: every copy with DRAWLOG */
 +      TopazWddmLogf("  copy dst xy %u,%u <- src box %d,%d %dx%d (lvl %u/%u, fmt %d/%d)\n", DstX, DstY, src_box.x, src_box.y,
 +                    src_box.width, src_box.height, dst_level, src_level, (int)dst_resource->format, (int)src_resource->format);
 +   /* TopazGpu experiment TOPAZ_COPYPATH=1: swapchain copies through the CPU (util_resource_copy_region)
@@ -3630,7 +3752,7 @@ index 24131e5..e90c021 100644
     if (areResourcesCompatible(src_resource, dst_resource)) {
        pipe->resource_copy_region(pipe,
                                   dst_resource, dst_level,
-@@ -835,6 +972,7 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
+@@ -835,6 +998,7 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
                                  src_resource, src_level,
                                  &src_box);
     }
@@ -3638,7 +3760,7 @@ index 24131e5..e90c021 100644
  }
  
  
-@@ -857,7 +995,48 @@ ResourceResolveSubResource(D3D10DDI_HDEVICE hDevice,        // IN
+@@ -857,7 +1021,48 @@ ResourceResolveSubResource(D3D10DDI_HDEVICE hDevice,        // IN
                             UINT SrcSubResource,             // IN
                             DXGI_FORMAT ResolveFormat)       // IN
  {
@@ -3688,7 +3810,7 @@ index 24131e5..e90c021 100644
  }
  
  
-@@ -958,6 +1137,31 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
+@@ -958,6 +1163,35 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
  
     struct pipe_transfer *transfer;
     void *map;
@@ -3715,12 +3837,16 @@ index 24131e5..e90c021 100644
 +         }
 +      }
 +   }
++   if (!pDstResource->buffer && TopazDrawLogOn())   /* q2q v28 */
++      TopazWddmLogf("UpdateSubresourceUP dst %p %ux%u f%d lvl %u box %d,%d %dx%d pitch %u\n", (void *)dst_resource,
++                    dst_resource->width0, dst_resource->height0, (int)dst_resource->format, level, box.x, box.y, box.width,
++                    box.height, RowPitch);
 +   if (!pDstResource->buffer && TOPAZ_GETENV("TOPAZ_UPDSYNC") && TOPAZ_GETENV("TOPAZ_UPDSYNC")[0] == '1')
 +      updFlags = PIPE_MAP_WRITE;
     if (pDstResource->buffer) {
        map = pipe->buffer_map(pipe,
                                dst_resource,
-@@ -969,7 +1173,7 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
+@@ -969,7 +1203,7 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
        map = pipe->texture_map(pipe,
                                dst_resource,
                                level,
@@ -3928,7 +4054,7 @@ index 6f5006b..373a8d0 100644
        tgsi_dump(tokens, 0);
     }
 diff --git a/src/gallium/frontends/d3d10umd/State.h b/src/gallium/frontends/d3d10umd/State.h
-index d98792e..4039cf7 100644
+index d98792e..dd30cfd 100644
 --- a/src/gallium/frontends/d3d10umd/State.h
 +++ b/src/gallium/frontends/d3d10umd/State.h
 @@ -40,8 +40,8 @@
@@ -3942,12 +4068,14 @@ index d98792e..4039cf7 100644
  #define SUPPORT_D3D11 0
  
  
-@@ -93,6 +93,14 @@ struct Device
+@@ -93,6 +93,16 @@ struct Device
     void *empty_fs;
     void *empty_vs;
  
 +   struct DepthStencilState *dss;   /* TopazGpu: current D3D depth-stencil state */
 +   struct gdikmt_context *topazCtx; /* TopazGpu C2: WDDM context for pfnPresentCb */
++   bool q2qKickPending;             /* q2q v30: TOPAZ_DESTROYKICK, a no-op RenderCb is owed */
++   unsigned long long q2qKickT;     /* q2q v30: GetTickCount64 of the last kick */
 +   BOOL msaa; /* TopazGpu: MSAA caps only on the 10.1 DDI (FL 10_0 devices failed with them, wddm23/24) */
 +   int msaaMode; /* TopazGpu v5: TOPAZ_MSAA_MODE at CreateDevice (scripts/derive/mesa_msaa_v5.py) */
 +   BOOL msaaLog; /* TopazGpu v5: TOPAZ_MSAA_LOG */
@@ -3957,7 +4085,16 @@ index d98792e..4039cf7 100644
     enum mesa_prim primitive;
  
     struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];
-@@ -149,11 +157,34 @@ CastPipeDevice(DXGI_DDI_HDEVICE hDevice)
+@@ -116,6 +126,8 @@ struct Device
+    BOOL vbuffers_changed;
+    
+    mtx_t CreateResourceMtx;
++   HANDLE *q2qDealloc;              /* q2q v32: runtime resource handles owed a pfnDeallocateCb (Flush / Present) */
++   unsigned q2qDeallocN, q2qDeallocCap;
+ };
+ 
+ 
+@@ -149,11 +161,34 @@ CastPipeDevice(DXGI_DDI_HDEVICE hDevice)
  }
  
  
@@ -3993,15 +4130,30 @@ index d98792e..4039cf7 100644
        pDevice->UMCallbacks.pfnSetErrorCb(pDevice->hRTCoreLayer, hr);
     }
  }
-@@ -168,6 +199,7 @@ struct Resource
+@@ -168,6 +203,14 @@ struct Resource
     struct pipe_resource *resource;
     struct pipe_transfer **transfers;
     struct pipe_stream_output_target *so_target;
 +   D3DKMT_HANDLE hAllocation;       /* TopazGpu C2: WDDM allocation naming the BO (0 = none) */
++   /* q2q v29 (diagnostic, TOPAZ_LEAKLOG): 0 untracked, 1 created plain, 2 created with a WDDM allocation, 3 opened */
++   unsigned q2qKind;
++   uint32_t q2qBo, q2qBytes, q2qSerial;
++   unsigned long long q2qT;
++   HANDLE q2qRT;      /* q2q v32: runtime resource handle (hRTResource) of a resource with a kernel resource: created with a
++                         WDDM allocation or opened; given back with pfnDeallocateCb (TOPAZ_DEALLOC) */
++   bool q2qPrimary;   /* q2q v32: a primary is deallocated inside DestroyResource, never deferred */
  };
  
  
-@@ -281,6 +313,7 @@ CastPipeBlendState(D3D10DDI_HBLENDSTATE hBlendState)
+@@ -260,6 +303,7 @@ CastPipeDepthStencilView(D3D10DDI_HDEPTHSTENCILVIEW hDepthStencilView)
+ struct BlendState
+ {
+    void *handle;
++   unsigned q2qSummary[4];   /* q2q v28: rt0 blend_enable, rgb src, rgb dst, colormask (DRAWLOG) */
+ };
+ 
+ 
+@@ -281,6 +325,7 @@ CastPipeBlendState(D3D10DDI_HBLENDSTATE hBlendState)
  struct DepthStencilState
  {
     void *handle;
@@ -4009,7 +4161,7 @@ index d98792e..4039cf7 100644
  };
  
  
-@@ -302,6 +335,7 @@ CastPipeDepthStencilState(D3D10DDI_HDEPTHSTENCILSTATE hDepthStencilState)
+@@ -302,6 +347,7 @@ CastPipeDepthStencilState(D3D10DDI_HDEPTHSTENCILSTATE hDepthStencilState)
  struct RasterizerState
  {
     void *handle;
@@ -4017,7 +4169,7 @@ index d98792e..4039cf7 100644
  };
  
  
-@@ -399,6 +433,7 @@ struct Query
+@@ -399,6 +445,7 @@ struct Query
     struct pipe_query *handle;
     INT SeqNo;
     UINT GetDataCount;
@@ -4025,7 +4177,7 @@ index d98792e..4039cf7 100644
  
     D3D10_DDI_QUERY_DATA_PIPELINE_STATISTICS Statistics;
  };
-@@ -418,3 +453,15 @@ CastPipeQuery(D3D10DDI_HQUERY hQuery)
+@@ -418,3 +465,24 @@ CastPipeQuery(D3D10DDI_HQUERY hQuery)
     return pQuery ? pQuery->handle : NULL;
  }
  
@@ -4037,10 +4189,19 @@ index d98792e..4039cf7 100644
 +HRESULT TopazWddmCreateAllocation(Device *pDevice, Resource *pResource, const D3D10DDIARG_CREATERESOURCE *pCreate, bool noScanout);
 +bool TopazWddmNoFlip(void);
 +void TopazWddmDestroyAllocation(Device *pDevice, Resource *pResource);
++void TopazLeakTrack(Resource *pResource, unsigned kind, unsigned fmt, unsigned bind, unsigned misc);   /* q2q v29 */
++void TopazLeakUntrack(Resource *pResource);
++void TopazWddmDestroyKick(Device *pDevice, bool fromDestroy);   /* q2q v30 */
++bool TopazWddmDeallocQueue(Device *pDevice, Resource *pResource);   /* q2q v32 */
++void TopazWddmDeallocFlush(Device *pDevice, const char *why);       /* q2q v32 */
 +struct pipe_resource *TopazWddmOpen(Device *pDevice, const D3D10DDIARG_OPENRESOURCE *pOpen, D3DKMT_HANDLE *phAllocation);
 +HRESULT TopazWddmPresent(Device *pDevice, Resource *pSrc, Resource *pDst, void *pDXGIContext);
 +bool TopazWddmEnabled(void);
 +bool TopazWddmKernelGate(const D3D10DDIARG_OPENADAPTER *pOpenData);
++/* q2q v28 (diagnostic): TOPAZ_DENYPROC=<a.exe,b.exe> fails OpenAdapter in those processes (the D3D runtime falls back
++ * to WARP); TOPAZ_LOGPROC=<a.exe,...> limits the umd.log.enable log to those processes */
++bool TopazWddmDenied(void);
++extern "C" bool TopazDrawLogOn(void);
 diff --git a/src/gallium/frontends/d3d10umd/gdikmt_d3dddi.cpp b/src/gallium/frontends/d3d10umd/gdikmt_d3dddi.cpp
 index df210f1..ae47b51 100644
 --- a/src/gallium/frontends/d3d10umd/gdikmt_d3dddi.cpp
@@ -4886,10 +5047,10 @@ index e614dae..7d6bbba 100644
     return VK_SUCCESS;
 diff --git a/src/freedreno/drm/wddm/fd_wddm.c b/src/freedreno/drm/wddm/fd_wddm.c
 new file mode 100644
-index 0000000..49456e8
+index 0000000..100629b
 --- /dev/null
 +++ b/src/freedreno/drm/wddm/fd_wddm.c
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,600 @@
 +/*
 + * libdrm subset for freedreno on Windows: every DRM ioctl becomes one TopazGpu escape
 + * (topazgpu_escape.h) to the WDDM KMD, which implements the Linux msm driver's ioctls with the
@@ -5172,6 +5333,61 @@ index 0000000..49456e8
 +   ReleaseSRWLockExclusive(&mk_lock);
 +}
 +
++/* q2q v29 (diagnostic, TOPAZ_LEAKLOG): the GEM handles this process holds in the KMD (GEM_NEW / GEM_OPEN minus GEM_CLOSE),
++ * counted per handle (the KMD's handle = name = table index < 8192) with the size the KMD reported. Read by the UMD summary. */
++#define Q2Q_LK_HANDLES 8192
++static SRWLOCK lk_lock = SRWLOCK_INIT;
++static uint16_t lk_refs[Q2Q_LK_HANDLES];
++static uint8_t lk_opened[Q2Q_LK_HANDLES];
++static uint32_t lk_size[Q2Q_LK_HANDLES];
++static uint64_t lk_live_count, lk_live_bytes, lk_open_count, lk_open_bytes, lk_n_new, lk_n_open, lk_n_close, lk_n_close_unknown;
++
++static void
++lk_track(unsigned nr, const void *data)
++{
++   AcquireSRWLockExclusive(&lk_lock);
++   if (nr == DRM_COMMAND_BASE + DRM_MSM_GEM_NEW) {
++      const struct drm_msm_gem_new *r = (const struct drm_msm_gem_new *)data;
++      uint32_t h = r->handle, sz = (uint32_t)((r->size + 4095) & ~4095ull);
++      lk_n_new++;
++      if (h < Q2Q_LK_HANDLES) {
++         if (!lk_refs[h]++) { lk_size[h] = sz; lk_opened[h] = 0; lk_live_count++; lk_live_bytes += sz; }
++      }
++   } else if (nr == TOPAZGPU_NR_GEM_OPEN) {
++      const struct drm_gem_open *r = (const struct drm_gem_open *)data;
++      uint32_t h = r->handle, sz = (uint32_t)r->size;
++      lk_n_open++;
++      if (h < Q2Q_LK_HANDLES) {
++         if (!lk_refs[h]++) {
++            lk_size[h] = sz; lk_opened[h] = 1; lk_live_count++; lk_live_bytes += sz; lk_open_count++; lk_open_bytes += sz;
++         }
++      }
++   } else if (nr == TOPAZGPU_NR_GEM_CLOSE) {
++      const struct drm_gem_close *r = (const struct drm_gem_close *)data;
++      uint32_t h = r->handle;
++      lk_n_close++;
++      if (h < Q2Q_LK_HANDLES && lk_refs[h]) {
++         if (!--lk_refs[h]) {
++            lk_live_count--; lk_live_bytes -= lk_size[h];
++            if (lk_opened[h]) { lk_open_count--; lk_open_bytes -= lk_size[h]; }
++            lk_size[h] = 0; lk_opened[h] = 0;
++         }
++      } else
++         lk_n_close_unknown++;
++   }
++   ReleaseSRWLockExclusive(&lk_lock);
++}
++
++/* out: live handles, live bytes, live opened handles, opened bytes, GEM_NEW, GEM_OPEN, GEM_CLOSE, unknown closes */
++void
++fd_wddm_q2q_gem_stats(uint64_t out[8])
++{
++   AcquireSRWLockShared(&lk_lock);
++   out[0] = lk_live_count; out[1] = lk_live_bytes; out[2] = lk_open_count; out[3] = lk_open_bytes;
++   out[4] = lk_n_new; out[5] = lk_n_open; out[6] = lk_n_close; out[7] = lk_n_close_unknown;
++   ReleaseSRWLockShared(&lk_lock);
++}
++
 +void fd_wddm_submit_before(int fd, void *data); /* q2q v16: fd for the KMD seqno waits */
 +void fd_wddm_submit_after(int fd, void *data);
 +
@@ -5222,6 +5438,9 @@ index 0000000..49456e8
 +         memcpy(data, e->data, size);
 +      if (ret == 0 && nr == DRM_COMMAND_BASE + DRM_MSM_GEM_SUBMIT)
 +         fd_wddm_submit_after(fd, data);
++      if (ret == 0 && (nr == DRM_COMMAND_BASE + DRM_MSM_GEM_NEW || nr == TOPAZGPU_NR_GEM_OPEN ||
++                       nr == TOPAZGPU_NR_GEM_CLOSE))
++         lk_track(nr, data);   /* q2q v29 */
 +   } else {
 +      ret = -EIO;
 +   }
@@ -12801,10 +13020,10 @@ index 0000000..58e25bc
 +extern "C" void TopazWddmLogf(const char *fmt, ...) { (void)fmt; } /* the gallium UMD log is not part of turnip */
 diff --git a/src/gallium/frontends/d3d10umd/topaz_wddm.cpp b/src/gallium/frontends/d3d10umd/topaz_wddm.cpp
 new file mode 100644
-index 0000000..182440d
+index 0000000..e6d5d2f
 --- /dev/null
 +++ b/src/gallium/frontends/d3d10umd/topaz_wddm.cpp
-@@ -0,0 +1,559 @@
+@@ -0,0 +1,846 @@
 +/*
 + * TopazGpu step C2: the WDDM side of resources that leave the UMD (docs/P8_gpu.md in topaz-woa).
 + *
@@ -13075,6 +13294,10 @@ index 0000000..182440d
 +         tPrev.QuadPart = 0;
 +      }
 +   }
++   if (pDevice->q2qKickPending)
++      TopazWddmDestroyKick(pDevice, false);   /* q2q v30 */
++   if (pDevice->q2qDeallocN)
++      TopazWddmDeallocFlush(pDevice, "present");   /* q2q v32 */
 +   if (!pDevice->topazCtx) {
 +      /* own pfnCreateContextCb: gdikmt's leaves EngineAffinity 0 (invalid for a MultiEngineAware KMD) */
 +      struct gdikmt_context_d3dddi *c = (struct gdikmt_context_d3dddi *)calloc(1, sizeof(*c));
@@ -13093,6 +13316,12 @@ index 0000000..182440d
 +      }
 +      c->base.device = &pDevice->device.base;
 +      c->hContext = cc.hContext;
++      c->base.pCommandBuffer = cc.pCommandBuffer;   /* q2q v30: for the no-op RenderCb */
++      c->base.CommandBufferSize = cc.CommandBufferSize;
++      c->base.pAllocationList = cc.pAllocationList;
++      c->base.AllocationListSize = cc.AllocationListSize;
++      c->base.pPatchLocationList = cc.pPatchLocationList;
++      c->base.PatchLocationListSize = cc.PatchLocationListSize;
 +      pDevice->topazCtx = &c->base;
 +   }
 +   /* not gdikmt's present(): it never passes a destination; a DXGI blt present with hDstResource
@@ -13114,6 +13343,164 @@ index 0000000..182440d
 +         TopazWddmLogf("topaz: PresentCb src 0x%x dst 0x%x ctx %p -> 0x%08lx\n", p.hSrcAllocation, p.hDstAllocation,
 +                       p.hContext, (unsigned long)hr);
 +      return hr;
++   }
++}
++
++/* q2q v30 (TOPAZ_DESTROYKICK=1, umd.env): the runtime / VidMm only finish closing and destroying the kernel allocations of a
++ * destroyed resource once a submission of the device's own context retires after it. freedreno submits through msm escapes, so
++ * a context of ours sees a RenderCb almost never (KMD journal lk2: 31 SubmitCommand calls per boot) and DWM kept every opened
++ * allocation of every Chromium surface until it exited (OpenAllocation 98 -> 301, CloseAllocation 46 flat). After DestroyResource
++ * of a resource with a WDDM allocation, one 16-byte no-op command buffer goes through pfnRenderCb on the device's context
++ * (created if needed): at once if the last kick of the device is >= 50 ms old, else at the next Present of the device. The KMD
++ * renders a buffer without a marker as a no-op DMA buffer. Unset = v29. */
++static int topaz_kick = -1;
++
++static struct gdikmt_context_d3dddi *
++TopazWddmEnsureCtx(Device *pDevice)
++{
++   if (!pDevice->topazCtx) {
++      struct gdikmt_context_d3dddi *c = (struct gdikmt_context_d3dddi *)calloc(1, sizeof(*c));
++      D3DDDICB_CREATECONTEXT cc;
++      HRESULT hrc;
++      if (!c)
++         return NULL;
++      memset(&cc, 0, sizeof(cc));
++      cc.NodeOrdinal = 0;
++      cc.EngineAffinity = 1;
++      hrc = pDevice->device.KTCallbacks.pfnCreateContextCb(pDevice->device.hRTDevice, &cc);
++      TopazWddmLogf("topaz: CreateContextCb (kick) -> 0x%08lx hContext %p\n", (unsigned long)hrc, cc.hContext);
++      if (FAILED(hrc)) {
++         free(c);
++         return NULL;
++      }
++      c->base.device = &pDevice->device.base;
++      c->hContext = cc.hContext;
++      c->base.pCommandBuffer = cc.pCommandBuffer;
++      c->base.CommandBufferSize = cc.CommandBufferSize;
++      c->base.pAllocationList = cc.pAllocationList;
++      c->base.AllocationListSize = cc.AllocationListSize;
++      c->base.pPatchLocationList = cc.pPatchLocationList;
++      c->base.PatchLocationListSize = cc.PatchLocationListSize;
++      pDevice->topazCtx = &c->base;
++   }
++   return (struct gdikmt_context_d3dddi *)pDevice->topazCtx;
++}
++
++void
++TopazWddmDestroyKick(Device *pDevice, bool fromDestroy)
++{
++   static unsigned kicks, failures;
++   if (topaz_kick < 0) {
++      const char *e = getenv("TOPAZ_DESTROYKICK");
++      topaz_kick = e && e[0] == '1';
++   }
++   if (!topaz_kick || !pDevice)
++      return;
++   unsigned long long now = GetTickCount64();
++   if (fromDestroy && pDevice->q2qKickT && now - pDevice->q2qKickT < 50) {
++      pDevice->q2qKickPending = true;
++      return;
++   }
++   struct gdikmt_context_d3dddi *c = TopazWddmEnsureCtx(pDevice);
++   if (!c || !c->base.pCommandBuffer || c->base.CommandBufferSize < 16) {
++      if (++failures <= 8)
++         TopazWddmLogf("q2q v30: no command buffer for the kick (ctx %p)\n", c);
++      pDevice->q2qKickPending = false;
++      return;
++   }
++   memset(c->base.pCommandBuffer, 0, 16);
++   D3DDDICB_RENDER r;
++   memset(&r, 0, sizeof(r));
++   r.hContext = c->hContext;
++   r.CommandOffset = 0;
++   r.CommandLength = 16;
++   r.NumAllocations = 0;
++   r.NumPatchLocations = 0;
++   r.NewCommandBufferSize = c->base.CommandBufferSize;
++   r.NewAllocationListSize = c->base.AllocationListSize;
++   r.NewPatchLocationListSize = c->base.PatchLocationListSize;
++   HRESULT hr = pDevice->device.KTCallbacks.pfnRenderCb(pDevice->device.hRTDevice, &r);
++   if (SUCCEEDED(hr) && r.pNewCommandBuffer) {
++      c->base.pCommandBuffer = r.pNewCommandBuffer;
++      c->base.CommandBufferSize = r.NewCommandBufferSize;
++      c->base.pAllocationList = r.pNewAllocationList;
++      c->base.AllocationListSize = r.NewAllocationListSize;
++      c->base.pPatchLocationList = r.pNewPatchLocationList;
++      c->base.PatchLocationListSize = r.NewPatchLocationListSize;
++   }
++   ++kicks;
++   if (kicks <= 8 || (kicks % 256) == 0 || FAILED(hr))
++      TopazWddmLogf("q2q v30: kick #%u (%s) RenderCb -> 0x%08lx\n", kicks, fromDestroy ? "destroy" : "present",
++                    (unsigned long)hr);
++   if (FAILED(hr) && ++failures > 32)
++      topaz_kick = 0;   /* never more than a few failed calls */
++   pDevice->q2qKickPending = false;
++   pDevice->q2qKickT = now;
++}
++
++/* q2q v32 (TOPAZ_DEALLOC, ON unless umd.env says TOPAZ_DEALLOC=0): give the kernel resource of a destroyed shared / present /
++ * opened resource back to the runtime with pfnDeallocateCb(hResource = its hRTResource). The D3D10/11 DDI makes this the driver's
++ * job ("Changes from Direct3D 10": the driver defers DestroyResource and must call pfnDeallocateCb for previously destroyed shared
++ * resources during Flush(D3D10); primaries inside DestroyResource; everything before DestroyDevice returns). v27-v31 never called
++ * it (TopazWddmDestroyAllocation only forgot the handle), so every kernel resource of a device lived until the device died: lk2/lk3,
++ * DWM's opened Chromium surfaces were never closed (OpenAllocation 98 -> 301, CloseAllocation flat) and the creators' allocations
++ * never destroyed, ~20 MB of GPU memory per window operation until DWM ran out (0xC00001AD). The queue is drained at Flush, at
++ * Present and in DestroyDevice; the BO itself stays alive while freedreno still references it (its own GEM handle). */
++static int topaz_dealloc = -1;
++
++bool
++TopazWddmDeallocQueue(Device *pDevice, Resource *pResource)
++{
++   if (topaz_dealloc < 0) {
++      const char *e = getenv("TOPAZ_DEALLOC");
++      topaz_dealloc = !(e && e[0] == '0');
++      TopazWddmLogf("q2q v32: TOPAZ_DEALLOC %s\n", topaz_dealloc ? "on" : "off");
++   }
++   if (!topaz_dealloc || !pDevice || !pResource->q2qRT)
++      return false;
++   mtx_lock(&pDevice->CreateResourceMtx);
++   if (pDevice->q2qDeallocN == pDevice->q2qDeallocCap) {
++      unsigned cap = pDevice->q2qDeallocCap ? pDevice->q2qDeallocCap * 2 : 32;
++      HANDLE *n = (HANDLE *)realloc(pDevice->q2qDealloc, cap * sizeof(HANDLE));
++      if (!n) {
++         mtx_unlock(&pDevice->CreateResourceMtx);
++         return false;
++      }
++      pDevice->q2qDealloc = n;
++      pDevice->q2qDeallocCap = cap;
++   }
++   pDevice->q2qDealloc[pDevice->q2qDeallocN++] = pResource->q2qRT;
++   mtx_unlock(&pDevice->CreateResourceMtx);
++   return true;
++}
++
++void
++TopazWddmDeallocFlush(Device *pDevice, const char *why)
++{
++   static unsigned calls, failures;
++   HANDLE local[64];
++   if (!pDevice || !pDevice->q2qDeallocN)
++      return;
++   for (;;) {
++      unsigned n = 0;
++      mtx_lock(&pDevice->CreateResourceMtx);
++      while (n < 64 && pDevice->q2qDeallocN)
++         local[n++] = pDevice->q2qDealloc[--pDevice->q2qDeallocN];
++      mtx_unlock(&pDevice->CreateResourceMtx);
++      if (!n)
++         return;
++      for (unsigned i = 0; i < n; ++i) {
++         D3DDDICB_DEALLOCATE d;
++         memset(&d, 0, sizeof(d));
++         d.hResource = local[i];
++         HRESULT hr = pDevice->device.KTCallbacks.pfnDeallocateCb(pDevice->device.hRTDevice, &d);
++         ++calls;
++         if (FAILED(hr))
++            ++failures;
++         if (calls <= 16 || (calls % 512) == 0 || (FAILED(hr) && failures <= 16))
++            TopazWddmLogf("q2q v32: DeallocateCb #%u (%s) hResource %p -> 0x%08lx (failures %u)\n", calls, why, local[i],
++                          (unsigned long)hr, failures);
++      }
 +   }
 +}
 +
@@ -13171,12 +13558,91 @@ index 0000000..182440d
 +   fflush(stderr);
 +}
 +
++/* q2q v29 (diagnostic): TOPAZ_LEAKLOG=1 (umd.env, with umd.log.enable) traces the life of the resources of this process:
++ * every opened resource, every resource created with a WDDM allocation and every plain one of 1 MiB or more, with BO handle,
++ * size and age at DestroyResource; every 5 s a summary of the live ones per kind and of the GEM handles the process holds in
++ * the KMD (fd_wddm.c). TOPAZ_LEAKLOG=2 also traces the small plain ones. Unset = v28. */
++extern "C" unsigned fd_resource_q2q_bo_info(struct pipe_resource *prsc, uint32_t *handle);
++extern "C" void fd_wddm_q2q_gem_stats(uint64_t out[8]);
++static int topaz_leak = -1;
++static volatile LONG64 topaz_lk_live[4], topaz_lk_bytes[4], topaz_lk_total[4];
++static volatile LONG topaz_lk_serial;
++static ULONGLONG topaz_lk_t0;
++static const char *const topaz_lk_name[4] = { "?", "plain", "wddm", "open" };
++
++static bool
++TopazLeakOn(void)
++{
++   if (topaz_leak < 0) {
++      const char *e = getenv("TOPAZ_LEAKLOG");
++      topaz_leak = e && (e[0] == '1' || e[0] == '2') ? e[0] - '0' : 0;
++      topaz_lk_t0 = GetTickCount64();
++   }
++   return topaz_leak > 0;
++}
++
++void
++TopazLeakTrack(Resource *r, unsigned kind, unsigned fmt, unsigned bind, unsigned misc)
++{
++   if (!TopazLeakOn() || !r->resource || kind < 1 || kind > 3)
++      return;
++   uint32_t bo = 0;
++   unsigned bytes = fd_resource_q2q_bo_info(r->resource, &bo);
++   r->q2qKind = kind;
++   r->q2qBo = bo;
++   r->q2qBytes = bytes;
++   r->q2qSerial = (uint32_t)InterlockedIncrement(&topaz_lk_serial);
++   r->q2qT = GetTickCount64();
++   InterlockedIncrement64(&topaz_lk_live[kind]);
++   InterlockedAdd64(&topaz_lk_bytes[kind], bytes);
++   InterlockedIncrement64(&topaz_lk_total[kind]);
++   if (kind != 1 || bytes >= (1u << 20) || topaz_leak >= 2)
++      TopazWddmLogf("LK %s #%u bo %u %ux%u fmt %u bind 0x%x misc 0x%x bytes %u alloc 0x%x t %.1f\n", topaz_lk_name[kind],
++                    r->q2qSerial, bo, r->resource->width0, r->resource->height0, fmt, bind, misc, bytes, r->hAllocation,
++                    (r->q2qT - topaz_lk_t0) / 1000.0);
++}
++
++void
++TopazLeakUntrack(Resource *r)
++{
++   unsigned kind = r->q2qKind;
++   if (kind < 1 || kind > 3)
++      return;
++   r->q2qKind = 0;
++   InterlockedDecrement64(&topaz_lk_live[kind]);
++   InterlockedAdd64(&topaz_lk_bytes[kind], -(LONG64)r->q2qBytes);
++   if (kind != 1 || r->q2qBytes >= (1u << 20) || topaz_leak >= 2) {
++      uint32_t bo = 0;
++      fd_resource_q2q_bo_info(r->resource, &bo);
++      TopazWddmLogf("LK destroy %s #%u bo %u (now %u) bytes %u refs %d age %.1f s\n", topaz_lk_name[kind], r->q2qSerial, r->q2qBo,
++                    bo, r->q2qBytes, r->resource ? p_atomic_read(&r->resource->reference.count) : -1,
++                    (GetTickCount64() - r->q2qT) / 1000.0);
++   }
++}
++
++static void
++TopazLeakSummary(void)
++{
++   uint64_t g[8];
++   fd_wddm_q2q_gem_stats(g);
++   TopazWddmLogf("LKSUM t %.1f | plain %lld %.1f MB (made %lld) | wddm %lld %.1f MB (made %lld) | open %lld %.1f MB (made %lld)"
++                 " | gem live %llu %.1f MB, opened %llu %.1f MB | new %llu open %llu close %llu unknown %llu\n",
++                 (GetTickCount64() - topaz_lk_t0) / 1000.0,
++                 (long long)topaz_lk_live[1], topaz_lk_bytes[1] / 1048576.0, (long long)topaz_lk_total[1],
++                 (long long)topaz_lk_live[2], topaz_lk_bytes[2] / 1048576.0, (long long)topaz_lk_total[2],
++                 (long long)topaz_lk_live[3], topaz_lk_bytes[3] / 1048576.0, (long long)topaz_lk_total[3],
++                 (unsigned long long)g[0], g[1] / 1048576.0, (unsigned long long)g[2], g[3] / 1048576.0,
++                 (unsigned long long)g[4], (unsigned long long)g[5], (unsigned long long)g[6], (unsigned long long)g[7]);
++}
++
 +static DWORD WINAPI
 +TopazWddmLogFlusher(LPVOID unused)
 +{
 +   (void)unused;
-+   for (;;) {
++   for (unsigned tick = 0;; tick++) {
 +      Sleep(500);
++      if (tick % 10 == 9 && TopazLeakOn())   /* q2q v29 */
++         TopazLeakSummary();
 +      TopazWddmLogFlush();
 +   }
 +   return 0;
@@ -13186,6 +13652,33 @@ index 0000000..182440d
 +TopazWddmLogAtExit(void)
 +{
 +   TopazWddmLogFlush();
++}
++
++/* q2q v28: is this process (image base name) in the comma-separated list of an environment variable? */
++static bool
++TopazWddmProcIn(const char *var)
++{
++   const char *list = getenv(var);
++   char path[MAX_PATH];
++   if (!list || !list[0])
++      return false;
++   DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
++   const char *base = path;
++   for (DWORD i = 0; i < n && i < sizeof(path); i++)
++      if (path[i] == '\\' || path[i] == '/')
++         base = path + i + 1;
++   size_t bl = strlen(base);
++   const char *p = list;
++   while (*p) {
++      const char *e = strchr(p, ',');
++      size_t l = e ? (size_t)(e - p) : strlen(p);
++      if (l == bl && _strnicmp(p, base, l) == 0)
++         return true;
++      if (!e)
++         break;
++      p = e + 1;
++   }
++   return false;
 +}
 +
 +static void
@@ -13224,6 +13717,8 @@ index 0000000..182440d
 +      }
 +   }
 +   if (GetFileAttributesA("C:\\ProgramData\\topaz\\umd.log.enable") == INVALID_FILE_ATTRIBUTES)
++      return;
++   if (getenv("TOPAZ_LOGPROC") && !TopazWddmProcIn("TOPAZ_LOGPROC"))   /* q2q v28 */
 +      return;
 +   snprintf(path, sizeof(path), "C:\\ProgramData\\topaz\\umd-%lu.log", (unsigned long)GetCurrentProcessId());
 +   topaz_log_sync = GetFileAttributesA("C:\\ProgramData\\topaz\\umd.log.sync") != INVALID_FILE_ATTRIBUTES;
@@ -13339,6 +13834,17 @@ index 0000000..182440d
 +   if (FAILED(pOpenData->pAdapterCallbacks->pfnQueryAdapterInfoCb(pOpenData->hRTAdapter.handle, &query)))
 +      return false;
 +   return data[0] == TOPAZGPU_ESC_MAGIC && data[1] == 0x314e4547u;
++}
++
++/* q2q v28 (diagnostic): TOPAZ_DENYPROC from umd.env - this process does not use the Adreno UMD (WARP fallback) */
++bool
++TopazWddmDenied(void)
++{
++   TopazWddmLogInit();
++   if (!TopazWddmProcIn("TOPAZ_DENYPROC"))
++      return false;
++   TopazWddmLogf("topaz: v28 TOPAZ_DENYPROC - OpenAdapter fails in this process\n");
++   return true;
 +}
 +
 +/* opt-in while experimental: env TOPAZGPU_ENABLE or C:\topaz\umd.enable (needed for DWM) */
