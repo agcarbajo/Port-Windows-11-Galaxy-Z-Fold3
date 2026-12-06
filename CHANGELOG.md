@@ -2,6 +2,13 @@
 
 ## 2026-12-06
 
+- S Pen: the Wacom digitizer of the inner panel answers under Windows. Its 3.3 V supply (LDO11 of the main s2mpb02 sub-PMIC)
+  is off under Windows; with it on, the chip answers on its own pads driven as GPIOs (no GENI serial engine) and returns a
+  valid query (14979 x 11994, 4095 pressure levels). New driver `drivers/src/q2qspen` (GPL-2.0, root-enumerated HID pen,
+  polled IRQ) installs and starts on the phone; drawing with a pen is not tested yet. Notes in `research/spen.md`.
+- Audio: the BSP audio manager (ADCM) now starts with the calibration-extension values set at run time, but its trace shows
+  why no endpoint will follow: the Windows audio drivers speak AudioReach (GPR/SPF) and the ADSP firmware that TrustZone
+  accepts on this phone is the older Elite/APR stack. The BSP route to the microphone is closed; see `research/audio.md`.
 - Audio (microphone front, trials only): the audio DSP now starts under Windows. A trial SSDT
   (`uefi/acpi/ssdt/SSDT-Q2QADSP.asl`) declares the ADSP node and `tools/adsp/adsp-arm.ps1` arms it with the phone's own
   signed ADSP image; TrustZone authenticates it, the subsystem stays up and charging is not affected. The audio manager
