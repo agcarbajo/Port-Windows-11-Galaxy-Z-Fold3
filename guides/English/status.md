@@ -13,9 +13,9 @@
 | Feature | Status | Notes |
 | --- | :---: | --- |
 | Inner panel | ✅ | 120 Hz, 60/120 Hz selectable, brightness |
-| Cover panel | ✅ | 120 Hz, 60/120 Hz selectable, brightness; own EDID (physical size), 100–125 % scaling |
+| Cover panel | ✅ | 120 Hz, 60/120 Hz selectable, brightness; own EDID (physical size), 100–125 % scaling; folded, the Windows brightness slider and rotation lock work |
 | Extend / single screen | ✅ | Inner only, cover only and both, from Settings |
-| Fold detection | ✅ | Windows switches between the inner and cover panels when folding / unfolding |
+| Fold detection | ✅ | Windows switches between the inner and cover panels when folding / unfolding (cover in about 0.3 s) |
 | External display (USB-C) | ✅ | Native DisplayPort alt mode (pin assignment D, 2 lanes) as a third screen, 1080p; extend and duplicate; unplug / replug works |
 | External display while folded | ✅ | The cover and external screens stay on; with the case closed over the cover, the external only |
 

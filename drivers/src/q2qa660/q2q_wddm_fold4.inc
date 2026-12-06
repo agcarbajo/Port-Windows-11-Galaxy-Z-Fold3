@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * h4r6cv (2026-12-06): q2q_wddm_fold3.inc polled every ~128 ms (sample every 40 rounds, folded re-apply every 16) and the fold
+ * state published in the volatile key Services\Q2qA660Pnp\Live (scripts/derive/make_wddm136port_h4r6cv.py).
  * wddm133: q2q_wddm_fold2.inc + lid simulation for software tests (Q2qLidSim lease) (scripts/derive/lid_swap_133.py).
  * wddm126: q2q_wddm_fold.inc + folded (gpio80 = 1, two reads) -> inner panel off (reason 8), open -> on (scripts/derive/fold_lid_126.py).
  * wddm125: the fold sensor (AKM AK09973D digital hall, "digital_hall@10" of the q2q DT) read from the miniport's DCVS
@@ -251,7 +253,37 @@ static VOID q2q_lidsim_read(VOID)
     }
 }
 
-/* DCVS thread, ~512 ms */
+/* h4r6cv: user-mode view of the fold. Q2qCvCommitMs / Q2qCvFlipMs are stamped by the display include. DCVS thread, PASSIVE. */
+static volatile LONG Q2qCvCommitMs, Q2qCvFlipMs, Q2qCvFoldMs, Q2qCvFoldSeq, Q2qCvPubEvents;
+static LONG Q2qCvPub[5] = { -1, -1, -1, -1, -1 };
+static VOID q2q_cv_publish(VOID)
+{
+    static const WCHAR *names[5] = { L"Folded", L"FoldSeq", L"FoldMs", L"CoverCommitMs", L"CoverFlipMs" };
+    UNICODE_STRING path = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Q2qA660Pnp\\Live");
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key;
+    LONG now[5];
+    ULONG i, disp = 0;
+    NTSTATUS status;
+    now[0] = Q2qFoldState; now[1] = Q2qCvFoldSeq; now[2] = Q2qCvFoldMs; now[3] = Q2qCvCommitMs; now[4] = Q2qCvFlipMs;
+    for (i = 0; i < 5; ++i) if (now[i] != Q2qCvPub[i]) break;
+    if (i == 5 || now[0] < 0) return;
+    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    status = ZwCreateKey(&key, KEY_SET_VALUE, &oa, 0, NULL, REG_OPTION_VOLATILE, &disp);
+    if (NT_SUCCESS(status)) {
+        for (i = 0; i < 5; ++i) {
+            UNICODE_STRING n;
+            ULONG v = (ULONG)now[i];
+            RtlInitUnicodeString(&n, names[i]);
+            if (now[i] != Q2qCvPub[i] && NT_SUCCESS(ZwSetValueKey(key, &n, 0, REG_DWORD, &v, sizeof(v)))) Q2qCvPub[i] = now[i];
+        }
+        ZwClose(key);
+    }
+    if (InterlockedIncrement(&Q2qCvPubEvents) <= 48)
+        q2q_wddm_event("cv_publish_fold_seq_foldms", status, ((ULONGLONG)(ULONG)now[0] << 56) | ((ULONGLONG)((ULONG)now[1] & 0xffffff) << 32) | (ULONG)now[2]);
+}
+
+/* DCVS thread, ~128 ms (h4r6cv; ~512 ms before) */
 static VOID q2q_fold_poll(ULONG round)
 {
     UCHAR d[7];
@@ -262,12 +294,14 @@ static VOID q2q_fold_poll(ULONG round)
     sw = Q2qSimOn ? Q2qSimFolded : (LONG)(READ_REGISTER_ULONG((PULONG)&Q2qFoldSw[1]) & 1UL);
     if (sw == Q2qFoldSwLast && sw != Q2qFoldState) { /* wddm126: two equal reads */
         Q2qFoldState = sw;
+        InterlockedExchange(&Q2qCvFoldMs, (LONG)(KeQueryInterruptTime() / 10000ULL)); /* h4r6cv */
+        InterlockedIncrement(&Q2qCvFoldSeq);
         if (InterlockedIncrement(&Q2qFoldStateEvents) <= 64)
             q2q_wddm_event("wddm126_fold_state", STATUS_SUCCESS,
                 ((KeQueryInterruptTime() / 10000000ULL) << 32) | (ULONG)sw);
         q2q_panel_reason(0, 8, sw == 1);
         Q2qFoldRetry = 0;
-    } else if (Q2qFoldState == 1 && ++Q2qFoldRetry >= 4) { /* folded: re-apply every ~2 s */
+    } else if (Q2qFoldState == 1 && ++Q2qFoldRetry >= 16) { /* folded: re-apply every ~2 s (h4r6cv: 16 x 128 ms) */
         Q2qFoldRetry = 0;
         q2q_panel_reason(0, 8, TRUE);
     }
@@ -277,7 +311,8 @@ static VOID q2q_fold_poll(ULONG round)
                 ((KeQueryInterruptTime() / 10000000ULL) << 32) | (ULONG)sw);
         Q2qFoldSwLast = sw;
     }
-    if ((round % 10) != 0) return; /* a sample every ~5 s */
+    q2q_cv_publish(); /* h4r6cv */
+    if ((round % 40) != 0) return; /* a sample every ~5 s (h4r6cv: 40 x 128 ms) */
     RtlZeroMemory(d, sizeof(d));
     Q2qI2cSda = Q2qFoldSda; Q2qI2cScl = Q2qFoldScl;
     ok = q2q_i2c_read(0x10, 0x17, d, 7);

@@ -13,9 +13,9 @@
 | Función | Estado | Notas |
 | --- | :---: | --- |
 | Pantalla interior | ✅ | 120 Hz, 60/120 Hz seleccionable, brillo |
-| Pantalla exterior | ✅ | 120 Hz, 60/120 Hz seleccionable, brillo; EDID propio (tamaño físico), escala 100–125 % |
+| Pantalla exterior | ✅ | 120 Hz, 60/120 Hz seleccionable, brillo; EDID propio (tamaño físico), escala 100–125 %; plegado funcionan el control de brillo y el bloqueo de rotación de Windows |
 | Extender / una sola pantalla | ✅ | Solo interior, solo exterior o las dos, desde Configuración |
-| Detección de plegado | ✅ | Windows cambia entre la pantalla interior y la exterior al plegar y desplegar |
+| Detección de plegado | ✅ | Windows cambia entre la pantalla interior y la exterior al plegar y desplegar (a la exterior en unos 0,3 s) |
 | Pantalla externa (USB-C) | ✅ | DisplayPort alt mode nativo (asignación D, 2 carriles) como tercera pantalla, 1080p; extender y duplicar; desenchufar y volver a enchufar funciona |
 | Pantalla externa con el móvil cerrado | ✅ | Siguen encendidas la exterior y la externa; con la funda cerrada sobre la exterior, solo la externa |
 

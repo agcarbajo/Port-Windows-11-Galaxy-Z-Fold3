@@ -2,6 +2,13 @@
 
 ## 2026-12-06
 
+- Cover display when folded: the switch to the cover takes about 0.3 s instead of 2-6 s, and the
+  Windows brightness slider and rotation lock work. The GPU / display driver (`h4r6cv2`) reads the fold
+  sensor every 128 ms, publishes the fold state for q2qfold and keeps the inner panel connected (dark)
+  while folded (`Q2qFoldKeep`, set by the INF). q2qfold 1.3.0 switches to the cover as soon as the
+  driver reports the fold (q2qfold 1.3.1). Folded, q2qfold sets the cover brightness from the slider
+  level; Windows auto-brightness, which reads the inner panel's light sensor, does not dim the cover.
+  DpxDaily accepts the new driver.
 - q2qbatt 0.3.18: the battery charge current is set to 1800 mA while charging (Windows inherited
   100 or 900 mA from the previous boot, so the battery could not take more even with a good charger).
   The input limit is unchanged.

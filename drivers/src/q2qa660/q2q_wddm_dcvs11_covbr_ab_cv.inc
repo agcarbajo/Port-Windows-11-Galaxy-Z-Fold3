@@ -55,6 +55,8 @@ static volatile LONG Q2qDcvsFloor, Q2qDcvsFloorEvents; /* h4r6pf: Parameters Q2q
 static volatile LONG Q2qDispFlips, Q2qCovFlips; /* h4r6ab: tentative definitions, the same objects as in the display include */
 static volatile LONG Q2qDcvsAnim = 4, Q2qDcvsAnimEvents; /* h4r6ab: Parameters Q2qDcvsAnim (0 off, 1..4), default 4 */
 static volatile LONG Q2qItOff, Q2qItOffEvents; /* h4r6it2: Parameters Q2qItOff (1 = no idle tick), absent = 0 */
+static volatile LONG Q2qFoldKeep, Q2qFoldKeepEvents; /* h4r6cv: Parameters Q2qFoldKeep (1 = inner child connected while folded) */
+static volatile LONG Q2qHpdPending; /* h4r6cv: tentative definition, the same object as in the display include */
 static VOID q2q_dcvs_floor_read(VOID) /* h4r6pf: governor thread, PASSIVE_LEVEL */
 {
     UNICODE_STRING path = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Q2qA660Pnp\\Parameters");
@@ -101,6 +103,23 @@ static VOID q2q_dcvs_floor_read(VOID) /* h4r6pf: governor thread, PASSIVE_LEVEL 
             InterlockedExchange(&Q2qItOff, (LONG)ov);
             if (InterlockedIncrement(&Q2qItOffEvents) <= 32)
                 q2q_wddm_event("it2_off_up_value", STATUS_SUCCESS, ((KeQueryInterruptTime() / 10000ULL) << 8) | ov);
+        }
+    }
+    {   /* h4r6cv: Q2qFoldKeep, absent = 0 (h4r6it2: the inner child is disconnected while folded) */
+        UNICODE_STRING kn = RTL_CONSTANT_STRING(L"Q2qFoldKeep");
+        ULONG kv = 0;
+        if (NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &oa))) {
+            if (NT_SUCCESS(ZwQueryValueKey(key, &kn, KeyValuePartialInformation, info, sizeof(raw), &len)) &&
+                    info->Type == REG_DWORD && info->DataLength == sizeof(ULONG))
+                kv = *(ULONG UNALIGNED *)info->Data;
+            ZwClose(key);
+        }
+        kv = kv ? 1 : 0;
+        if ((LONG)kv != Q2qFoldKeep) {
+            InterlockedExchange(&Q2qFoldKeep, (LONG)kv);
+            InterlockedExchange(&Q2qHpdPending, 1); /* the next q2q_hpd_poll (~128 ms) re-evaluates the children */
+            if (InterlockedIncrement(&Q2qFoldKeepEvents) <= 32)
+                q2q_wddm_event("cv_fold_keep_up_value", STATUS_SUCCESS, ((KeQueryInterruptTime() / 10000ULL) << 8) | kv);
         }
     }
     if (v > Q2Q_DCVS_LEVELS - 1) v = Q2Q_DCVS_LEVELS - 1;
@@ -234,7 +253,7 @@ static VOID q2q_hpd_poll(VOID); /* wddm133: display include */
 static volatile LONG Q2qPanelWantOff[2]; /* gate2: tentative definition, the same object as in q2q_wddm_disp_w34.inc */
 static VOID q2q_covbr_poll(VOID); /* covbr: q2q_wddm_brightness3_covbr.inc */
 static volatile LONG Q2qHallEvents;
-#include "q2q_wddm_fold3.inc" /* wddm125, wddm133 */
+#include "q2q_wddm_fold4.inc" /* wddm125, wddm133; h4r6cv: ~128 ms poll + published fold state */
 /* wddm134: fold / case state for the two touch drivers, see scripts/derive/touch_gate_134.py. DCVS thread, PASSIVE. */
 static PCALLBACK_OBJECT Q2qTouchGate;
 static ULONG Q2qTouchGateLast = 0xFFFFFFFFUL;
@@ -336,7 +355,7 @@ static VOID q2q_dcvs_thread(PVOID context)
                     q2q_dcvs_event("wddm116_thermal_cap_level_decic", STATUS_SUCCESS, ((ULONGLONG)(ULONG)cap << 32) | (ULONG)hot);
             }
         }
-        if ((rnd & 15) == 0) q2q_fold_poll((ULONG)rnd >> 4); /* wddm125: ~512 ms */
+        if ((rnd & 3) == 0) q2q_fold_poll((ULONG)rnd >> 2); /* h4r6cv: ~128 ms (wddm125: ~512 ms) */
         if (hall && (rnd & 3) == 0) { /* wddm120: ~128 ms */
             LONG hlv = Q2qSimOn ? (Q2qSimHallClosed ? 0 : 1) : (LONG)(READ_REGISTER_ULONG(hall + 1) & 1U); /* wddm133 */
             if (hlv == hallLast && hlv != hallState) {

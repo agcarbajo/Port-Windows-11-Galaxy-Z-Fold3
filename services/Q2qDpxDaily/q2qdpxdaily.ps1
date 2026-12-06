@@ -29,7 +29,9 @@ $logDir = Join-Path $dir 'log'
 $log = Join-Path $logDir 'dpxdaily.log'
 $KmdOk = @('F1077F64F37AEA3D23A92D1E1C5F775A0FA08B74B7F7CDB43DDC742132226601',   # h4r6: reads DpxIn\DpxRails (wait) and DpxRot (clone)
            'D5F87FF029E32F18FAFF36E4E8AEF7A08CB924306D5DC242B7551D1C6620BA77',   # h4r6ab (2026-12-03): h4r6 + animation boost, same DpxIn contract
-           '76724CC2EF57930CEA60D12DA76CAC71BFDCF4D77553CC10CF5D80B108989000')   # h4r6it2 (2026-12-03): h4r6ab + idle tick, same DpxIn contract
+           '76724CC2EF57930CEA60D12DA76CAC71BFDCF4D77553CC10CF5D80B108989000',   # h4r6it2 (2026-12-03): h4r6ab + idle tick, same DpxIn contract
+           '6C0623E6D97A2D125A484B5AE3A7DFD7E97D87186B3CED6760E9E1AA26390F25',   # h4r6cv (2026-12-06): h4r6it2 + fold poll / Live key / Q2qFoldKeep, same DpxIn contract
+           '7BBDF2C80631F7126634AFCB5F486EAA2E370B40EAAC84C9C5E35EF06C128086')   # h4r6cv2 (2026-12-06): h4r6cv + cover brightness owned by q2qfold folded, same DpxIn contract
 $ProbeSha = 'CC1848F7B26980EA2277E62E9F7A434147937B91FCC89191A06B02EC13D38361'
 $AuditedSpmi = '214F60FB300BE751F708A11A954248680B1CA5A644D449648A29568BF521D888'
 $RailsUntil = 600
@@ -142,7 +144,7 @@ Note "start: DpxChild=[$child] DpxTrial=[$trial] kmd=$(if ($kmd.Length -ge 8) { 
 PdLog
 if ($child -ne 2) { PdOnly 'DpxChild is not 2: the KMD has no external child in this boot; nothing done' }
 if ($null -ne $trial -and $trial -ne 0) { PdOnly 'DpxTrial is set: a DP trial thread owns the DP in this boot; nothing done' }
-if ($KmdOk -notcontains $kmd) { PdOnly 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2): nothing done' }
+if ($KmdOk -notcontains $kmd) { PdOnly 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2 / h4r6cv / h4r6cv2): nothing done' }
 
 # ---- the volatile DpxIn key. A DpxIn that is persistent (left by an old trial) is refused: DpxRails must never survive a boot ----
 function DpxInSet($name, [int]$value) {
@@ -306,8 +308,8 @@ while ($true) {
 # SIG # Begin signature block
 # MIIHVwYJKoZIhvcNAQcCoIIHSDCCB0QCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCC2Qvz09wziNT8p
-# rtfRnEQnC/fk1SMxCi+/8/gh8dZmlqCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAUv7euXy/CMTBz
+# EkWEv0lAYrQ66XBjaWxQgS8tYmwd/6CCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
 # rUbzsct30wuEMA0GCSqGSIb3DQEBCwUAMDExLzAtBgNVBAMMJlEycVNpZ25pbmdQ
 # cm9iZS0yMDI2MTAxM1QxNzM3NDkwMDIzOTFaMB4XDTI2MTAxMjE0MzAwMloXDTI3
 # MTAxMzE1NDE1MVowMTEvMC0GA1UEAwwmUTJxU2lnbmluZ1Byb2JlLTIwMjYxMDEz
@@ -334,14 +336,14 @@ while ($true) {
 # MTNUMTczNzQ5MDAyMzkxWgIQF6pvE2l13q1G87HLd9MLhDANBglghkgBZQMEAgEF
 # AKCBhDAYBgorBgEEAYI3AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgor
 # BgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3
-# DQEJBDEiBCBBFuTewlQCBbW1vWzgP0tG/WAtXTugBQzlZtyMd4GGpDANBgkqhkiG
-# 9w0BAQEFAASCAYA7rJhv7tLt2c/ZiuIGeWbwWFW4SCBSktiKOPXnm6t3tmOqjY2Y
-# Rpt6yMkJzdTwk80Tb4ulBHp7/QM1WGDc9I9okPmvfJC1MAmphCsVF9U5j95MBbOk
-# wg9DBimbGlzZcxpRU6NVgUwiUFCujIiz+L0/jb0dGLOrokzZ55nstldg6gDdLSO0
-# 50eYGUTkGEujMCmXq7+MUlBdH/H/9mNuuL/F1bQ/28fugp6yXe+MZsaXAxYBNF48
-# 6elqGREhkQa3SkARo263AWsLRo1yNTpZxlx2akPftVP7u5ifuslqKNuRPignYWoS
-# IOHzuGHeI4QgAXFX+aiA7YQ1m0FkfcwxsS/lpfqU+rwltZ5TYQHumhTkDqQlY1CK
-# E6Y5fd/QETE1/hcpCx9COBQasb4ZS7poP3S6HF6kXdxLXlGIs9+9z4SoX8qlvkO2
-# uEafyGuyiKyhGYqVJE89b+tmea6nzUmRe2LGcz3U3bb+M4wzXtTNPxSnMiE3u8o1
-# qOMoFJeWBHv/JAM=
+# DQEJBDEiBCCiVNNc3XqKOSsyuUgRoRi+YLB7lOWLx0Bn3uU0lP3FJTANBgkqhkiG
+# 9w0BAQEFAASCAYA7malBJRBMjnteQjVSYjCpOdvn6Jxs7Oh+hmplyxBXSH9Gpds+
+# U40yXGPtzAYOzCaZjOAiRrNscLHWMAYr3ZfdWHe5e12wMcrkqc/E0MVB9T+/mgQ1
+# NoeOEGZ7D9lTjuL9iawDL0dz9lCvQwHoC37b8UpLo6ORkiTQLiqCkUavVs3W4DwK
+# c3OgxECR9nE5fdKARDwJecU9UU7GB+OPRoSGC9vCxVjFNM6khS69UtAYdPwlkZYD
+# 4O9oIbv+gI6QHHjjcIjY7D0OLeuWKZjFXCu0/BkbzrX3ITF9ZN9WYgzmICir3asm
+# ZyDEnkn0XFq9mvkmz2fBus5IUOGzfnpBWPNNMZE1LxLzi70cvrcvpMNm57bXPoJi
+# AUnzRXxKGZyPOhQZOWVz5E4LkGnGuhsZuOB7ElJyKkMzOf3RZT0cV0odcCfxNNd/
+# NA9PZGu+aQUbAd2AVhssZgAgKohIQArkxPp1O4rmN+uPpjX3d/VQT+6WkHD4zHKE
+# tmqqBuYVw3//L7o=
 # SIG # End signature block

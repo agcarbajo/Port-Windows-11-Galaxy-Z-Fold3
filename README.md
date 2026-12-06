@@ -21,12 +21,12 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | --- | :---: | --- |
 | Boot / UEFI | ✅ | Mu-Silicium UEFI in `boot`, TWRP kept in `recovery` |
 | Inner display | ✅ | 120 Hz (60/120 Hz selectable), brightness |
-| Cover display | ✅ | 120 Hz (60/120 Hz selectable), brightness |
+| Cover display | ✅ | 120 Hz (60/120 Hz selectable), brightness; folded, the Windows brightness slider and rotation lock work |
 | External display (USB-C) | ✅ | Native DisplayPort alt mode as a third screen; extend, duplicate, hot-plug. Folded: cover and external screens, or the external only with the case closed |
 | GPU (Adreno 660) | ✅ | Own WDDM driver; Direct3D 9–12, Vulkan and OpenGL |
 | Inner touch | ✅ | |
 | Cover touch | ✅ | |
-| Fold detection | ✅ | Switches screens when folding / unfolding |
+| Fold detection | ✅ | Switches to the cover in about 0.3 s when folding |
 | Rotation | ✅ | Auto-rotation from the accelerometer / gyroscope |
 | Ambient light | ⚠️ | Auto-brightness on the inner display; the cover sensor is not read yet |
 | Proximity | ✅ | |

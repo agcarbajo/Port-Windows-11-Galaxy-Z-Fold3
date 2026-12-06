@@ -130,6 +130,8 @@ HKR, Parameters, EarlyAttempts, %REG_DWORD_NOCLOBBER%, 0
 ; wddm136port: locations of the journal and of a660_zap.elf / approval.bin (the miniport still checks size and SHA-256 of both)
 HKR, Parameters, JournalFolder, %REG_SZ%, "\SystemRoot\System32\LogFiles\Q2qGpu"
 HKR, Parameters, PayloadFolder, %REG_SZ%, "\??\%13%"
+; h4r6cv: the inner panel stays connected (dark) while folded, so Windows keeps its brightness slider and rotation lock
+HKR, Parameters, Q2qFoldKeep, %REG_DWORD_NOCLOBBER%, 1
 
 [Q2Q.Guard]
 DisplayName   = %GuardName%

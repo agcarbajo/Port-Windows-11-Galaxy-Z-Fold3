@@ -105,6 +105,27 @@
  *   Parameters\AccPollMs (default 1000 ms) while the cover orientation is the wanted one, and every tick only while a different
  *   orientation is being confirmed (the 3 matching samples as before): a turn is seen within ~1 s and applied ~0.4 s later.
  *   AccPollMs = 0: every tick (1.2.3 behaviour).
+ *
+ * 1.3.0 (2026-12-06, cover front: faster switch to the cover, Windows' own brightness slider and rotation lock while folded).
+ *   The miniport (KMD h4r6cv) publishes its fold decision in the volatile key Services\Q2qA660Pnp\Live (Folded, FoldSeq, FoldMs =
+ *   interrupt time in ms of the decision, CoverCommitMs, CoverFlipMs). The agent waits on that key (RegNotifyChangeKeyValue) and,
+ *   with Parameters\FoldEarly (default 1):
+ *   - folded while the inner panel is still connected (before the miniport's make-before-break disconnect, or for good with the
+ *     miniport's Parameters\Q2qFoldKeep = 1): makes the cover the only active path at once (source 1 -> target 1, supplied config,
+ *     NOT saved to the database, so the pair's stored "inner only" stays what Windows applies on an unfold with a hot-plug). Before,
+ *     the inner panel stayed in the topology until the miniport's 4 s fallback, then Windows committed an empty topology and the
+ *     agent's zero-path recovery lit the cover (fd1: 6.3 s from the simulated fold to the cover path);
+ *   - while folded with the inner panel connected and inactive, it behaves as in set 2 (cover rotation, cover brightness, tray);
+ *   - unfolded again with both panels still connected (Q2qFoldKeep), the default (inner only) is applied at once, as on a set change.
+ *   Journal: "KMD fold" lines with the miniport's decision time, the agent's delay and the cover commit / first flip once known;
+ *   the folded sample line also carries GetAutoRotationState. Without the key (another miniport) nothing changes (1.2.4).
+ *
+ * 1.3.1 (2026-12-06, after cv1-cv3): (a) while the miniport says folded, the inner panel counts as absent for the whole policy
+ *   (it may stay connected with Q2qFoldKeep = 1): folded + a USB-C monitor is set 6 again (the 1.2.x external policy, never the
+ *   open one with the dark inner panel), and a set change caused by the miniport's fold state skips the settle wait;
+ *   (b) folded, q2qfold owns the cover brightness (Q2qCoverBr bit 9, KMD h4r6cv2): Windows' levels then reach only the inner
+ *   panel, so adaptive brightness from the inner-side sensor (0-4 lux folded) no longer dims the cover; the cover follows the
+ *   user's level (the slider writes it to the power setting) within ~250 ms.
  */
 #pragma warning(disable: 4201 4214 4005)
 #define COBJMACROS
@@ -144,6 +165,7 @@ static DWORD p_topology = 1, p_rotation = 1, p_frame = 0, p_log = 1, p_tray = 1,
 static DWORD p_accint = 200; /* 1.2.3: sensor report interval in ms asked after opening a sensor; 0 = not set (1.2.2) */
 static DWORD p_accpoll = 1000; /* 1.2.4: folded accelerometer poll period while the orientation is stable; 0 = every tick (1.2.3) */
 static ULONGLONG accNextRead; /* 1.2.4 */
+static DWORD p_foldearly = 1; /* 1.3.0: act on the miniport's published fold state */
 static const char *role = "svc";
 
 /* ---- journal ---- */
@@ -198,6 +220,30 @@ static void read_params(void)
     p_external = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"External", 7); /* 1.2.0; 1.2.1: default 7 */
     p_accint = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccIntervalMs", 200); /* 1.2.3 */
     p_accpoll = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"AccPollMs", 1000); /* 1.2.4 */
+    p_foldearly = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"FoldEarly", 1); /* 1.3.0 */
+}
+
+/* 1.3.0: the miniport's published fold state (KMD h4r6cv). Interrupt time in ms, the clock of the miniport's FoldMs / CoverCommitMs /
+ * CoverFlipMs (QueryInterruptTime, Windows 10+; GetTickCount64 as the fallback). */
+#define KMD_LIVE_KEY L"SYSTEM\\CurrentControlSet\\Services\\Q2qA660Pnp\\Live"
+typedef struct { int folded; DWORD seq, foldMs, commitMs, flipMs; } KMDLIVE;
+static ULONGLONG it_ms(void)
+{
+    static VOID (WINAPI *qit)(PULONGLONG);
+    static int looked;
+    ULONGLONG t = 0;
+    if (!looked) { HMODULE m = GetModuleHandleW(L"kernelbase.dll"); looked = 1; if (m) qit = (VOID (WINAPI *)(PULONGLONG))(void *)GetProcAddress(m, "QueryInterruptTime"); }
+    if (qit) { qit(&t); return t / 10000ULL; }
+    return GetTickCount64();
+}
+static void kmd_live(KMDLIVE *k)
+{
+    k->folded = (int)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"Folded", (DWORD)-1);
+    k->seq = reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"FoldSeq", 0);
+    k->foldMs = reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"FoldMs", 0);
+    k->commitMs = reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"CoverCommitMs", 0);
+    k->flipMs = reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"CoverFlipMs", 0);
+    if (k->folded != 0 && k->folded != 1) k->folded = -1;
 }
 
 /* ---- displays ---- */
@@ -594,6 +640,37 @@ static LONG explicit_external(int panel) /* 1.2.1: 0 the external only, 1 + the 
 
 /* 1.0.4: the same panel through the GDI path: attach the known source's GDI device as the primary at (0,0) with its registry
  * (else first) mode, then apply. Another route in win32k than SetDisplayConfig, tried when that one fails. */
+/* 1.3.0: the cover the only active path, source 1 -> target 1 from QDC_ALL_PATHS, Windows picks the modes, NOT saved to the database
+ * (the pair inner + cover keeps its stored "inner only" for an unfold with a hot-plug). */
+static LONG cover_only_nosave(void)
+{
+    ALLPATHS q;
+    UINT32 i;
+    LONG rc = query_all(&q);
+    DISPLAYCONFIG_PATH_INFO pick;
+    int found = 0;
+    if (rc != ERROR_SUCCESS) return rc;
+    for (i = 0; i < q.np && !found; ++i) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tn;
+        if (!q.paths[i].targetInfo.targetAvailable || q.paths[i].sourceInfo.id != q.paths[i].targetInfo.id) continue;
+        ZeroMemory(&tn, sizeof(tn));
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tn.header.size = sizeof(tn);
+        tn.header.adapterId = q.paths[i].targetInfo.adapterId;
+        tn.header.id = q.paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tn.header) != ERROR_SUCCESS) continue;
+        CharUpperBuffW(tn.monitorDevicePath, (DWORD)wcsnlen(tn.monitorDevicePath, ARRAYSIZE(tn.monitorDevicePath)));
+        if (!wcsstr(tn.monitorDevicePath, L"#QJQ0661#")) continue;
+        pick = q.paths[i]; found = 1;
+    }
+    query_free(&q);
+    if (!found) return ERROR_NOT_FOUND;
+    pick.flags = DISPLAYCONFIG_PATH_ACTIVE;
+    pick.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    pick.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    return SetDisplayConfig(1, &pick, 0, NULL, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+}
+
 static LONG gdi_attach(int panel)
 {
     const WCHAR *gdi = known[panel ? 1 : 0].gdi;
@@ -632,6 +709,7 @@ static DWORD WINAPI call_thread(void *param)
     else if (c->op == 9) c->result = explicit_external(0);                                               /* 1.2.0 */
     else if (c->op == 10) c->result = explicit_external(1);                                              /* 1.2.0 */
     else if (c->op == 11) c->result = explicit_external(2);                                              /* 1.2.1: cover + external */
+    else if (c->op == 12) c->result = cover_only_nosave();                                               /* 1.3.0 */
     else if (c->op == 3) {
         DEVMODEW dm;
         ZeroMemory(&dm, sizeof(dm));
@@ -840,7 +918,7 @@ static void cover_brightness(ULONGLONG now)
     HKEY k;
     LONG rc;
     if (now < covbrNext) return;
-    covbrNext = now + 1000;
+    covbrNext = now + 250; /* 1.3.1: was 1000; the slider reaches the cover through the power setting */
     user_brightness(&user, &adaptive);
     /* 1.1.1: the only light sensor Windows has sits on the inner side; folded it reads 0-6 lux whatever the room (user session of
      * 2026-11-29: 0.0 folded, 99.6 a second after the unfold), so the cover took 5-10 % and ignored the user's level. Folded, the
@@ -849,9 +927,9 @@ static void cover_brightness(ULONGLONG now)
     if (als) als_close();
     (void)lux;
     want = cover_level_for(user, adaptive != 0, adaptive ? alsLux : -1);
-    if (covbrSent >= 0 && (want == covbrSent || (abs(want - covbrSent) < 3 && now - covbrWriteAt < 10000))) return;
+    if (covbrSent >= 0 && want == covbrSent) return; /* 1.3.1: no 10 s hysteresis (the level is the user's, not a sensor's) */
     covbrSeq = (covbrSeq % 0x7fffU) + 1;
-    v = (covbrSeq << 16) | 0x100U | (DWORD)want;
+    v = (covbrSeq << 16) | 0x200U | 0x100U | (DWORD)want; /* 1.3.1: bit 9 = q2qfold owns the cover level while folded (KMD h4r6cv2) */
     rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, KMD_PARAM_KEY, 0, KEY_SET_VALUE, &k);
     if (rc == ERROR_SUCCESS) { rc = RegSetValueExW(k, L"Q2qCoverBr", 0, REG_DWORD, (const BYTE *)&v, sizeof(v)); RegCloseKey(k); }
     if (covbrLogs < 200 || covbrSent < 0) {
@@ -981,6 +1059,10 @@ static ULONGLONG caseSince;
 static int zeroTries, zeroChecked, zeroNote;
 static ULONGLONG rotCheckAt; /* 1.0.5: when to compare the inner panel's rotation with the database after an unfold */
 static int rotCheckArm;
+static KMDLIVE kmd = { -1, 0, 0, 0, 0 }; /* 1.3.0 */
+static ULONGLONG kmdSeenAt, kmdSeenIt; /* 1.3.0: when the agent saw the last fold change (tick / interrupt-time ms) */
+static int kmdTries, kmdDone, kmdLogged; /* 1.3.0: early cover-only attempts of this fold, in place, commit/flip journaled */
+static int kmdKick; /* 1.3.1: the miniport's fold state changed in this tick */
 #define ROTCHECK_MS 700     /* 1.0.5: after "default in place", so Windows' own rotation handling has run first */
 #define FLAT_G 0.8          /* 1.0.5: |gravity along the screen normal| at or above this: the phone gives no orientation */
 
@@ -1192,13 +1274,27 @@ static void agent_tick(void)
 {
     ULONGLONG now = GetTickCount64();
     DISPLAYS d;
-    int set;
-    if (!dirty && now < nextPoll && !pendingDefault && lastSet != 2 && !rotCheckAt && now >= diagUntil) return;
+    int set, folded, innerRaw;
+    if (!dirty && now < nextPoll && !pendingDefault && lastSet != 2 && kmd.folded != 1 && !rotCheckAt && now >= diagUntil) return;
     if (dirty || now >= nextPoll || pendingDefault) {
         dirty = FALSE;
         nextPoll = now + 1000;
     }
     query_displays(&d);
+    if (p_foldearly) { /* 1.3.0: the miniport's published fold state */
+        KMDLIVE k;
+        kmd_live(&k);
+        if (k.folded != kmd.folded || k.seq != kmd.seq) {
+            int was = kmd.folded;
+            ULONGLONG itNow = it_ms();
+            kmdSeenAt = now; kmdSeenIt = itNow; kmdTries = 0; kmdDone = 0; kmdLogged = 0;
+            logf_("KMD fold %d -> %d (seq %lu, decided at %lu ms, seen %lld ms later; inner %s%s, cover %s%s)", was, k.folded, k.seq, k.foldMs,
+                (long long)(itNow - k.foldMs), d.inner.present ? "connected" : "absent", d.inner.active ? "+active" : "", d.cover.present ? "connected" : "absent",
+                d.cover.active ? "+active" : "");
+            kmd = k;
+            kmdKick = 1; /* 1.3.1: the set change it causes skips the settle wait */
+        } else { kmd.commitMs = k.commitMs; kmd.flipMs = k.flipMs; }
+    }
     if (d.error) {
         /* fold3-fold5: with no active path at all (folded from "PC screen only") the query fails (87 in 1.0.1, 122 in 1.0.3).
          * 1.0.4: that is the empty state too, handled by the zero-path recovery (it checks with QDC_ONLY_ACTIVE_PATHS first). */
@@ -1211,8 +1307,12 @@ static void agent_tick(void)
         return;
     }
     if (lastErr) { logf_("display query works again after %llu ms", now - errSince); lastErr = 0; zeroNote = 0; }
+    innerRaw = d.inner.present;
+    if (p_foldearly && kmd.folded == 1) d.inner.present = FALSE; /* 1.3.1: folded, the inner panel counts as absent */
     set = (d.inner.present ? 1 : 0) | (d.cover.present ? 2 : 0) | (d.others ? 4 : 0);
-    tray_set(p_tray && set == 2 && d.cover.active ? (reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0 ? 1 : 0) : -1);
+    folded = set == 2; /* 1.3.1: set counts the inner panel absent while the miniport says folded */
+    kmdKick = 0;
+    tray_set(p_tray && folded && d.cover.active ? (reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0 ? 1 : 0) : -1);
     if (set != lastSet) {
         read_params();
         logf_("panel set %d -> %d (inner %s%s, cover %s%s, others %d, %d active; External %lu)", lastSet, set, d.inner.present ? "connected" : "absent",
@@ -1224,7 +1324,7 @@ static void agent_tick(void)
         lastSet = set;
         save_set(set);
         setChangeAt = now;
-        lastChange = now;
+        lastChange = kmdKick ? now - SETTLE_MS : now; /* 1.3.1 */
         pendingDefault = ((set == 3 && p_topology) || (p_topology && ext_policy(set, p_external, caseState))) ? 1 : 0; /* 1.2.0: sets 6/7 */
         defaultTries = 0;
         rotCand = -1; rotCount = 0;
@@ -1248,7 +1348,22 @@ static void agent_tick(void)
             d.inner.active ? "active" : "inactive", d.cover.active ? "active" : "inactive");
         zeroSince = 0;
     }
-    if (set == 3 && p_topology && now - setChangeAt < ENFORCE_MS && now - lastChange >= SETTLE_MS) {
+    if (p_foldearly && kmd.folded == 1 && innerRaw && set == 2 && p_topology) { /* 1.3.0: folded, the inner panel still connected */
+        if ((d.inner.active || !d.cover.active) && kmdTries < 6 && now - lastChange >= (kmdTries ? 150 : 0)) {
+            LONG rc = display_call(12, NULL, 0);
+            ++kmdTries;
+            lastChange = GetTickCount64();
+            logf_("fold early: cover only (supplied, not saved) result %ld, try %d, %llu ms after the agent saw the fold, %lld ms after the KMD decided",
+                rc, kmdTries, lastChange - kmdSeenAt, (long long)(it_ms() - kmd.foldMs));
+            if (rc != ERROR_SUCCESS && kmdTries >= 3) { rc = display_call(4, NULL, 0); logf_("fold early: cover path (explicit) result %ld", rc); }
+            return;
+        }
+        if (!kmdDone && d.cover.active && !d.inner.active) {
+            kmdDone = 1;
+            logf_("fold early: cover only in place %llu ms after the agent saw the fold, %lld ms after the KMD decided", now - kmdSeenAt, (long long)(it_ms() - kmd.foldMs));
+        }
+        pendingDefault = 0;
+    } else if (set == 3 && p_topology && now - setChangeAt < ENFORCE_MS && now - lastChange >= SETTLE_MS) {
         if (d.cover.active || !d.inner.active) {
             if (defaultTries < 6) {
                 int op = (defaultTries & 1) ? 2 : 1;
@@ -1287,6 +1402,10 @@ static void agent_tick(void)
             d.othersActive);
     }
     if (diagUntil && now < diagUntil && now >= diagNext) { diagNext = now + 500; unfold_watch(&d, "every 500 ms"); } /* 1.0.7 */
+    if (kmd.folded == 1 && !kmdLogged && kmd.flipMs && kmd.commitMs >= kmd.foldMs) { /* 1.3.0 */
+        kmdLogged = 1;
+        logf_("KMD fold timeline: cover commit +%ld ms, first cover flip +%ld ms after the KMD decided", (long)(kmd.commitMs - kmd.foldMs), (long)((kmd.flipMs & ~1UL) - kmd.foldMs));
+    }
     /* 1.0.6: remember the inner panel's orientation while open and settled (not during the seconds after a set change) */
     if ((set & 1) && d.inner.active && !rotCheckArm && !rotCheckAt && now - setChangeAt >= ENFORCE_MS && now >= nextSeen) {
         int o = current_orientation(d.inner.gdi);
@@ -1298,7 +1417,7 @@ static void agent_tick(void)
         if (set == 3 && d.inner.active && !d.cover.active) { unfold_watch(&d, "before the check"); inner_rotation_check(&d); unfold_watch(&d, "after the check"); }
     }
     /* folded with the cover panel left without a path (the pair was "PC screen only"): Windows does not light it by itself */
-    if (set == 2 && !d.cover.active && p_topology && now - lastChange >= 150 && defaultTries < 6) {
+    if (set == 2 && !innerRaw && !d.cover.active && p_topology && now - lastChange >= 150 && defaultTries < 6) { /* 1.3.1: not with the inner connected */
         int op = (defaultTries & 1) ? 4 : 1;
         LONG rc = display_call(op, NULL, 0);
         ++defaultTries;
@@ -1307,10 +1426,10 @@ static void agent_tick(void)
             lastChange - setChangeAt);
         return;
     }
-    if (set == 2 && d.cover.active && displayOn && p_covbr) cover_brightness(now); /* 1.1.0 */
+    if (folded && d.cover.active && displayOn && p_covbr) cover_brightness(now); /* 1.1.0; 1.3.0: folded */
     else if (covbrSent >= 0 || als) { covbrSent = -1; als_close(); }
     /* folded: only the cover panel is connected */
-    if (set == 2 && d.cover.active && displayOn && p_rotation) {
+    if (folded && d.cover.active && displayOn && p_rotation) { /* 1.3.0: folded */
         double w[3], c[3];
         int cur = current_orientation(d.cover.gdi), want;
         BOOL locked = reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0;
@@ -1322,7 +1441,10 @@ static void agent_tick(void)
         want = orientation_for(c, cur);
         if (now >= nextSample) {
             nextSample = now + 5000;
-            logf_("folded sample gW=%.3f,%.3f,%.3f gC=%.3f,%.3f,%.3f orientation %d wanted %d locked %d", w[0], w[1], w[2], c[0], c[1], c[2], cur, want, locked);
+            AR_STATE ar = (AR_STATE)0;
+            BOOL arOk = GetAutoRotationState(&ar);
+            logf_("folded sample gW=%.3f,%.3f,%.3f gC=%.3f,%.3f,%.3f orientation %d wanted %d locked %d AR %s0x%x (set %d)", w[0], w[1], w[2], c[0], c[1], c[2], cur, want,
+                locked, arOk ? "" : "(failed) ", (unsigned)ar, set);
         }
         if (locked || want == cur) { rotCand = -1; rotCount = 0; return; }
         if (want != rotCand) { rotCand = want; rotCount = 1; return; }
@@ -1333,12 +1455,35 @@ static void agent_tick(void)
             rotCand = -1; rotCount = 0;
             lastChange = GetTickCount64();
         }
-    } else if (acc && set != 2) acc_close();
+    } else if (acc && !folded) acc_close();
+}
+
+#define WM_KMDLIVE (WM_APP + 9) /* 1.3.0 */
+static DWORD WINAPI kmd_watch(void *param) /* 1.3.0: wakes the agent when the miniport changes its Live key */
+{
+    HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    (void)param;
+    if (!ev) return 1;
+    for (;;) {
+        HKEY k;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, 0, KEY_NOTIFY | KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) { Sleep(2000); continue; }
+        for (;;) {
+            if (RegNotifyChangeKeyValue(k, FALSE, REG_NOTIFY_CHANGE_LAST_SET, ev, TRUE) != ERROR_SUCCESS) break;
+            WaitForSingleObject(ev, INFINITE);
+            if (agentWnd) PostMessageW(agentWnd, WM_KMDLIVE, 0, 0);
+        }
+        RegCloseKey(k);
+        Sleep(1000);
+    }
 }
 
 static LRESULT CALLBACK agent_wnd(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     switch (m) {
+    case WM_KMDLIVE:
+        dirty = TRUE;
+        agent_tick();
+        return 0;
     case WM_DISPLAYCHANGE:
     case WM_DEVICECHANGE:
         dirty = TRUE;
@@ -1396,6 +1541,7 @@ static int agent_main(void)
     if (taskbarCreated) ChangeWindowMessageFilterEx(w, taskbarCreated, MSGFLT_ALLOW, NULL);
     logf_("agent started session %lu, last set %d, Topology %lu Rotation %lu CoverFrame %lu", WTSGetActiveConsoleSessionId(), lastSet, p_topology, p_rotation, p_frame);
     SetTimer(w, 1, TICK_MS, NULL);
+    if (p_foldearly) { HANDLE th = CreateThread(NULL, 0, kmd_watch, NULL, 0, NULL); if (th) CloseHandle(th); } /* 1.3.0 */
     while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     tray_set(-1);
     acc_close();

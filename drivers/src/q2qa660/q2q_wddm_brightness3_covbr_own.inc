@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * wddm136port_h4r6cv2 (2026-12-06): a Q2qCoverBr request with bit 9 (owner) while folded makes q2qfold the only source of the
+ *   cover level until the unfold; Windows calls then set the inner level only (scripts/derive/make_wddm136port_h4r6cv2.py).
  * wddm136port_covbr: q2q_wddm_brightness3.inc + q2q_covbr_poll at the end: while folded (inner panel off, cover on) Windows has
  *   no brightness device, so q2qfold writes the level it wants for the cover (ambient light or the user level) into Parameters Q2qCoverBr
  *   and this applies it with q2q_br_set_cover. Nothing above changes.
@@ -148,6 +150,7 @@ static NTSTATUS APIENTRY q2q_br_get_possible(IN_CONST_PVOID context, IN ULONG bu
  * Q2qPanelIsOff is written by q2q_panel_apply under Q2qBrLock. */
 static volatile LONG Q2qPanelIsOff[2];
 static volatile LONG Q2qBrKeptEvents;
+static volatile LONG Q2qCovBrOwn, Q2qCovBrOwnEvents; /* h4r6cv2: 1 = folded and q2qfold owns the cover level */
 static NTSTATUS APIENTRY q2q_br_set(IN_CONST_PVOID context, IN UCHAR brightness)
 {
     ULONG sent;
@@ -157,7 +160,8 @@ static NTSTATUS APIENTRY q2q_br_set(IN_CONST_PVOID context, IN UCHAR brightness)
     KeWaitForSingleObject(&Q2qBrLock, Executive, KernelMode, FALSE, NULL);
     if (Q2qPanelIsOff[0]) sent = 9; /* wddm133: inner off: keep the level only */
     else sent = q2q_br_set_level(brightness);
-    if (sent == 9 && !Q2qPanelIsOff[1]) q2q_br_set_cover(brightness); /* wddm79; wddm133: not while the cover is off */
+    if (Q2qCovBrOwn && Q2qFoldState != 1) InterlockedExchange(&Q2qCovBrOwn, 0); /* h4r6cv2: unfolded: ownership ends */
+    if (sent == 9 && !Q2qPanelIsOff[1] && !Q2qCovBrOwn) q2q_br_set_cover(brightness); /* wddm79; wddm133: not while the cover is off; h4r6cv2: not while q2qfold owns it */
     if ((Q2qPanelIsOff[0] || Q2qPanelIsOff[1]) && InterlockedIncrement(&Q2qBrKeptEvents) <= 64)
         q2q_wddm_event("wddm133_brightness_kept_panel_off", STATUS_SUCCESS,
             ((ULONGLONG)(KeQueryInterruptTime() / 10000000ULL) << 32) | ((ULONG)brightness << 8) |
@@ -237,6 +241,10 @@ static VOID q2q_covbr_poll(VOID)
             v = *(ULONG UNALIGNED *)info->Data;
         ZwClose(key);
     }
+    if (Q2qCovBrOwn && Q2qFoldState != 1) { /* h4r6cv2 */
+        InterlockedExchange(&Q2qCovBrOwn, 0);
+        if (InterlockedIncrement(&Q2qCovBrOwnEvents) <= 64) q2q_wddm_event("cv2_cover_brightness_owner", STATUS_SUCCESS, 0);
+    }
     if (!Q2qCovBrBaseline) { Q2qCovBrBaseline = TRUE; Q2qCovBrSeq = v >> 16; return; }
     if (!(v & 0x100U) || (v >> 16) == Q2qCovBrSeq) return;
     Q2qCovBrSeq = v >> 16;
@@ -244,6 +252,10 @@ static VOID q2q_covbr_poll(VOID)
     if (level >= 1 && level <= 100) {
         KeWaitForSingleObject(&Q2qBrLock, Executive, KernelMode, FALSE, NULL);
         if (Q2qPanelIsOff[0] && !Q2qPanelIsOff[1]) { sent = q2q_br_set_cover(level); applied = 1; }
+        if ((v & 0x200U) && Q2qFoldState == 1 && !Q2qCovBrOwn) { /* h4r6cv2 */
+            InterlockedExchange(&Q2qCovBrOwn, 1);
+            if (InterlockedIncrement(&Q2qCovBrOwnEvents) <= 64) q2q_wddm_event("cv2_cover_brightness_owner", STATUS_SUCCESS, 1);
+        }
         KeReleaseMutex(&Q2qBrLock, FALSE);
     }
     if (InterlockedIncrement(&Q2qCovBrEvents) <= 256)

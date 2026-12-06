@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * wddm136port_h4r6cv2 (2026-12-06): h4r6cv with the brightness include of scripts/derive/make_wddm136port_h4r6cv2.py.
+ * wddm136port_h4r6cv (2026-12-06): h4r6it2 with the governor / display includes of scripts/derive/make_wddm136port_h4r6cv.py.
  * The blitts64 stream (original PIL load then auth-and-reset, ME_INIT, CP_SET_SECURE_MODE 0,
  * GMEM clear+resolve, TSB_ADDR_MODE_CNTL=1) with RB_BLIT_SCISSOR_TL/BR programmed for the
  * 16x16 tile and RB_BLIT_DST_PITCH in the register's 64-byte units (1), not the byte pitch:
@@ -187,13 +189,13 @@ static PUCHAR RunGfx;
 #include "q2q_wddm_scan_adopt2_reclaim.inc"
 #include "q2q_wddm_scan_mdp.inc"
 #include "q2q_wddm_scan_mdp_cover.inc"
-#include "q2q_wddm_dcvs11_covbr_ab_it2.inc"
+#include "q2q_wddm_dcvs11_covbr_ab_cv.inc"
 #include "q2q_wddm_cpuperf3.inc"
 #define Q2Q_DSI_CMD_MODE 29
 #include "q2q_wddm_dsi_cmd3.inc"
-#include "q2q_wddm_brightness3_covbr.inc"
+#include "q2q_wddm_brightness3_covbr_own.inc"
 #define Q2Q_DISP_REFRESH 120
 #include "q2q_wddm_msm_umd.inc"
 #include "q2q_wddm_alloc_w15_h4.inc"
 #include "q2q_wddm_dp_trial9_dpx.inc"
-#include "q2q_wddm_disp_w34_reclaim_h4r6it2.inc"
+#include "q2q_wddm_disp_w34_reclaim_h4r6cv.inc"

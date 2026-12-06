@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * wddm136port_h4r6cv (2026-12-06): h4r6it2 + Parameters Q2qFoldKeep = 1 keeps the inner child connected while folded, and the
+ * cover commit / first flip stamped for the published fold state (scripts/derive/make_wddm136port_h4r6cv.py)
  * wddm136port_h4r6it2 (2026-12-03 night): h4r6it + Parameters Q2qItOff = 1 keeps the 0.5 ms tick (in-boot A/B; scripts/derive/make_wddm136port_h4r6it2.py)
  * wddm136port_h4r6it (2026-12-03, idle tick): after 100 ms with the vsync interrupt off and nothing pending the 0.5 ms display tick
  *   runs at the vsync period; any activity seen at a tick restores 0.5 ms (scripts/derive/make_wddm136port_h4r6it.py).
@@ -263,6 +265,7 @@ static BOOLEAN q2q_disp_vsync_sync(PVOID context)
 
 /* DISPATCH_LEVEL, every 0.5 ms (wddm88). */
 static volatile LONG Q2qItOff; /* h4r6it2: tentative definition, the same object as in the governor include */
+static volatile LONG Q2qFoldKeep, Q2qCvCommitMs, Q2qCvFlipMs; /* h4r6cv: tentative definitions (governor / fold includes) */
 static EXT_CALLBACK q2q_disp_tick;
 static VOID q2q_disp_tick(PEX_TIMER timer, PVOID context)
 {
@@ -1752,7 +1755,7 @@ static VOID q2q_hpd_apply(VOID)
     BOOLEAN want0, want1;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || !Q2qDispOn) return;
     InterlockedExchange(&Q2qHpdPending, 0); /* wddm133 */
-    want0 = (Q2qPanelWantOff[0] & 8) == 0;
+    want0 = (Q2qPanelWantOff[0] & 8) == 0 || Q2qFoldKeep; /* h4r6cv: Q2qFoldKeep = 1, the inner child stays connected folded */
     want1 = !Q2qCovOn || (Q2qPanelWantOff[1] & 4) == 0;
     if (!want0 && !want1) { /* never zero monitors: keep the one that is connected (the inner if both are) */
         if (!Q2qHpdOff[0]) want0 = TRUE;
@@ -2343,6 +2346,10 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
                 ((ULONGLONG)(KeQueryInterruptTime() / 10000000ULL) << 32) | (arguments->AffectedVidPnSourceId << 8) |
                 (pinned ? 1U : 0U));
         q2q_panel_reason(arguments->AffectedVidPnSourceId, 2, pinned == NULL);
+        if (arguments->AffectedVidPnSourceId == 1 && pinned) { /* h4r6cv */
+            InterlockedExchange(&Q2qCvFlipMs, 0);
+            InterlockedExchange(&Q2qCvCommitMs, (LONG)(KeQueryInterruptTime() / 10000ULL));
+        }
     }
     if (pinned) sourceInterface->pfnReleaseModeInfo(sourceSet, pinned);
     if (sourceSet) vidpn->pfnReleaseSourceModeSet(arguments->hFunctionalVidPn, sourceSet);
@@ -2371,6 +2378,7 @@ static NTSTATUS APIENTRY q2q_disp_set_source_address(IN_CONST_HANDLE adapter,
         InterlockedIncrement(&Q2qCovScanSeq);
         InterlockedExchange(&Q2qCovFlipPending, 1);
         InterlockedIncrement(&Q2qCovFlips);
+        if (!Q2qCvFlipMs) InterlockedCompareExchange(&Q2qCvFlipMs, (LONG)(KeQueryInterruptTime() / 10000ULL) | 1, 0); /* h4r6cv */
         return STATUS_SUCCESS;
     }
     Q2qDispScanCur = (Q2Q_WA_ALLOC *)arguments->hAllocation;
