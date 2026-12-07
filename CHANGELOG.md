@@ -2,6 +2,11 @@
 
 ## 2026-12-07
 
+- GPU rasterization in Chrome, Edge, Steam, Discord and other Chromium/Electron apps. Chromium only allows it on Qualcomm
+  GPUs from driver version 31.0.2.0, and DXGI reported 0.0.0.0 because the user-mode driver forwarder had no version
+  resource, so every page was rastered on the CPU. The forwarder now carries version 31.0.2.1
+  (`gpu/mesa/q2qa660umd-version.rc`). Measured on the phone with Chrome, Discord, Steam and another Electron app open: an auto-scrolling
+  heavy page went from 49-64 to 68-77 fps (95th percentile frame 25-32 ms to 17-25 ms); no crashes or GPU resets.
 - Microphone works: own PortCls WaveRT driver `drivers/src/q2qmic` on top of the APR client gives Windows a normal capture
   endpoint (Voice Recorder and messaging apps record from it). Real sound verified. A click every 20 ms (the audio engine read
   ahead of the reported position) is fixed with a smooth position; gain raised (codec +24 dB plus a registry software gain).

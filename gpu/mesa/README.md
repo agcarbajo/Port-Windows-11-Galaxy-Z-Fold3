@@ -31,6 +31,15 @@ Each library is built for ARM64, ARM64EC (`--cross-file cross-arm64ec.ini`, with
 `arwrap_arm64ec.py` as the static library tool) and x86. The ARM64 and ARM64EC builds are linked
 into one ARM64X DLL so that native and emulated x64 processes load the same file.
 
+## Driver version (version resource)
+
+The file named in `UserModeDriverName` (the ARM64X forwarder `q2qa660umd.dll`) carries a version
+resource, `q2qa660umd-version.rc` (31.0.2.1), linked in with the forwarder. DXGI reports the file
+version of that DLL as the driver version; without the resource it was 0.0.0.0. Chromium (Chrome,
+Edge, Electron apps, Steam) enables GPU rasterization on Qualcomm GPUs only from driver version
+31.0.2.0 (`software_rendering_list.json`, entry 122), so before this every page was rastered on the
+CPU.
+
 ## Runtime defaults
 
 The D3D10/11 UMD reads `C:\ProgramData\topaz\umd.env` (`NAME=VALUE` lines) in every process,
