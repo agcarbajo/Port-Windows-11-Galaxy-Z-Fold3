@@ -72,7 +72,7 @@ per-game tool: [GPU driver and games](gpu-en.md).
 | Storage (UFS) | ✅ | |
 | Audio | ❔ | |
 | Cameras | ❔ | |
-| S Pen | ❔ | |
+| S Pen | ✅ | Inner display; own driver |
 
 ## Known issues
 

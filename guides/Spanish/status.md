@@ -72,7 +72,7 @@ Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md
 | Almacenamiento (UFS) | ✅ | |
 | Audio | ❔ | |
 | Cámaras | ❔ | |
-| S Pen | ❔ | |
+| S Pen | ✅ | Pantalla interior; driver propio |
 
 ## Problemas conocidos
 

@@ -7,7 +7,8 @@
  * Protocol (Samsung kernel drivers/input/wacom/wacom_i2c.c, GPL-2.0): query = plain 32-byte read at D0 entry, then
  * COM_SAMPLERATE_START (0x31); every asserted IRQ = one 17-byte packet read; COM_SAMPLERATE_STOP (0x30) at D0 exit.
  * FWE (gpio47) is only read, never driven; no firmware path exists in this driver.
- * Device Parameters: InvertX/InvertY/Swap (default 1 0 1 = DT "wacom,invert"), written back: Q2qSpenQuery (32 bytes),
+ * Device Parameters: InvertX/InvertY/Swap (default 1 1 0 since 2026-12-07: the pen test showed 1 0 1, the DT "wacom,invert",
+ * rotated 90 degrees; X is the long raw axis, as in the HID descriptor), written back: Q2qSpenQuery (32 bytes),
  * Q2qSpenState (open step / last status), Q2qSpenPackets (coordinate packets, refreshed every ~2 s when it changed).
  */
 #include <ntddk.h>
@@ -260,8 +261,8 @@ static NTSTATUS EvtD0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE previous)
     UNREFERENCED_PARAMETER(previous);
 
     c->InvertX = RegGet(dev, L"InvertX", 1);
-    c->InvertY = RegGet(dev, L"InvertY", 0);
-    c->Swap = RegGet(dev, L"Swap", 1);
+    c->InvertY = RegGet(dev, L"InvertY", 1);
+    c->Swap = RegGet(dev, L"Swap", 0);
     for (i = 0; i < NPIN; i++) {
         PHYSICAL_ADDRESS pa;
         pa.QuadPart = TLMM_PAGE(Pins[i]);

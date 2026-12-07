@@ -21,6 +21,9 @@
  *   AVCS_GET_VERSIONS 0x00012905 (rsp 0x00012906).
  * Everything runs inside DriverEntry: open, wait CONNECTED, queue intents, queries, close, wait LOCAL_DISCONNECTED.
  * Unload is only allowed when the close was confirmed (no callback can arrive afterwards).
+ * v11 (ap15): I2C step (bit-bang to the main/sub s2mpb02 PMICs, as q2qspen) for the DMIC supply search.
+ * v10 (ap11): the ap8-ap10 "stall after 49 reads" was this driver: the engine stopped noting replies after 64 packets
+ *     (MAX_RXI); reply table 4096, READ_DONE matched before the table check, 4096 result pairs, 16 KB MMIO blob.
  * v9 (ap10): SMEM step (READ-ONLY item lookup in the global partition: ADSP failure reason, item 423).
  * v8 (ap9): one extra 4 KB rx intent queued per received packet (ap8 stalled after 76 replies).
  * v7 (ap7): ASMREAD step (ASM capture reads into the shared buffer, level per read, PCM file), save of reply word 1.
@@ -56,7 +59,7 @@ DEFINE_GUID(GUID_Q2Q_GLINK_IF, 0xdc424aec, 0x4d0f, 0x4a41, 0x8e, 0xa6, 0xb3, 0x3
 #define AVCS_GET_VERSIONS  0x00012905u
 #define APR_BASIC_RSP      0x000110E8u
 
-#define MAX_PAIRS          800
+#define MAX_PAIRS          4096
 #define RX_KEEP            256
 #define RX_BLOB            (24 * (RX_KEEP + 4))
 #define INTENT_SIZE        4096

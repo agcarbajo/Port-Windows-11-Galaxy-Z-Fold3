@@ -20,6 +20,11 @@
  *  10 SMEM  data = u32 item, u32 bytes (<= 256): READ-ONLY lookup of an item in the SMEM global partition (DT smem 0x80900000,
  *           partition at +0x1000, q2qsmemprobe layout) into the "Mmio" blob (tag bit 60, phys = item number); used for the
  *           subsystem failure reason of the ADSP (item 423, as Linux qcom_q6v5 reads it) after a stall.
+ *  11 I2C   data = u8 bus (0 = main s2mpb02 i2c-gpio gpio78 SDA / gpio79 SCL, 1 = sub s2mpb02 gpio76 / gpio77), u8 op (0 read,
+ *           1 write + readback, 2 = write + readback saving the old value, 3 = put the saved old value back (only if op 2 saved
+ *           one; nothing otherwise)), u8 device address, u8 register, u8 value, 3 pad (v11, ap15): open-drain bit-bang copied from
+ *           q2qspen; only when both pads are GPIO function 0 with OE off (else refused); record tag bit 59 (phys = bus << 16 |
+ *           addr << 8 | reg, values ok, before, after). Runs in the cleanup too (rails are put back there).
  *   0xFF    CLEANUP marker: steps after it always run.
  * Shared memory bookkeeping: a reply 0x100EB (AFE map) marks the buffer mapped, a successful 0x100EC (unmap) unmaps it; the
  * buffer is freed after the channel close only when it is not left mapped in the ADSP.
@@ -38,6 +43,7 @@
 #define OP_SHMDUMP  8
 #define OP_ASMREAD  9
 #define OP_SMEM     10
+#define OP_I2C      11
 #define SMEM_GLOBAL 0x80901000u
 #define ASM_READ_DONE 0x00010D9Au
 #define PCM_MAX     (1024 * 1024)
@@ -47,8 +53,8 @@
 #define AFE_UNMAP   0x000100ECu
 #define F_STOP      1
 #define MAX_SCRIPT  8192
-#define MAX_RXI     64
-#define MMIO_BLOB   4096
+#define MAX_RXI     4096
+#define MMIO_BLOB   16384
 
 typedef struct { ULONG Token, Opcode, W0, W1; } RX_INFO;
 static RX_INFO RxInfo[MAX_RXI];
@@ -72,18 +78,21 @@ static volatile LONG RxEvtToken = -1;
 static VOID NoteRx(const UCHAR *ptr, SIZE_T size)
 {
     /* called under Lock from CbRx */
-    if (RxInfoCount < MAX_RXI && size >= 20) {
+    /* v10: READ_DONE is matched before (and independently of) the reply table; ap8-ap10 lost every packet after the 64th */
+    if (size >= 20) {
         const APR_HDR *h = (const APR_HDR *)ptr;
-        RX_INFO *r = &RxInfo[RxInfoCount++];
-        r->Token = h->Token;
-        r->Opcode = h->Opcode;
         ULONG hl = ((h->HdrField >> 4) & 0xF) * 4;
         if (hl < 20) hl = 20;
-        r->W0 = size >= hl + 4 ? *(const ULONG *)(ptr + hl) : 0;
-        r->W1 = size >= hl + 8 ? *(const ULONG *)(ptr + hl + 4) : 0;
         if (h->Opcode == ASM_READ_DONE && (LONG)h->Token == RxEvtToken && size >= hl + 32) {
             RxEvt.Token = h->Token; RxEvt.Opcode = h->Opcode;
             RtlCopyMemory(RxEvt.W, ptr + hl, 32);
+        }
+        if (RxInfoCount < MAX_RXI) {
+            RX_INFO *r = &RxInfo[RxInfoCount++];
+            r->Token = h->Token;
+            r->Opcode = h->Opcode;
+            r->W0 = size >= hl + 4 ? *(const ULONG *)(ptr + hl) : 0;
+            r->W1 = size >= hl + 8 ? *(const ULONG *)(ptr + hl + 4) : 0;
         }
     }
 }
@@ -177,6 +186,124 @@ static BOOLEAN DoMmio(USHORT op, const UCHAR *d, ULONG len)
     }
     MmUnmapIoSpace((PVOID)va, size);
     return TRUE;
+}
+
+/* ---- v11 (ap15): bit-bang I2C to the s2mpb02 PMICs (same open-drain scheme as q2qspen 0.1.0) ---- */
+typedef struct { volatile ULONG *Sda, *Scl; } I2C_BUS;
+static SHORT I2cSaved[2][64];   /* op 2 old values (+1; 0 = none), per bus and register < 64 */
+#define I2C_OE 0x200u
+#define I2C_HALF 2
+static VOID I2cLine(volatile ULONG *cfg, BOOLEAN high)
+{
+    if (high) WRITE_REGISTER_ULONG((PULONG)cfg, 0);
+    else { WRITE_REGISTER_ULONG((PULONG)(cfg + 1), 0); WRITE_REGISTER_ULONG((PULONG)cfg, I2C_OE); }
+}
+static BOOLEAN I2cGet(volatile ULONG *cfg) { return (READ_REGISTER_ULONG((PULONG)(cfg + 1)) & 1) != 0; }
+static VOID I2cSclHigh(const I2C_BUS *b)
+{
+    ULONG w;
+    I2cLine(b->Scl, TRUE);
+    for (w = 0; w < 1000 && !I2cGet(b->Scl); w++) KeStallExecutionProcessor(1);
+    KeStallExecutionProcessor(I2C_HALF);
+}
+static VOID I2cStart(const I2C_BUS *b)
+{
+    I2cLine(b->Sda, TRUE); KeStallExecutionProcessor(I2C_HALF); I2cSclHigh(b);
+    I2cLine(b->Sda, FALSE); KeStallExecutionProcessor(I2C_HALF); I2cLine(b->Scl, FALSE); KeStallExecutionProcessor(I2C_HALF);
+}
+static VOID I2cStop(const I2C_BUS *b)
+{
+    I2cLine(b->Sda, FALSE); KeStallExecutionProcessor(I2C_HALF); I2cSclHigh(b); I2cLine(b->Sda, TRUE); KeStallExecutionProcessor(I2C_HALF);
+}
+static BOOLEAN I2cWriteByte(const I2C_BUS *b, UCHAR v)
+{
+    LONG bit;
+    BOOLEAN ack;
+    for (bit = 7; bit >= 0; bit--) {
+        I2cLine(b->Sda, ((v >> bit) & 1) != 0); KeStallExecutionProcessor(I2C_HALF); I2cSclHigh(b); I2cLine(b->Scl, FALSE);
+    }
+    I2cLine(b->Sda, TRUE); KeStallExecutionProcessor(I2C_HALF); I2cSclHigh(b);
+    ack = !I2cGet(b->Sda);
+    I2cLine(b->Scl, FALSE); KeStallExecutionProcessor(I2C_HALF);
+    return ack;
+}
+static UCHAR I2cReadByte(const I2C_BUS *b)
+{
+    LONG bit;
+    UCHAR v = 0;
+    I2cLine(b->Sda, TRUE);
+    for (bit = 7; bit >= 0; bit--) {
+        KeStallExecutionProcessor(I2C_HALF); I2cSclHigh(b); v = (UCHAR)((v << 1) | (I2cGet(b->Sda) ? 1 : 0)); I2cLine(b->Scl, FALSE);
+    }
+    I2cLine(b->Sda, TRUE); KeStallExecutionProcessor(I2C_HALF); I2cSclHigh(b); I2cLine(b->Scl, FALSE);   /* NACK */
+    KeStallExecutionProcessor(I2C_HALF);
+    return v;
+}
+static BOOLEAN I2cIdle(const I2C_BUS *b)
+{
+    ULONG k;
+    I2cLine(b->Sda, TRUE); I2cLine(b->Scl, TRUE); KeStallExecutionProcessor(I2C_HALF * 4);
+    for (k = 0; k < 9 && !I2cGet(b->Sda); k++) { I2cLine(b->Scl, FALSE); KeStallExecutionProcessor(I2C_HALF); I2cSclHigh(b); }
+    I2cStop(b);
+    return I2cGet(b->Sda) && I2cGet(b->Scl);
+}
+static BOOLEAN I2cReadReg(const I2C_BUS *b, UCHAR addr, UCHAR reg, UCHAR *v)
+{
+    I2cStart(b);
+    if (!I2cWriteByte(b, (UCHAR)(addr << 1)) || !I2cWriteByte(b, reg)) { I2cStop(b); return FALSE; }
+    I2cStart(b);
+    if (!I2cWriteByte(b, (UCHAR)((addr << 1) | 1))) { I2cStop(b); return FALSE; }
+    *v = I2cReadByte(b);
+    I2cStop(b);
+    return TRUE;
+}
+static BOOLEAN DoI2c(const UCHAR *d, ULONG len)
+{
+    static const ULONG pins[2][2] = { { 78, 79 }, { 76, 77 } };
+    PHYSICAL_ADDRESS pa;
+    I2C_BUS b;
+    ULONG vals[3] = { 0, 0xFFFF, 0xFFFF }, cs, cc, t;
+    UCHAR bus, op, addr, reg, val, v = 0;
+    BOOLEAN ok = FALSE;
+    if (len < 5) return FALSE;
+    bus = d[0]; op = d[1]; addr = d[2]; reg = d[3]; val = d[4];
+    if (bus > 1) return FALSE;
+    pa.QuadPart = 0x0F100000LL + 0x1000LL * pins[bus][0];
+    b.Sda = (volatile ULONG *)MmMapIoSpaceEx(pa, 8, PAGE_READWRITE | PAGE_NOCACHE);
+    pa.QuadPart = 0x0F100000LL + 0x1000LL * pins[bus][1];
+    b.Scl = (volatile ULONG *)MmMapIoSpaceEx(pa, 8, PAGE_READWRITE | PAGE_NOCACHE);
+    if (b.Sda && b.Scl) {
+        cs = READ_REGISTER_ULONG((PULONG)b.Sda); cc = READ_REGISTER_ULONG((PULONG)b.Scl);
+        if (((cs | cc) & (I2C_OE | 0x3C)) == 0 && I2cIdle(&b)) {      /* GPIO function 0, not driven: nobody else owns the bus */
+            if (I2cReadReg(&b, addr, reg, &v)) {
+                vals[1] = v; ok = TRUE;
+                if (op == 3) {
+                    if (reg < 64 && I2cSaved[bus][reg]) { val = (UCHAR)(I2cSaved[bus][reg] - 1); I2cSaved[bus][reg] = 0; op = 1; }
+                    else vals[0] = 0x200;
+                }
+                if (op == 2) {
+                    if (reg >= 64) op = 0xFF; else { if (!I2cSaved[bus][reg]) I2cSaved[bus][reg] = (SHORT)(v + 1); op = 1; }
+                }
+                if (op == 0xFF) ok = FALSE;
+                if (op == 1) {
+                    ok = FALSE;
+                    for (t = 0; t < 3 && !ok; t++) {
+                        I2cStart(&b);
+                        if (I2cWriteByte(&b, (UCHAR)(addr << 1)) && I2cWriteByte(&b, reg) && I2cWriteByte(&b, val)) {
+                            I2cStop(&b);
+                            if (I2cReadReg(&b, addr, reg, &v)) { vals[2] = v; ok = (v == val); }
+                        } else I2cStop(&b);
+                    }
+                }
+            }
+            WRITE_REGISTER_ULONG((PULONG)b.Sda, cs); WRITE_REGISTER_ULONG((PULONG)b.Scl, cc);
+        } else vals[0] = 0x100 | ((cs | cc) & 0xFF);
+    }
+    if (b.Sda) MmUnmapIoSpace((PVOID)b.Sda, 8);
+    if (b.Scl) MmUnmapIoSpace((PVOID)b.Scl, 8);
+    if (ok) vals[0] |= 1;
+    MmioRecord(0x0800000000000000ull | ((ULONGLONG)bus << 16) | ((ULONGLONG)addr << 8) | reg, 3, vals);
+    return ok;
 }
 
 static BOOLEAN DoApr(const UCHAR *d, ULONG len)
@@ -437,6 +564,7 @@ static ULONG RunScript(VOID)
                 else if ((op == OP_RD || op == OP_WR || op == OP_RMW) && (!failed || mmioDone)) ok = DoMmio(op, Script + off + 8, len);
                 else if (op == OP_SHMDUMP) ok = DoShmDump(Script + off + 8, len);
                 else if (op == OP_SMEM) ok = DoSmem(Script + off + 8, len);
+                else if (op == OP_I2C) ok = DoI2c(Script + off + 8, len);
                 Put(0x67, ok);
                 off += 8 + ((len + 3) & ~3u);
                 idx++;
@@ -454,6 +582,7 @@ static ULONG RunScript(VOID)
             case OP_SHMDUMP: ok = DoShmDump(Script + off + 8, len); break;
             case OP_ASMREAD: ok = DoAsmRead(Script + off + 8, len); break;
             case OP_SMEM: ok = DoSmem(Script + off + 8, len); break;
+            case OP_I2C: ok = DoI2c(Script + off + 8, len); break;
             default: ok = FALSE; break;
             }
             Put(0x67, ok);

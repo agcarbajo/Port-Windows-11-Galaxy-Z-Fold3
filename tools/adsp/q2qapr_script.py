@@ -442,9 +442,236 @@ def script_ap10():
     return b''.join(s)
 
 
+def pad_in(gpio, n=8):
+    # LPI pad register +4: bit0 = pad input level, bit1 = direction/out (both kernels agree on these two bits)
+    return [rd(LPI_TLMM + gpio * 0x1000 + 4, 1, 0) for _ in range(n)]
+
+
+def pad_cfg(gpio, mask, value):
+    return rmw(LPI_TLMM + gpio * 0x1000, mask, value, 0)
+
+
+def pad_dir(gpio, value):
+    return rmw(LPI_TLMM + gpio * 0x1000 + 4, 0x2, value, 0)
+
+
+def dmic01_div(div):
+    # bolero_dmic_clk_enable divider change: DMIC_CFG freq-change bit 0 for pair 0-1, DMIC0_CTL[3:1], bit cleared
+    return [rmw(VA + 0x094, 0x01, 0x01, 0), rmw(VA + 0x084, 0x0E, div << 1, 0), rmw(VA + 0x094, 0x01, 0x00, 0),
+            rd(VA + 0x084, 1, 0), rd(VA + 0x094, 1, 0)]
+
+
+def script_ap11():
+    """ap11 (q2qapr v10: the ap8-ap10 stall was the driver's 64-reply table). Same capture as ap8/ap10 (main mic DMIC1 -> TX DEC0,
+    TX_CDC_DMA_TX_3, ASM session) in phases of reads, each after ONE change, to locate the zero samples:
+      A  50 reads unchanged (the fix: more than 49 reads) + pad input samples of the DMIC clock (LPI gpio6) and data (gpio7);
+      B  input path of the pads: gpio6 as GPIO with pull-up in the three bit-9 / +4 bit-1 combinations (1/1 drives high in both
+         kernels' readings; 1/0 and 0/1 tell which bit is the output enable), then back to dmic1_clk and 16 input samples
+         (a running 2.4 MHz clock reads as a mix of 0 and 1);
+      C  data pad pulls during the capture: pull-up 25 reads, pull-down 25 reads, then up/down every 2 reads (a deserializer that
+         samples the pad turns each pull change into a step: non-zero PCM even with a dead microphone);
+      D  DMIC clock divider of pair 0-1: DIV_8 (2.4 MHz from 19.2 MHz) 50 reads, DIV_16 50 reads, back to DIV_4.
+    Cleanup as ap10 + GET_STATE."""
+    s = [ready(8000),
+         vote(HW_MACRO, 'LPASSMC', 0), vote(HW_DCODEC, 'LPASSDC', 1),
+         clock(CLK_TX_CORE, 19200000), clock(CLK_TX_NPL, 19200000), clock(CLK_VA_CORE, 19200000), clock(CLK_VA_NPL, 19200000),
+         delay(10)]
+    s += codec_on()
+    s += [port_set_param(PORT_TX3, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, cdc_dma_cfg()),
+          shmem(8192)]
+    s += asm_capture_on()
+    # A
+    s += [asmread_nf(50)] + pad_in(6, 16) + pad_in(7, 16) + [rd(LPI_TLMM + 0x6000, 1, 0), rd(LPI_TLMM + 0x7000, 1, 0)]
+    # B: gpio6 GPIO (func 0) with pull-up; (bit9, +4 bit1) = (1,1), (1,0), (0,1); restore func1, no pull, (1,1)
+    s += [pad_cfg(6, 0x23F, 0x203), pad_dir(6, 0x2)] + pad_in(6, 4)
+    s += [pad_dir(6, 0x0)] + pad_in(6, 4)
+    s += [pad_cfg(6, 0x200, 0x000), pad_dir(6, 0x2)] + pad_in(6, 4)
+    s += [pad_cfg(6, 0x23F, 0x204), pad_dir(6, 0x2), rd(LPI_TLMM + 0x6000, 2, 0)] + pad_in(6, 16)
+    s += [asmread_nf(10)]
+    # C: data pad gpio7 (func1 input) pulls
+    s += [pad_cfg(7, 0x3, 0x3)] + pad_in(7, 4) + [asmread_nf(25)] + pad_in(7, 4)
+    s += [pad_cfg(7, 0x3, 0x1)] + pad_in(7, 4) + [asmread_nf(25)] + pad_in(7, 4)
+    for _ in range(4):
+        s += [pad_cfg(7, 0x3, 0x3), asmread_nf(2), pad_cfg(7, 0x3, 0x1), asmread_nf(2)]
+    s += [rd(LPI_TLMM + 0x7000, 2, 0)]
+    # D: divider of the DMIC0/1 clock
+    s += dmic01_div(4) + [asmread_nf(50)] + pad_in(6, 16) + pad_in(7, 16)
+    s += dmic01_div(5) + [asmread_nf(50)] + pad_in(6, 16) + pad_in(7, 16)
+    s += dmic01_div(2) + [rd(VA + 0x000, 2, 0), rd(VA + 0x080, 6, 0), rd(TX + 0x000, 2, 0), rd(TX + 0x090, 1, 0), rd(TX + 0x100, 2, 0),
+                          rd(TX + 0x400, 12, 0)]
+    s += [cleanup(), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    s += asm_capture_off()
+    s += [apr(SVC_AFE, AFE_PORT_CMD_DEVICE_STOP, struct.pack('<HH', PORT_TX3, 0), wait_ms=3000, flags=0)]
+    s += codec_off()
+    s += [clock(CLK_VA_NPL, 19200000, False, 0), clock(CLK_VA_CORE, 19200000, False, 0),
+          clock(CLK_TX_NPL, 19200000, False, 0), clock(CLK_TX_CORE, 19200000, False, 0),
+          devote(HW_DCODEC, 1), devote(HW_MACRO, 0), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    return b''.join(s)
+
+
+def pads_pair_on(clk, data, ctl):
+    # DT dmicNN_clk_active (func1, output-high, 2 mA, no pull) / dmicNN_data_active (func1, input, pull kept from sleep: down)
+    # + VA TOP_CSR DMICn_CTL div 4 then enable (bolero_dmic_clk_enable)
+    return [pad_cfg(clk, 0x23F, 0x204), pad_dir(clk, 0x2), pad_cfg(data, 0x23F, 0x005),
+            rmw(VA + ctl, 0x0E, 0x04, 0), rmw(VA + ctl, 0x01, 0x01, 0)]
+
+
+def pads_pair_off(clk, data, ctl):
+    return [rmw(VA + ctl, 0x0F, 0x00, 0), pad_dir(clk, 0x0), pad_cfg(clk, 0x23F, 0x001), pad_cfg(data, 0x23F, 0x001)]
+
+
+def script_ap12():
+    """ap12 (after ap11: the PDM input of TX DEC0 follows the data pad - pull changes on LPI gpio7 give full-scale steps - so
+    decimator, codec DMA, ADM, ASM and the Windows buffer all work; with the pull fixed the samples are 0: no microphone drives
+    the line). One variable per phase: the DMIC line feeding DEC0 (TX DMIC MUX0), 25 reads each, with the three DT pad pairs
+    and VA DMIC clocks of pairs 0-1 (gpio6/7, DMIC0_CTL), 2-3 (gpio8/9, DMIC1_CTL) and 4-5 (gpio12/13, DMIC2_CTL) on:
+    DMIC1 (main-mic), DMIC0, DMIC3 (sub-mic), DMIC2, DMIC5 (3rd-mic), DMIC4; clock pad input samples per pair."""
+    s = [ready(8000),
+         vote(HW_MACRO, 'LPASSMC', 0), vote(HW_DCODEC, 'LPASSDC', 1),
+         clock(CLK_TX_CORE, 19200000), clock(CLK_TX_NPL, 19200000), clock(CLK_VA_CORE, 19200000), clock(CLK_VA_NPL, 19200000),
+         delay(10)]
+    s += codec_on()
+    s += pads_pair_on(8, 9, 0x088) + pads_pair_on(12, 13, 0x08C)
+    s += [port_set_param(PORT_TX3, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, cdc_dma_cfg()),
+          shmem(8192)]
+    s += asm_capture_on()
+    s += [rd(VA + 0x080, 6, 0), rd(LPI_TLMM + 0x8000, 2, 0), rd(LPI_TLMM + 0x9000, 2, 0), rd(LPI_TLMM + 0xC000, 2, 0),
+          rd(LPI_TLMM + 0xD000, 2, 0)]
+    for dmic in (1, 0, 3, 2, 5, 4):
+        s += [rmw(TX + 0x100, 0xF0, (dmic + 1) << 4, 0), asmread_nf(25)]
+        clk = {0: 6, 1: 6, 2: 8, 3: 8, 4: 12, 5: 12}[dmic]
+        s += pad_in(clk, 8) + pad_in(clk + 1, 8)
+    s += [rmw(TX + 0x100, 0xF0, 0x20, 0)]
+    s += [cleanup(), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    s += asm_capture_off()
+    s += [apr(SVC_AFE, AFE_PORT_CMD_DEVICE_STOP, struct.pack('<HH', PORT_TX3, 0), wait_ms=3000, flags=0)]
+    s += pads_pair_off(12, 13, 0x08C) + pads_pair_off(8, 9, 0x088) + codec_off()
+    s += [clock(CLK_VA_NPL, 19200000, False, 0), clock(CLK_VA_CORE, 19200000, False, 0),
+          clock(CLK_TX_NPL, 19200000, False, 0), clock(CLK_TX_CORE, 19200000, False, 0),
+          devote(HW_DCODEC, 1), devote(HW_MACRO, 0), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    return b''.join(s)
+
+
+TLMM = 0x0F100000                 # APPS TLMM, GPIO n at +0x1000*n (pinctrl@f000000 + REG_BASE 0x100000); bit 11 eGPIO present,
+                                  # bit 12 eGPIO enable (1 = the APPS TLMM owns the pad, 0 = the LPASS LPI TLMM does; pinctrl-lahaina)
+
+
+def tlmm_dump(first=168, last=182):
+    # LPI gpio n <-> TLMM 168 + n (DT cdc_dmic01 qcom,tlmm-pins 174/175 = LPI 6/7, dmic23 177 = LPI 9, dmic45 180 = LPI 12)
+    return [rd(TLMM + 0x1000 * n, 2, 0) for n in range(first, last + 1)]
+
+
+def script_ap13():
+    """ap13 (after ap12: all six DMIC lines give exact zeros while the PDM input follows LPI pad pulls, and the DMIC clock pads read
+    0 in dmic*_clk). Hypothesis: the APPS TLMM owns the eGPIO pads (CFG bit 12 set by the Windows side), so the LPASS LPI TLMM
+    function (dmic1_clk) never reaches the pad. READ the APPS TLMM CFG/IO of GPIO 168-182 (LPI 0-14), then ONE change: clear bit 12
+    of GPIO 174/175 (LPI 6/7, DMIC0/1 pair: pad to the LPASS LPI TLMM, the pinctrl-lahaina owner rule) and capture DMIC1 50 reads +
+    DMIC0 25 reads with clock-pad samples; TLMM read again. Bit 12 is not set back (next reboot resets it; nothing in Windows uses
+    these pads)."""
+    s = [ready(8000), ] + tlmm_dump() + [
+         vote(HW_MACRO, 'LPASSMC', 0), vote(HW_DCODEC, 'LPASSDC', 1),
+         clock(CLK_TX_CORE, 19200000), clock(CLK_TX_NPL, 19200000), clock(CLK_VA_CORE, 19200000), clock(CLK_VA_NPL, 19200000),
+         delay(10)]
+    s += codec_on()
+    s += [port_set_param(PORT_TX3, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, cdc_dma_cfg()),
+          shmem(8192)]
+    s += asm_capture_on()
+    s += [asmread_nf(25)] + pad_in(6, 8)
+    s += [rmw(TLMM + 0x1000 * 174, 0x1000, 0x0, 0), rmw(TLMM + 0x1000 * 175, 0x1000, 0x0, 0)]
+    s += pad_in(6, 16) + pad_in(7, 16) + [asmread_nf(50)]
+    s += [rmw(TX + 0x100, 0xF0, 0x10, 0), asmread_nf(25), rmw(TX + 0x100, 0xF0, 0x20, 0)]
+    s += pad_in(6, 16) + pad_in(7, 16) + tlmm_dump(174, 175)
+    s += [cleanup(), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    s += asm_capture_off()
+    s += [apr(SVC_AFE, AFE_PORT_CMD_DEVICE_STOP, struct.pack('<HH', PORT_TX3, 0), wait_ms=3000, flags=0)]
+    s += codec_off()
+    s += [clock(CLK_VA_NPL, 19200000, False, 0), clock(CLK_VA_CORE, 19200000, False, 0),
+          clock(CLK_TX_NPL, 19200000, False, 0), clock(CLK_TX_CORE, 19200000, False, 0),
+          devote(HW_DCODEC, 1), devote(HW_MACRO, 0), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    return b''.join(s)
+
+
+def tlmm_in(n, k):
+    return [rd(TLMM + 0x1000 * n + 4, 1, 0) for _ in range(k)]
+
+
+def script_ap14():
+    """ap14 (after ap13: GPIO 174/175 CFG 0x801 = eGPIO present, owned by LPASS; the APPS TLMM IN of 174 read 1 once after the
+    capture while the LPI IN bit of gpio6 reads 0 in func1). READ-ONLY on the pads: APPS TLMM IN of 174 (DMIC0/1 clock) and 175
+    (data) sampled 48 times with the DMIC0/1 clock on, 24 times with VA DMIC0_CTL enable cleared (the only change, restored), and
+    again on; DMIC1 capture 25 reads before and after."""
+    s = [ready(8000), vote(HW_MACRO, 'LPASSMC', 0), vote(HW_DCODEC, 'LPASSDC', 1),
+         clock(CLK_TX_CORE, 19200000), clock(CLK_TX_NPL, 19200000), clock(CLK_VA_CORE, 19200000), clock(CLK_VA_NPL, 19200000),
+         delay(10)] + tlmm_in(174, 16) + tlmm_in(175, 16)
+    s += codec_on()
+    s += [port_set_param(PORT_TX3, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, cdc_dma_cfg()),
+          shmem(8192)]
+    s += asm_capture_on()
+    s += [asmread_nf(25)] + tlmm_in(174, 48) + tlmm_in(175, 48)
+    s += [rmw(VA + 0x084, 0x01, 0x00, 0)] + tlmm_in(174, 24) + tlmm_in(175, 24) + [rmw(VA + 0x084, 0x01, 0x01, 0)]
+    s += tlmm_in(174, 24) + tlmm_in(175, 24) + [asmread_nf(25)]
+    s += [cleanup(), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    s += asm_capture_off()
+    s += [apr(SVC_AFE, AFE_PORT_CMD_DEVICE_STOP, struct.pack('<HH', PORT_TX3, 0), wait_ms=3000, flags=0)]
+    s += codec_off()
+    s += [clock(CLK_VA_NPL, 19200000, False, 0), clock(CLK_VA_CORE, 19200000, False, 0),
+          clock(CLK_TX_NPL, 19200000, False, 0), clock(CLK_TX_CORE, 19200000, False, 0),
+          devote(HW_DCODEC, 1), devote(HW_MACRO, 0), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    return b''.join(s)
+
+
+OP_I2C = 11
+PMIC = 0x59                       # s2mpb02 on both i2c-gpio buses: 0 = main (gpio78/79), 1 = sub (gpio76/77)
+
+
+def i2c(bus, op, reg, val=0, addr=PMIC):
+    return rec(OP_I2C, struct.pack('<BBBBB3x', bus, op, addr, reg, val))
+
+
+def pmic_dump(bus):
+    return [i2c(bus, 0, r) for r in [0x00] + list(range(0x0D, 0x13)) + list(range(0x1E, 0x30))]
+
+
+def mics_sweep(n=10):
+    s = []
+    for dmic, data in ((1, 175), (3, 177), (5, 181)):
+        s += [rmw(TX + 0x100, 0xF0, (dmic + 1) << 4, 0), asmread_nf(n)] + tlmm_in(data, 8)
+    return s + [rmw(TX + 0x100, 0xF0, 0x20, 0)]
+
+
+def script_ap15():
+    """ap15 (after ap14: the DMIC0/1 clock toggles on the pad (APPS TLMM IN of GPIO 174) but the data pad stays 0: the microphones
+    do not answer; the audio DT has no microphone supply, so it is a rail Android keeps always-on). q2qapr v11 (I2C step).
+    READ-ONLY dump of both s2mpb02 (ID, buck/buck-boost CTRL 0x0D-0x12, LDO1-18 CTRL 0x1E-0x2F), then one rail at a time, each put
+    back to its exact old value before the next: the always-on DT rails without a driver consumer that are off under Windows
+    (vsel = (mV - 600) / 25 | enable bit 7, as LDO11 for the S Pen): sub L12 2.9 V (0xDC), sub L18 3.3 V (0xEC), main L8 1.8 V (0xB0,
+    AKM hall dvdd). Per phase DMIC1 / DMIC3 / DMIC5 10 reads each with all three pad pairs and VA DMIC clocks on + data pad samples
+    (APPS TLMM IN of GPIO 175 / 177 / 181)."""
+    s = [ready(8000)] + pmic_dump(0) + pmic_dump(1) + [
+         vote(HW_MACRO, 'LPASSMC', 0), vote(HW_DCODEC, 'LPASSDC', 1),
+         clock(CLK_TX_CORE, 19200000), clock(CLK_TX_NPL, 19200000), clock(CLK_VA_CORE, 19200000), clock(CLK_VA_NPL, 19200000),
+         delay(10)]
+    s += codec_on()
+    s += pads_pair_on(8, 9, 0x088) + pads_pair_on(12, 13, 0x08C)
+    s += [port_set_param(PORT_TX3, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, cdc_dma_cfg()),
+          shmem(8192)]
+    s += asm_capture_on()
+    s += mics_sweep()
+    for bus, reg, val in ((1, 0x29, 0xDC), (1, 0x2F, 0xEC), (0, 0x25, 0xB0)):
+        s += [i2c(bus, 2, reg, val), delay(50)] + mics_sweep() + [i2c(bus, 3, reg), i2c(bus, 0, reg)]
+    s += [cleanup(), i2c(1, 3, 0x29), i2c(1, 3, 0x2F), i2c(0, 3, 0x25), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    s += asm_capture_off()
+    s += [apr(SVC_AFE, AFE_PORT_CMD_DEVICE_STOP, struct.pack('<HH', PORT_TX3, 0), wait_ms=3000, flags=0)]
+    s += pads_pair_off(12, 13, 0x08C) + pads_pair_off(8, 9, 0x088) + codec_off()
+    s += [clock(CLK_VA_NPL, 19200000, False, 0), clock(CLK_VA_CORE, 19200000, False, 0),
+          clock(CLK_TX_NPL, 19200000, False, 0), clock(CLK_TX_CORE, 19200000, False, 0),
+          devote(HW_DCODEC, 1), devote(HW_MACRO, 0), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    return b''.join(s)
+
+
 AVCS_GET_STATE_ = 0x0001290C
 SCRIPTS = {'ap2': script_ap2, 'ap4': script_ap4, 'ap5': script_ap5, 'ap6': script_ap6, 'ap7': script_ap7, 'ap8': script_ap7,
-           'ap9': script_ap9, 'ap10': script_ap10}
+           'ap9': script_ap9, 'ap10': script_ap10, 'ap11': script_ap11, 'ap12': script_ap12, 'ap13': script_ap13, 'ap14': script_ap14, 'ap15': script_ap15}
 
 NAMES = {0x01: 'result', 0x10: 'ifaces st', 0x11: 'ifaces n', 0x12: 'open dev', 0x13: 'query if', 0x14: 'if size/ver',
          0x15: 'script read st', 0x16: 'script len', 0x17: 'if deref fn',
@@ -471,7 +698,7 @@ def decode(regs, mmio=None):
         while o + 12 <= len(mmio):
             phys, n = struct.unpack_from('<QI', mmio, o)
             vals = struct.unpack_from('<%dI' % n, mmio, o + 12)
-            kind = 'WR ' if phys >> 63 else ('RMW' if (phys >> 62) & 1 else ('SHM' if (phys >> 61) & 1 else ('SMEM' if (phys >> 60) & 1 else 'RD ')))
+            kind = 'WR ' if phys >> 63 else ('RMW' if (phys >> 62) & 1 else ('SHM' if (phys >> 61) & 1 else ('SMEM' if (phys >> 60) & 1 else ('I2C' if (phys >> 59) & 1 else 'RD '))))
             if kind == 'SMEM':
                 txt = b''.join(struct.pack('<I', x) for x in vals).split(bytes(1))[0]
                 print('SMEM item %d: %r' % (phys & 0xFFFF, txt.decode('ascii', 'replace')))

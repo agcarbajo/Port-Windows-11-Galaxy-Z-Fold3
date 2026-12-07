@@ -54,7 +54,12 @@ buffers into Windows memory, but the samples are still all zero. There is no aud
 - Main microphone path (from the phone's `mixer_paths.xml`): TX decimator 0 <- DMIC1, `TX_DEC0 Volume` 102 (+18 dB), AFE port
   `TX_CDC_DMA_TX_3`. The DMIC clock is generated in the VA macro (`DMIC0_CTL`, 2.4 MHz) and the DMIC pads are LPASS LPI GPIO 6
   (clock) and 7 (data), function 1.
-- Open: the captured samples are exactly zero (DMIC0-3 tried), and the DSP stops answering after exactly 49 reads (~1 s) in
-  three trials; more receive intents do not change it, and the DSP failure reason in SMEM (item 423) keeps its boot text, so no
-  fatal error is reported. Next: tell whether the stall comes from the AFE port or the ASM session, and why the TX path
-  delivers zeros (DMIC clock on the pad, TX MCLK frequency bit, AFE port topology).
+- The "stall after 49 reads" was the probe itself: its reply table held 64 packets. With a larger table the capture runs for
+  as long as asked and the DSP answers every command.
+- The digital path works: switching the pull of the DMIC data pad (LPI GPIO 7) during a capture gives full-scale steps in the
+  PCM, so the PDM input, decimator, codec DMA, ADM, ASM and the Windows buffer all work. The DMIC clock reaches the pad (the
+  APPS TLMM input of GPIO 174, the same pad as LPI GPIO 6, toggles while the VA clock is on and stops when it is off). The codec
+  is bolero 2.0.
+- Open: no microphone drives its data line (DMIC0-5, clock 1.2-4.8 MHz). The audio device tree declares no microphone supply;
+  the always-on s2mpb02 LDOs that are off under Windows (sub L12, sub L18) do not change it. Next: find the microphone supply
+  (Android state during a recording) or other pads.

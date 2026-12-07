@@ -44,8 +44,8 @@ KmdfLibraryVersion=1.15
 
 [DeviceSettings]
 HKR,,InvertX,0x00010001,1
-HKR,,InvertY,0x00010001,0
-HKR,,Swap,0x00010001,1
+HKR,,InvertY,0x00010001,1
+HKR,,Swap,0x00010001,0
 
 [PenService]
 DisplayName=%DeviceDesc%

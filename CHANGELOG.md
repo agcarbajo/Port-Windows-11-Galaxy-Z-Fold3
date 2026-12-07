@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-07
+
+- S Pen works on the inner display: with a real pen the coordinates were rotated 90 degrees; the default axis mapping of
+  `drivers/src/q2qspen` is now InvertX 1, InvertY 1, Swap 0.
+- Microphone (trials only): the capture stall was a limit of the probe, not of the DSP. The whole digital path to Windows
+  memory works and the DMIC clock reaches the pad, but no microphone answers yet (supply still to find). `q2qapr` gains an
+  I2C step for the s2mpb02 PMICs. Notes in `research/audio.md`.
+
 ## 2026-12-06
 
 - Microphone: own APR client for the audio DSP (`drivers/src/q2qapr`, trials only). From Windows it opens the DSP's APR
