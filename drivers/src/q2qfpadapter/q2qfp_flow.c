@@ -1,0 +1,360 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * q2qfp_flow 0.1.0 (2026-12-07): TA command sequence behind the WinBio adapters, modelled on the Android HAL loop
+ * (libbauthserver check_opcode, observed in the binary): every *_do call returns an opcode telling the host what to do
+ * next. Known so far (TA securefp, gf_set_check_finger_down): 4 = finger detection armed, wait for the sensor interrupt.
+ * Handled here: 4 (wait: return to the framework, which waits on the WBDI driver), 8 and 0x2a (hardware reset through
+ * the driver), anything else = call *_do again (bounded). As in the HAL, the returned opcode is passed back as the
+ * parameter of the next *_do (word 2 of the request; 1 on the first call after *_init). The response words are logged in full so that the layout
+ * guesses below can be checked against a real session:
+ *   enroll_do  rsp: [0] opcode, [4] status, [0x10] percentage, [0x14] enrolled count, [0x18] total count,
+ *              [0x1c..] template data, length @0xa0020;
+ *   identify_do rsp: [0] opcode, [4] status, [0x14] matched score, [0x18] matched biometric index.
+ * State kept outside TrustZone in C:\ProgramData\q2qfp: meta.bin (TA metadata from prepare / enroll_final), map.bin
+ * (TA index -> Windows identity), templ-<index>.bin, adapter.log.
+ */
+#define NTDDI_VERSION 0x0A000000
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <winbio_types.h>
+#include <winbio_err.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include "q2qfp_ta.h"
+#include "q2qfp_flow.h"
+#include "../q2qfp/q2qfp_ioctl.h"
+
+#define DIR L"C:\\ProgramData\\q2qfp"
+#define OP_WAIT_IRQ 4
+#define MAX_FINGERS 10
+
+typedef struct { LONG Index; ULONG SubFactor; WINBIO_IDENTITY Identity; } MAP_ENTRY;
+
+static CRITICAL_SECTION Lock;
+static Q2QFP_TA Ta;
+static BOOL Open, Prepared;
+static HANDLE Device;
+static LONG Attached;
+static BOOL EnrollActive, EnrollInitDone;
+static ULONG EnrollPercent, EnrollIndex;
+static BYTE *Rsp;           /* 0xa0100 bytes */
+static BYTE *Req;           /* 0x96780 bytes */
+static LONG LastMatch = -1;
+static ULONG NextOp = 1;      /* bauth continuation: the opcode the TA returned is passed back in the next *_do (HAL: BAuth_*_Do(&op)) */
+
+VOID FlowLog(const char *fmt, ...)
+{
+    char line[1024];
+    SYSTEMTIME t;
+    va_list a;
+    HANDLE f;
+    int n;
+    DWORD w;
+    GetLocalTime(&t);
+    n = _snprintf_s(line, sizeof(line), _TRUNCATE, "%04u-%02u-%02u %02u:%02u:%02u.%03u [%lu] ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
+                    t.wMilliseconds, GetCurrentThreadId());
+    va_start(a, fmt);
+    n += _vsnprintf_s(line + n, sizeof(line) - n, _TRUNCATE, fmt, a);
+    va_end(a);
+    if (n < 0 || n > (int)sizeof(line) - 3) n = (int)sizeof(line) - 3;
+    line[n++] = '\r'; line[n++] = '\n';
+    f = CreateFileW(DIR L"\\adapter.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) { WriteFile(f, line, n, &w, NULL); CloseHandle(f); }
+}
+
+static VOID LogWords(const char *tag, const BYTE *p, DWORD n)
+{
+    char s[600];
+    int k = 0;
+    DWORD i;
+    for (i = 0; i + 4 <= n && k < (int)sizeof(s) - 12; i += 4) k += _snprintf_s(s + k, sizeof(s) - k, _TRUNCATE, " %08lx", *(const ULONG *)(p + i));
+    s[k] = 0;
+    FlowLog("%s:%s", tag, s);
+}
+
+static BOOL ReadAll(const WCHAR *name, BYTE *buf, DWORD max, DWORD *len)
+{
+    WCHAR path[MAX_PATH];
+    HANDLE f;
+    BOOL ok;
+    _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\%s", DIR, name);
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) { *len = 0; return FALSE; }
+    ok = ReadFile(f, buf, max, len, NULL);
+    CloseHandle(f);
+    return ok;
+}
+
+static BOOL WriteAll(const WCHAR *name, const BYTE *buf, DWORD len)
+{
+    WCHAR path[MAX_PATH], tmp[MAX_PATH];
+    HANDLE f;
+    DWORD w = 0;
+    BOOL ok;
+    _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\%s", DIR, name);
+    _snwprintf_s(tmp, MAX_PATH, _TRUNCATE, L"%s\\%s.new", DIR, name);
+    f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    ok = WriteFile(f, buf, len, &w, NULL) && w == len && FlushFileBuffers(f);
+    CloseHandle(f);
+    return ok && MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
+VOID FlowInit(VOID)
+{
+    InitializeCriticalSection(&Lock);
+    CreateDirectoryW(DIR, NULL);
+}
+
+/* one TA call; the request buffer already holds the parameters, cmd goes to word 0 */
+static DWORD Call(const char *tag, ULONG cmd, DWORD reqLen, DWORD rspLen)
+{
+    DWORD e;
+    ULONGLONG t0 = GetTickCount64();
+    *(ULONG *)Req = cmd;
+    ZeroMemory(Rsp, rspLen);
+    e = TaSend(&Ta, Req, reqLen, Rsp, rspLen);
+    FlowLog("%s cmd %lu err %lu written %llu ms %llu", tag, cmd, e, Ta.LastWritten, GetTickCount64() - t0);
+    LogWords(tag, Rsp, rspLen < 0x40 ? rspLen : 0x40);
+    return e;
+}
+
+static VOID DeviceIoctl(ULONG code, ULONG in)
+{
+    DWORD got = 0;
+    OVERLAPPED ov;
+    ZeroMemory(&ov, sizeof(ov));
+    ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ov.hEvent || !Device) return;
+    if (!DeviceIoControl(Device, code, &in, sizeof(in), NULL, 0, &got, &ov) && GetLastError() == ERROR_IO_PENDING) GetOverlappedResult(Device, &ov, &got, TRUE);
+    CloseHandle(ov.hEvent);
+}
+
+static HRESULT Prepare(VOID)
+{
+    DWORD len = 0, e, outLen;
+    ZeroMemory(Req, 0xa040);
+    if (ReadAll(L"meta.bin", Req + 0xc, 0xa000, &len) && len) {
+        *(ULONG *)(Req + 8) = 1;
+        *(ULONG *)(Req + 0xa00c) = len;
+    } else {
+        *(ULONG *)(Req + 8) = 2;
+    }
+    FlowLog("prepare param %lu meta %lu", *(ULONG *)(Req + 8), len);
+    e = Call("prepare", TA_PREPARE, 0xa040, 0xa040);
+    if (e) return HRESULT_FROM_WIN32(e);
+    outLen = *(ULONG *)(Rsp + 0xa00c);
+    FlowLog("prepare out len %lu status 0x%lx", outLen, *(ULONG *)(Rsp + 4));
+    if (outLen && outLen <= 0xa000) WriteAll(L"meta.bin", Rsp + 0xc, outLen);
+    return S_OK;
+}
+
+HRESULT FlowAttach(HANDLE device)
+{
+    HRESULT hr = S_OK;
+    EnterCriticalSection(&Lock);
+    Device = device;
+    Attached++;
+    if (!Rsp) Rsp = (BYTE *)VirtualAlloc(NULL, 0xa0100, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!Req) Req = (BYTE *)VirtualAlloc(NULL, 0x96780, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!Rsp || !Req) { hr = E_OUTOFMEMORY; goto out; }
+    if (!Open) {
+        DWORD e = TaOpen(&Ta);
+        FlowLog("ta open err %lu if %lu ver %lu.%lu", e, Ta.InterfaceVersion, Ta.Major, Ta.Minor);
+        if (e) { hr = HRESULT_FROM_WIN32(e); goto out; }
+        Open = TRUE;
+        {
+            ULONG st = 0, res = 0;
+            e = TaTypeCheck(&Ta, 7, &st, &res);
+            FlowLog("type_check err %lu status 0x%lx result 0x%lx", e, st, res);
+        }
+    }
+    if (!Prepared) {
+        hr = Prepare();
+        Prepared = SUCCEEDED(hr);
+    }
+out:
+    LeaveCriticalSection(&Lock);
+    return hr;
+}
+
+VOID FlowDetach(VOID)
+{
+    EnterCriticalSection(&Lock);
+    if (--Attached <= 0) {
+        Attached = 0;
+        Device = NULL;
+    }
+    LeaveCriticalSection(&Lock);
+}
+
+BOOL FlowReady(VOID) { return Open && Prepared; }
+
+/* call *_do until the TA asks for the interrupt (or gives up); returns the last opcode in *op */
+static HRESULT DoLoop(BOOL enroll, ULONG *op)
+{
+    ULONG k;
+    for (k = 0; k < 12; k++) {
+        DWORD e;
+        ZeroMemory(Req, 0x40);
+        *(ULONG *)(Req + 8) = NextOp;
+        e = Call(enroll ? "enroll_do" : "identify_do", enroll ? TA_ENROLL_DO : TA_IDENTIFY_DO, 0x40, enroll ? 0xa0040 : 0xa00c0);
+        if (e) return HRESULT_FROM_WIN32(e);
+        *op = *(ULONG *)Rsp;
+        NextOp = *op ? *op : 1;
+        if (enroll) {
+            EnrollPercent = *(ULONG *)(Rsp + 0x10);
+            FlowLog("enroll op %lu status 0x%lx percent %lu count %lu/%lu tlen %lu", *op, *(ULONG *)(Rsp + 4), EnrollPercent,
+                    *(ULONG *)(Rsp + 0x14), *(ULONG *)(Rsp + 0x18), *(ULONG *)(Rsp + 0xa0020));
+            if (EnrollPercent >= 100) {
+                DWORD tl = *(ULONG *)(Rsp + 0xa0020);
+                if (tl && tl <= 0xa0000) {
+                    WCHAR name[32];
+                    _snwprintf_s(name, 32, _TRUNCATE, L"templ-%lu.bin", EnrollIndex);
+                    WriteAll(name, Rsp + 0x1c, tl);
+                }
+                return S_OK;
+            }
+        } else {
+            FlowLog("identify op %lu status 0x%lx score %lu idx %ld", *op, *(ULONG *)(Rsp + 4), *(ULONG *)(Rsp + 0x14), *(LONG *)(Rsp + 0x18));
+        }
+        if (*op == OP_WAIT_IRQ) return S_OK;
+        if (*op == 8 || *op == 0x2a) DeviceIoctl(Q2QFP_IOCTL_HW_RESET, 0);
+        else if (*op == 0) return S_OK;
+        Sleep(10);
+    }
+    return WINBIO_E_DEVICE_FAILURE;
+}
+
+static ULONG NextIndex(VOID)
+{
+    MAP_ENTRY m[MAX_FINGERS];
+    DWORD len = 0, n, i;
+    ULONG idx;
+    ReadAll(L"map.bin", (BYTE *)m, sizeof(m), &len);
+    n = len / sizeof(MAP_ENTRY);
+    for (idx = 0; idx < MAX_FINGERS; idx++) {
+        for (i = 0; i < n && m[i].Index != (LONG)idx; i++) { }
+        if (i == n) return idx;
+    }
+    return 0;
+}
+
+HRESULT FlowEnrollBegin(VOID)
+{
+    EnterCriticalSection(&Lock);
+    EnrollActive = TRUE;
+    EnrollInitDone = FALSE;
+    EnrollPercent = 0;
+    EnrollIndex = NextIndex();
+    LeaveCriticalSection(&Lock);
+    FlowLog("enroll begin index %lu", EnrollIndex);
+    return S_OK;
+}
+
+HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
+{
+    HRESULT hr;
+    ULONG op = 0;
+    DWORD e;
+    BOOL enroll = (purpose & WINBIO_PURPOSE_ENROLL) != 0 || (EnrollActive && !(purpose & (WINBIO_PURPOSE_VERIFY | WINBIO_PURPOSE_IDENTIFY)));
+    EnterCriticalSection(&Lock);
+    if (!FlowReady()) { LeaveCriticalSection(&Lock); return WINBIO_E_DEVICE_FAILURE; }
+    if (enroll) {
+        if (!EnrollInitDone) {
+            ZeroMemory(Req, 0x180);
+            *(ULONG *)(Req + 8) = EnrollIndex;
+            e = Call("enroll_init", TA_ENROLL_INIT, 0x180, 0x40);
+            if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
+            EnrollInitDone = TRUE;
+            NextOp = 1;
+        }
+    } else {
+        LastMatch = -1;
+        ZeroMemory(Req, 0x96780);
+        e = Call("identify_init", TA_IDENTIFY_INIT, 0x96780, 0x1c0);
+        if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
+        NextOp = 1;
+    }
+    hr = DoLoop(enroll, &op);
+    LeaveCriticalSection(&Lock);
+    FlowLog("arm %s: hr 0x%08lx op %lu", enroll ? "enroll" : "identify", hr, op);
+    return hr;
+}
+
+HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
+{
+    HRESULT hr;
+    ULONG op = 0, before = EnrollPercent;
+    BOOL enroll = (purpose & WINBIO_PURPOSE_ENROLL) != 0 || (EnrollActive && !(purpose & (WINBIO_PURPOSE_VERIFY | WINBIO_PURPOSE_IDENTIFY)));
+    *reject = 0;
+    EnterCriticalSection(&Lock);
+    hr = DoLoop(enroll, &op);
+    if (SUCCEEDED(hr) && !enroll) {
+        LONG idx = *(LONG *)(Rsp + 0x18);
+        ULONG score = *(ULONG *)(Rsp + 0x14);
+        LastMatch = (score && idx >= 0 && idx < MAX_FINGERS) ? idx : -1;
+        FlowLog("identify result score %lu idx %ld -> match %ld", score, idx, LastMatch);
+    }
+    if (SUCCEEDED(hr) && enroll && EnrollPercent == before && EnrollPercent < 100) *reject = WINBIO_FP_POOR_QUALITY;
+    LeaveCriticalSection(&Lock);
+    return hr;
+}
+
+VOID FlowCancel(VOID)
+{
+    EnterCriticalSection(&Lock);
+    if (Open) {
+        ZeroMemory(Req, 0x40);
+        Call("cancel", TA_CANCEL, 0x40, 0x40);
+    }
+    LeaveCriticalSection(&Lock);
+}
+
+HRESULT FlowEnrollStatus(PWINBIO_REJECT_DETAIL reject)
+{
+    *reject = 0;
+    return EnrollPercent >= 100 ? S_OK : WINBIO_I_MORE_DATA;
+}
+
+SIZE_T FlowEnrollSamplesHint(VOID) { return 12; }
+
+ULONG FlowEnrollPercent(VOID) { return EnrollPercent > 100 ? 100 : EnrollPercent; }
+
+HRESULT FlowEnrollCommit(PWINBIO_IDENTITY id, WINBIO_BIOMETRIC_SUBTYPE sub, LONG *index)
+{
+    MAP_ENTRY m[MAX_FINGERS];
+    DWORD len = 0, n, e, outLen;
+    EnterCriticalSection(&Lock);
+    if (EnrollPercent < 100) { LeaveCriticalSection(&Lock); return WINBIO_E_INCORRECT_SENSOR_POOL; }
+    ZeroMemory(Req, 0x40);
+    e = Call("enroll_final", TA_ENROLL_FINAL, 0x40, 0xa040);
+    if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
+    outLen = *(ULONG *)(Rsp + 0xa00c);
+    FlowLog("enroll_final status 0x%lx out len %lu", *(ULONG *)(Rsp + 4), outLen);
+    if (outLen && outLen <= 0xa000) WriteAll(L"meta.bin", Rsp + 0xc, outLen);
+    ReadAll(L"map.bin", (BYTE *)m, sizeof(m), &len);
+    n = len / sizeof(MAP_ENTRY);
+    if (n >= MAX_FINGERS) n = MAX_FINGERS - 1;
+    m[n].Index = (LONG)EnrollIndex;
+    m[n].SubFactor = sub;
+    m[n].Identity = *id;
+    WriteAll(L"map.bin", (BYTE *)m, (n + 1) * sizeof(MAP_ENTRY));
+    *index = (LONG)EnrollIndex;
+    EnrollActive = FALSE;
+    EnrollInitDone = FALSE;
+    LeaveCriticalSection(&Lock);
+    return S_OK;
+}
+
+LONG FlowLastMatch(VOID) { return LastMatch; }
+
+BOOL FlowIdentityForIndex(LONG index, PWINBIO_IDENTITY id, PWINBIO_BIOMETRIC_SUBTYPE sub)
+{
+    MAP_ENTRY m[MAX_FINGERS];
+    DWORD len = 0, i;
+    ReadAll(L"map.bin", (BYTE *)m, sizeof(m), &len);
+    for (i = 0; i < len / sizeof(MAP_ENTRY); i++) {
+        if (m[i].Index == index) { *id = m[i].Identity; *sub = (WINBIO_BIOMETRIC_SUBTYPE)m[i].SubFactor; return TRUE; }
+    }
+    return FALSE;
+}

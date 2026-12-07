@@ -42,7 +42,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Storage (UFS) | ✅ | |
 | Audio | ❔ | |
 | Cameras | ❔ | |
-| Fingerprint | ❌ | |
+| Fingerprint | ❌ | In progress: the sensor is only reachable through Samsung's TrustZone app; driver stack written, not tested |
 | S Pen | ❔ | |
 | Sleep / resume | ❔ | Hibernation disabled |
 

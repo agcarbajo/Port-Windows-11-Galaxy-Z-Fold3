@@ -2,6 +2,11 @@
 
 ## 2026-12-07
 
+- Fingerprint (work in progress): the sensor's SPI pads are protected by TrustZone; reading them from Windows crashes it, so
+  the sensor can only be used through Samsung's trusted app. A WinBio stack on top of that app is written:
+  - `drivers/src/q2qfp`: WBDI driver for power, reset and interrupt;
+  - `drivers/src/q2qfpadapter`: sensor and engine adapters, plus a TrEE client to load and call the app.
+  It is not tested on the phone yet. Notes in `research/fingerprint.md`, tools in `tools/fingerprint`.
 - Chromium apps (Chrome, Edge, Steam, Discord) raster pages on the CPU: Chromium allows GPU rasterization on Qualcomm GPUs
   only from driver version 31.0.2.0, and DXGI reports 0.0.0.0 because the user-mode driver forwarder has no version
   resource. With `gpu/mesa/q2qa660umd-version.rc` linked in, GPU rasterization turns on and is stable, but in a repeated
