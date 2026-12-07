@@ -70,7 +70,7 @@ Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md
 | --- | :---: | --- |
 | Botones de encendido y volumen | ✅ | |
 | Almacenamiento (UFS) | ✅ | |
-| Audio | ❔ | |
+| Audio | ⚠️ | El micrófono funciona (micrófono principal, driver propio sobre el ADSP, dispositivo de captura normal); altavoces aún no |
 | Cámaras | ❔ | |
 | S Pen | ✅ | Pantalla interior; driver propio |
 

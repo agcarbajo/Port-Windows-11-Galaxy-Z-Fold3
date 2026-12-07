@@ -189,7 +189,11 @@ def shmdump(off, n):
     return rec(OP_SHMDUMP, struct.pack('<II', off, n))
 
 
-def cdc_dma_cfg(rate=48000, bits=16, ch=1, mask=0x1):
+CDC_BITS = [16]   # ap19: the default bit width of the codec DMA port config
+
+
+def cdc_dma_cfg(rate=48000, bits=None, ch=1, mask=0x1):
+    bits = CDC_BITS[0] if bits is None else bits
     return struct.pack('<IIHHHH', 1, rate, bits, 0, ch, mask)
 
 
@@ -230,6 +234,9 @@ def script_ap5():
 AFE_PORT_CMD_DEVICE_START_ = 0x000100E5
 
 
+DEC0_GAIN = [0x12]   # TX_DEC0 volume, signed dB (-84..+40); 0x12 = +18 dB (ap6-ap19, am1-am3); q2qmic 0.1.1: +40 dB
+
+
 def codec_on():
     """Android order for 'main-mic' (TX DEC0 <- DMIC1) on bolero 2.1 (realme GT SM8350 audio-kernel tx-macro.c/bolero-cdc.c,
     DT bolero-clk-rsc fs-gen-sequence): FS generation in the VA macro, TX MCLK, mux, DMIC clock in VA TOP_CSR, decimator."""
@@ -250,7 +257,7 @@ def codec_on():
         # POST_PMU: CLK_EN, HPF gate off, HPF 150 Hz + cutoff change pulse, gain TX_DEC0 Volume 102 = +18 dB (0x12)
         rmw(TX + 0x400, 0x20, 0x20), rmw(TX + 0x418, 0x01, 0x00), delay(1),
         rmw(TX + 0x404, 0x60, 0x40), rmw(TX + 0x418, 0x03, 0x02), rmw(TX + 0x418, 0x03, 0x00), rmw(TX + 0x418, 0x03, 0x01), delay(6),
-        wr(TX + 0x40C, 0x12), delay(40),
+        wr(TX + 0x40C, DEC0_GAIN[0]), delay(40),
         rmw(TX + 0x400, 0x10, 0x00)]   # unmute
 
 
@@ -723,9 +730,66 @@ def script_ap17():
     return b''.join(s)
 
 
+def script_ap18():
+    """ap18 (sound test with the operator): ap17 (only L12C voted in the ADSP PEP file) with 500 reads (10 s, the 1 MB PCM buffer of q2qapr holds 546) of DMIC1 after the
+    sweep; the operator talks / taps near the phone during the capture (about 3 min after the restart)."""
+    s = script_ap17()
+    old = asmread_nf(150)
+    assert s.count(old) == 1
+    return s.replace(old, asmread_nf(500))
+
+
 AVCS_GET_STATE_ = 0x0001290C
+def script_ap19():
+    """ap19 (am3: the endpoint works but the user hears it very low and with a seam every 20 ms; the q2qapr PCM of ap18b has the same
+    seam at a fixed phase inside each DSP frame, so it is DSP side). Variable: the codec DMA port TX_CDC_DMA_TX_3 at 24 bit, as Android
+    (tinymix: TX_CDC_DMA_TX_3 S24_LE); ADM COPP / ASM stay 16 bit (the COPP converts). ap18 otherwise (sweep + 500 reads of DMIC1)."""
+    CDC_BITS[0] = 24
+    try:
+        return script_ap18()
+    finally:
+        CDC_BITS[0] = 16
+
+
+OP_STREAM = 12
+
+
+def stream(nbytes=READ_BYTES, nbuf=4, stride=2048, handle_slot=4):
+    """q2qmic only (src/q2qmic/q2qmic_apr.c DoStream): nbuf ASM reads kept queued, each READ_DONE copied to the WaveRT buffer and
+    re-queued until the stream stops; same READ_V2 template as asmread()."""
+    tmpl = struct.pack('<HHBBHBBHII', APR_HDR_FIELD_SEQ, 40, SVC_ASM, DOM_APPS, SPORT, SVC_ASM, DOM_ADSP, SPORT, 0x9000, ASM_DATA_CMD_READ_V2)
+    tmpl += struct.pack('<IIIII', 0, 1, 0, nbytes, 0)
+    return rec(OP_STREAM, struct.pack('<IIIHH', nbytes, nbuf, stride, handle_slot, 0) + tmpl, F_STOP)
+
+
+def script_mic(gain=0x12):
+    """q2qmic capture session (2026-12-07): the ap17 sequence for DMIC1 only (no DMIC2-5 pads, no sweep) with the STREAM step in place of
+    the fixed reads; cleanup as ap17."""
+    s = [ready(8000),
+         vote(HW_MACRO, 'LPASSMC', 0), vote(HW_DCODEC, 'LPASSDC', 1),
+         clock(CLK_TX_CORE, 19200000), clock(CLK_TX_NPL, 19200000), clock(CLK_VA_CORE, 19200000), clock(CLK_VA_NPL, 19200000),
+         delay(10)]
+    DEC0_GAIN[0] = gain
+    try:
+        s += codec_on()
+    finally:
+        DEC0_GAIN[0] = 0x12
+    s += [port_set_param(PORT_TX3, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, cdc_dma_cfg()),
+          shmem(8192)]
+    s += asm_capture_on()
+    s += [stream()]   # q2qmic 0.1.1: script_mic(gain=0x28)
+    s += [cleanup()]
+    s += asm_capture_off()
+    s += [apr(SVC_AFE, AFE_PORT_CMD_DEVICE_STOP, struct.pack('<HH', PORT_TX3, 0), wait_ms=3000, flags=0)]
+    s += codec_off()
+    s += [clock(CLK_VA_NPL, 19200000, False, 0), clock(CLK_VA_CORE, 19200000, False, 0),
+          clock(CLK_TX_NPL, 19200000, False, 0), clock(CLK_TX_CORE, 19200000, False, 0),
+          devote(HW_DCODEC, 1), devote(HW_MACRO, 0)]
+    return b''.join(s)
+
+
 SCRIPTS = {'ap2': script_ap2, 'ap4': script_ap4, 'ap5': script_ap5, 'ap6': script_ap6, 'ap7': script_ap7, 'ap8': script_ap7,
-           'ap9': script_ap9, 'ap10': script_ap10, 'ap11': script_ap11, 'ap12': script_ap12, 'ap13': script_ap13, 'ap14': script_ap14, 'ap15': script_ap15, 'ap16': script_ap16, 'ap17': script_ap17}
+           'ap9': script_ap9, 'ap10': script_ap10, 'ap11': script_ap11, 'ap12': script_ap12, 'ap13': script_ap13, 'ap14': script_ap14, 'ap15': script_ap15, 'ap16': script_ap16, 'ap17': script_ap17, 'ap18': script_ap18, 'mic': script_mic, 'ap19': script_ap19}
 
 NAMES = {0x01: 'result', 0x10: 'ifaces st', 0x11: 'ifaces n', 0x12: 'open dev', 0x13: 'query if', 0x14: 'if size/ver',
          0x15: 'script read st', 0x16: 'script len', 0x17: 'if deref fn',

@@ -1,0 +1,95 @@
+; q2qmic.inf - Galaxy Z Fold3 (q2q) microphone: PortCls WaveRT capture miniport on the ADSP (own APR client).
+; Root-enumerated (Root\Q2qMic). The ADSP must be running with the pm8350c L12 vote in its PEP file for real samples.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = q2qmic.cat
+DriverVer   = 12/07/2026,0.1.4.0
+PnpLockdown = 1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+q2qmic.sys = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[Manufacturer]
+%MfgName% = Q2q, NTARM64.10.0...16299
+
+[Q2q.NTARM64.10.0...16299]
+%DeviceDesc% = Q2qMic, Root\Q2qMic
+
+[Q2qMic.NT]
+Include = ks.inf, wdmaudio.inf
+Needs   = KS.Registration, WDMAUDIO.Registration
+CopyFiles = Q2qMic.Files
+AddReg  = Q2qMic.AddReg
+
+[Q2qMic.Files]
+q2qmic.sys
+
+[Q2qMic.AddReg]
+HKR,,AssociatedFilters,,"wdmaud"
+HKR,,Driver,,q2qmic.sys
+HKR,Drivers,SubClasses,,"wave,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%DeviceDesc%
+
+[Q2qMic.NT.Interfaces]
+AddInterface = %KSCATEGORY_AUDIO%,   %KSNAME_Wave%,     Q2qMic.I.Wave
+AddInterface = %KSCATEGORY_REALTIME%,%KSNAME_Wave%,     Q2qMic.I.Wave
+AddInterface = %KSCATEGORY_CAPTURE%, %KSNAME_Wave%,     Q2qMic.I.Wave
+AddInterface = %KSCATEGORY_AUDIO%,   %KSNAME_Topology%, Q2qMic.I.Topo
+AddInterface = %KSCATEGORY_TOPOLOGY%,%KSNAME_Topology%, Q2qMic.I.Topo
+
+[Q2qMic.I.Wave]
+AddReg = Q2qMic.I.Wave.AddReg
+
+[Q2qMic.I.Wave.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%WaveDesc%
+
+[Q2qMic.I.Topo]
+AddReg = Q2qMic.I.Topo.AddReg
+
+[Q2qMic.I.Topo.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%TopoDesc%
+
+[Q2qMic.NT.Services]
+AddService = q2qmic, 0x00000002, Q2qMic.Service
+
+[Q2qMic.Service]
+DisplayName   = %SvcDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\q2qmic.sys
+AddReg        = Q2qMic.Service.AddReg
+
+[Q2qMic.Service.AddReg]
+HKR,Parameters,SoftwareGainDb,0x00010003,18
+
+[Strings]
+ProviderName = "q2q"
+MfgName      = "q2q"
+DiskName     = "q2qmic"
+DeviceDesc   = "Galaxy Z Fold3 microphone (q2q)"
+WaveDesc     = "Galaxy Z Fold3 microphone wave"
+TopoDesc     = "Galaxy Z Fold3 microphone"
+SvcDesc      = "q2q microphone (WaveRT on the ADSP)"
+KSNAME_Wave     = "Wave"
+KSNAME_Topology = "Topology"
+Proxy.CLSID          = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO     = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_REALTIME  = "{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+KSCATEGORY_CAPTURE   = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_TOPOLOGY  = "{DDA54A40-1E4C-11D1-A050-405705C10000}"

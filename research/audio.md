@@ -2,7 +2,7 @@
 
 Status 2026-12-06 (night): the audio DSP (ADSP, Qualcomm LPASS Q6) runs under Windows. The BSP audio stack cannot talk to it
 (see "Stack mismatch"), so we talk to it ourselves over APR (see "Own APR client"). A capture session already delivers PCM
-buffers into Windows memory, but the samples are still all zero. There is no audio endpoint yet.
+buffers into Windows memory. Since 2026-12-07 the microphone works as a normal Windows capture endpoint (see the end).
 
 ## What works
 
@@ -66,4 +66,18 @@ buffers into Windows memory, but the samples are still all zero. There is no aud
   Windows**. Adding `PMICVREGVOTE {"PPP_RESOURCE_ID_LDO12_C", 1, 1800000, 1, 7, 0}` to every PSTATE of the ADSP's PEP
   resource file turns it on when the ADSP starts, and then DMIC1, DMIC3 and DMIC5 deliver data (stable noise floor per
   microphone instead of all-zero samples). pm8350c L9 and the s2mpb02 buck-boosts are not needed.
-- Open: a test with real sound, and a capture endpoint (WaveRT miniport on top of the APR client).
+- Real sound verified (2026-12-07): with a person speaking and clapping near the phone, DMIC1 goes from rms ~7 (silence) to
+  rms 100-260 in bursts that follow the sound; DMIC3 and DMIC5 also follow it.
+
+## Capture endpoint (`drivers/src/q2qmic`)
+
+- PortCls WaveRT miniport on top of the APR client: Windows shows "Microphone (Galaxy Z Fold3 microphone (q2q))", WASAPI and
+  normal apps (Voice Recorder, a messaging app) record from it. A 12-minute recording ran without errors.
+- The first version clicked every 20 ms: the audio engine read up to one 20 ms frame past the reported position and got stale
+  ring data. Reporting a smooth 48 kHz position 30 ms behind the written data fixed it (the WASAPI capture is now bit-identical
+  to the frames the driver receives).
+- Level: at the same codec gain our silence and sound levels match Android's AudioRecord levels; Windows apps apply no AGC,
+  so the driver adds gain (TX DEC0 +24 dB, plus a software gain in the registry, `SoftwareGainDb`, default 18 dB).
+- Persistent setup: scheduled task `q2q\MicUp` (`tools/adsp/q2qmicup.ps1`) arms the ADSP at boot with the L12 vote and then
+  enables the device. It needs the UEFI with SSDT Q2QADSP and the PIL values above.
+- Open: speakers (CS35L41 over TDM), a fuller noise check against Android, the BSP ADCM child still shows as failed.

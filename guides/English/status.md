@@ -70,7 +70,7 @@ per-game tool: [GPU driver and games](gpu-en.md).
 | --- | :---: | --- |
 | Power / volume buttons | ✅ | |
 | Storage (UFS) | ✅ | |
-| Audio | ❔ | |
+| Audio | ⚠️ | Microphone works (main mic, own driver on the ADSP, normal capture endpoint); speakers not working yet |
 | Cameras | ❔ | |
 | S Pen | ✅ | Inner display; own driver |
 

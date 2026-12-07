@@ -26,6 +26,8 @@
  *           q2qspen; only when both pads are GPIO function 0 with OE off (else refused); record tag bit 59 (phys = bus << 16 |
  *           addr << 8 | reg, values ok, before, after). Runs in the cleanup too (rails are put back there).
  *   0xFF    CLEANUP marker: steps after it always run.
+ *  12 STREAM (q2qmic only, compiled when Q2Q_ENGINE_STREAM is defined; 2026-12-07): continuous ASM capture into the caller's sink
+ *           until it asks to stop (DoStream lives in src/q2qmic/q2qmic_apr.c); q2qapr does not define it and is unchanged.
  * Shared memory bookkeeping: a reply 0x100EB (AFE map) marks the buffer mapped, a successful 0x100EC (unmap) unmaps it; the
  * buffer is freed after the channel close only when it is not left mapped in the ADSP.
  * v6: in the cleanup MMIO also runs after a failure when MMIO already worked in this run (the failure came after the
@@ -48,6 +50,10 @@
 #define ASM_READ_DONE 0x00010D9Au
 #define PCM_MAX     (1024 * 1024)
 #define OP_CLEANUP  0xFF
+#ifdef Q2Q_ENGINE_STREAM
+#define OP_STREAM   12
+static BOOLEAN DoStream(const UCHAR *d, ULONG len);
+#endif
 #define AFE_MAP     0x000100EAu
 #define AFE_MAP_RSP 0x000100EBu
 #define AFE_UNMAP   0x000100ECu
@@ -583,6 +589,9 @@ static ULONG RunScript(VOID)
             case OP_ASMREAD: ok = DoAsmRead(Script + off + 8, len); break;
             case OP_SMEM: ok = DoSmem(Script + off + 8, len); break;
             case OP_I2C: ok = DoI2c(Script + off + 8, len); break;
+#ifdef Q2Q_ENGINE_STREAM
+            case OP_STREAM: ok = DoStream(Script + off + 8, len); break;
+#endif
             default: ok = FALSE; break;
             }
             Put(0x67, ok);

@@ -2,6 +2,10 @@
 
 ## 2026-12-07
 
+- Microphone works: own PortCls WaveRT driver `drivers/src/q2qmic` on top of the APR client gives Windows a normal capture
+  endpoint (Voice Recorder and messaging apps record from it). Real sound verified. A click every 20 ms (the audio engine read
+  ahead of the reported position) is fixed with a smooth position; gain raised (codec +24 dB plus a registry software gain).
+  Boot-time setup `tools/adsp/q2qmicup.ps1` (scheduled task) arms the ADSP with the microphone supply vote. Speakers not yet.
 - Microphone (trials only): the microphones answer under Windows. Their 1.8 V supply, pm8350c L12, is always-on in Android
   and off under Windows; a PMIC vote for it in the ADSP's PEP resource file fixes the all-zero samples. Android probe in
   `tools/adsp/android`, notes in `research/audio.md`. No endpoint yet.
