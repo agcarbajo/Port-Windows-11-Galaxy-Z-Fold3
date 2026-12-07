@@ -23,7 +23,7 @@
 
 Driver WDDM propio con la pila de usuario de Mesa. Direct3D 11 nativo (nivel 10_1), Direct3D 9–12
 con DXVK / vkd3d-proton, Vulkan (turnip) y OpenGL 4.6 (zink), para procesos ARM64, x64 emulados y
-x86 de 32 bits. DWM, las transparencias y la composición y el rasterizado de páginas de los navegadores van por la GPU.
+x86 de 32 bits. DWM, las transparencias y la composición de los navegadores van por la GPU.
 Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md).
 
 ## Táctil

@@ -33,12 +33,12 @@ into one ARM64X DLL so that native and emulated x64 processes load the same file
 
 ## Driver version (version resource)
 
-The file named in `UserModeDriverName` (the ARM64X forwarder `q2qa660umd.dll`) carries a version
-resource, `q2qa660umd-version.rc` (31.0.2.1), linked in with the forwarder. DXGI reports the file
-version of that DLL as the driver version; without the resource it was 0.0.0.0. Chromium (Chrome,
-Edge, Electron apps, Steam) enables GPU rasterization on Qualcomm GPUs only from driver version
-31.0.2.0 (`software_rendering_list.json`, entry 122), so before this every page was rastered on the
-CPU.
+DXGI reports the file version of the DLL named in `UserModeDriverName` (the ARM64X forwarder
+`q2qa660umd.dll`) as the driver version. The forwarder has no version resource, so it is 0.0.0.0, and
+Chromium (Chrome, Edge, Electron apps, Steam) keeps GPU rasterization off: it allows it on Qualcomm
+GPUs only from 31.0.2.0 (`software_rendering_list.json`, entry 122). `q2qa660umd-version.rc`
+(31.0.2.1), linked in with the forwarder, turns it on; with this UMD it was stable but not faster in a
+repeated A/B and cost more CPU in Chrome, so it is not used yet.
 
 ## Runtime defaults
 

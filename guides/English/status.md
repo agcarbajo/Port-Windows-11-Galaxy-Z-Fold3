@@ -23,7 +23,7 @@
 
 Own WDDM driver with a Mesa user-mode stack. Native Direct3D 11 (feature level 10_1), Direct3D
 9–12 through DXVK / vkd3d-proton, Vulkan (turnip) and OpenGL 4.6 (zink), for ARM64, emulated x64
-and 32-bit x86 processes. DWM, transparency, browser compositing and page rasterization run on the GPU. Details and the
+and 32-bit x86 processes. DWM, transparency and browser compositing run on the GPU. Details and the
 per-game tool: [GPU driver and games](gpu-en.md).
 
 ## Touch
