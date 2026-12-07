@@ -43,7 +43,7 @@ per-game tool: [GPU driver and games](gpu-en.md).
 | Proximity | ✅ | |
 | Hinge angle | ❌ | Not published by the sensor hub |
 | Barometer | ❌ | |
-| Fingerprint | ❌ | In progress: the sensor is only reachable through Samsung's TrustZone app; driver stack written, not tested |
+| Fingerprint | 🟡 | Samsung's TrustZone app loads and reads the sensor; Windows lists the reader (WinBio unit). Enrolling a finger in Windows Hello not tested yet |
 
 ## Connectivity
 

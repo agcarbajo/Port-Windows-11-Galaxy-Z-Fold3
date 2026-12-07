@@ -2,6 +2,18 @@
 
 ## 2026-12-07
 
+- Fingerprint: Samsung's trusted app `securefp` now loads from Windows and talks to the sensor, and Windows lists the reader
+  as a WinBio unit. Three fixes were needed:
+  - ACPI: the Qualcomm TrEE driver exposes file-loaded trusted apps only after `qcsecapp` (ACPI `QCOM1AE4`) provides the
+    "TZ apps" OS service. New table `uefi/acpi/ssdt/SSDT-Q2QSECA.asl`.
+  - Loading: Samsung's TrustZone refuses the TrEE driver's way of loading an app (whole image, metadata length 0) with
+    `EINVAL`. `tools/fingerprint/build_q2qtree_mdtlen.py` patches the driver to pass the metadata length as Linux does, and
+    `tools/fingerprint/q2q_mdt_linux.py` lays out the app image like Linux (`.mdt` followed by the segments).
+  - WinBio adapter: linked with `/INTEGRITYCHECK`, and "no calibration" answered with `E_NOTIMPL`.
+  - The sensor check now returns 6 with the sensor powered (0 without). Enroll and identify calls wait for the finger.
+  - Enrolling a finger in Windows Hello is the next test.
+  - `tools/fingerprint/q2q_wpp_map.py` and `q2q_wpp_dump.py` read the driver's WPP trace without format files.
+
 - Fingerprint (work in progress): the sensor's SPI pads are protected by TrustZone; reading them from Windows crashes it, so
   the sensor can only be used through Samsung's trusted app. A WinBio stack on top of that app is written:
   - `drivers/src/q2qfp`: WBDI driver for power, reset and interrupt;

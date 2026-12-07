@@ -42,7 +42,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Storage (UFS) | ✅ | |
 | Audio | ❔ | |
 | Cameras | ❔ | |
-| Fingerprint | ❌ | In progress: the sensor is only reachable through Samsung's TrustZone app; driver stack written, not tested |
+| Fingerprint | 🟡 | Samsung's TrustZone app loads and reads the sensor; Windows lists the reader (WinBio unit). Enrolling a finger in Windows Hello not tested yet |
 | S Pen | ❔ | |
 | Sleep / resume | ❔ | Hibernation disabled |
 

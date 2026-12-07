@@ -1,6 +1,6 @@
 # q2qfpadapter (WinBio adapters for the side fingerprint sensor, GPL-2.0-only)
 
-Work in progress: built, not yet tested on the phone.
+Work in progress: tested on the phone up to the WinBio unit (the app loads, the sensor answers, Windows lists the reader); enrollment not tested yet.
 
 - `q2qfpadapter.c`: WinBio sensor and engine adapter, interface version 3.0. Capture, templates and matching happen inside the
   Samsung trusted app `securefp` (TrustZone). The adapter drives its command sequence and waits for the sensor interrupt
@@ -11,7 +11,7 @@ Work in progress: built, not yet tested on the phone.
   - 4 = wait for the interrupt.
   - Every step is logged to `C:\ProgramData\q2qfp\adapter.log`.
 - `q2qfp_ta.c`: TA client through the Qualcomm TrEE driver. The app is registered as a QcTrEE `AdditionalSecureServices` entry
-  and opened as `<TrEE master interface>\{service GUID}`. Requests go through `IOCTL_TR_EXECUTE_FUNCTION` (`trustedrt.h`);
+  and opened through the device interface of its TrEE child (interface class = service GUID); see `research/fingerprint.md`. Requests go through `IOCTL_TR_EXECUTE_FUNCTION` (`trustedrt.h`);
   `FunctionCode` 0 is "send".
 - `q2q_fptest.c`: bench client of the TA (type check, prepare, enroll/identify probes, raw commands).
 - `q2q_wbtest.c`: WinBio client check (unit list, identify with a timeout).

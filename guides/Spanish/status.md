@@ -43,7 +43,7 @@ Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md
 | Proximidad | ✅ | |
 | Ángulo de bisagra | ❌ | El concentrador de sensores no lo publica |
 | Barómetro | ❌ | |
-| Huella | ❌ | En curso: el sensor solo es accesible a través de la app de TrustZone de Samsung; pila de drivers escrita, sin probar |
+| Huella | 🟡 | La app de TrustZone de Samsung carga y lee el sensor; Windows muestra el lector (unidad WinBio). Registro en Windows Hello sin probar |
 
 ## Conectividad
 

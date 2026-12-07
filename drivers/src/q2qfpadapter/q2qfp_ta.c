@@ -20,14 +20,18 @@ typedef struct { ULONG InterfaceVersion; ULONGLONG BytesWritten; } TR_RSP;
 
 DEFINE_GUID(Q2QFP_TREE_MASTER, 0x05272f96, 0xad1a, 0x4497, 0x97, 0xc2, 0x16, 0xb9, 0x65, 0xb1, 0x97, 0xb3);
 
-static BOOL MasterPath(WCHAR *out, DWORD cch)
+/* 2026-12-07: the TA service is a TrEE child PDO ({4E815EE1-...}\{service}, WindowsTrustedRTProxy) whose device interface class
+ * GUID is the service GUID itself (phone hive, DeviceClasses); <master>\{service} gave 433 in fpc1 and is only a fallback. */
+DEFINE_GUID(Q2QFP_TA_SERVICE_GUID, 0x9f09da80, 0xd70d, 0x439c, 0xae, 0x8b, 0xfa, 0xb3, 0x82, 0x56, 0x2c, 0xb9);
+
+static BOOL IfacePath(const GUID *g, WCHAR *out, DWORD cch)
 {
-    HDEVINFO h = SetupDiGetClassDevsW(&Q2QFP_TREE_MASTER, NULL, NULL, DIGCF_DEVICEINTERFACE | DIGCF_PRESENT);
+    HDEVINFO h = SetupDiGetClassDevsW(g, NULL, NULL, DIGCF_DEVICEINTERFACE | DIGCF_PRESENT);
     SP_DEVICE_INTERFACE_DATA d;
     BOOL ok = FALSE;
     if (h == INVALID_HANDLE_VALUE) return FALSE;
     d.cbSize = sizeof(d);
-    if (SetupDiEnumDeviceInterfaces(h, NULL, &Q2QFP_TREE_MASTER, 0, &d)) {
+    if (SetupDiEnumDeviceInterfaces(h, NULL, g, 0, &d)) {
         DWORD need = 0;
         SP_DEVICE_INTERFACE_DETAIL_DATA_W *det;
         SetupDiGetDeviceInterfaceDetailW(h, &d, NULL, 0, &need, NULL);
@@ -52,10 +56,14 @@ DWORD TaOpen(Q2QFP_TA *ta)
     DWORD got = 0;
     ZeroMemory(ta, sizeof(*ta));
     ta->Service = INVALID_HANDLE_VALUE;
-    if (!MasterPath(path, ARRAYSIZE(path))) return ERROR_DEV_NOT_EXIST;
-    lstrcatW(path, L"\\");
-    lstrcatW(path, Q2QFP_TA_SERVICE);
-    ta->Service = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (IfacePath(&Q2QFP_TA_SERVICE_GUID, path, ARRAYSIZE(path)))
+        ta->Service = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (ta->Service == INVALID_HANDLE_VALUE) {
+        if (!IfacePath(&Q2QFP_TREE_MASTER, path, ARRAYSIZE(path))) return ERROR_DEV_NOT_EXIST;
+        lstrcatW(path, L"\\");
+        lstrcatW(path, Q2QFP_TA_SERVICE);
+        ta->Service = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    }
     if (ta->Service == INVALID_HANDLE_VALUE) return ta->LastError = GetLastError();
     ZeroMemory(&info, sizeof(info));
     if (DeviceIoControl(ta->Service, IOCTL_TR_SERVICE_QUERY, NULL, 0, &info, sizeof(info), &got, NULL)) {

@@ -63,6 +63,19 @@ static void Hex(const char *tag, const BYTE *p, size_t n)
 
 static HANDLE OpenService(const wchar_t *svc)
 {
+    // 2026-12-07 (fpc1): <master>\{GUID} gives 433 for every service. The phone's hive shows how services really appear: each
+    // enabled service is a TrEE child PDO {4E815EE1-...}\{GUID} (WindowsTrustedRTProxy) that registers a device interface whose
+    // class GUID is the service GUID itself. Open that interface first; the old path stays as a fallback.
+    GUID sg;
+    if (CLSIDFromString(svc, &sg) == S_OK) {
+        auto own = Paths(sg);
+        for (auto &q : own) {
+            HANDLE f = CreateFileW(q.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            printf("open %ls -> %s err %lu\n", q.c_str(), f == INVALID_HANDLE_VALUE ? "FAIL" : "ok", f == INVALID_HANDLE_VALUE ? GetLastError() : 0);
+            if (f != INVALID_HANDLE_VALUE) return f;
+        }
+        if (own.empty()) printf("no device interface of class %ls (service not enumerated)\n", svc);
+    }
     auto paths = Paths(TREE_MASTER);
     if (paths.empty()) { printf("no TrEE master interface\n"); return INVALID_HANDLE_VALUE; }
     std::wstring p = paths[0] + L"\\" + svc;
