@@ -669,9 +669,63 @@ def script_ap15():
     return b''.join(s)
 
 
+def script_ap16():
+    """ap16 (Android ground truth 2026-12-07: AudioRecord MIC gives real level, no regulator changes while recording, same DMIC1 ->
+    DEC0 route; always-on rails without consumer in Android: pm8350c L12 1.8 V / L9 2.9 V (RPMh), s2mpb02 main BB 3.5 V and sub BB
+    3.3 V). Variable of the trial: L12C + L9C voted on by the ADSP PEP file (RADS.bin + PMICVREGVOTE, hook side). Here:
+      A  DMIC1/3/5 sweep (10 reads each) + 100 reads of DMIC1 with the PEP rails on;
+      B  + sub BB 3.3 V (BB1CTRL2 0x10 = 0x38, then BB1CTRL1 0x0F = 0xD8: enable 0xC0), sweep, both restored to the exact old values;
+      C  + main BB 3.5 V (BB1CTRL2 already 0x48; 0x0F = 0xD8), sweep, restored.
+    READ of both BB register pairs first; cleanup as ap15 (restores repeated after cleanup())."""
+    s = [ready(8000), i2c(0, 0, 0x0F), i2c(0, 0, 0x10), i2c(1, 0, 0x0F), i2c(1, 0, 0x10),
+         vote(HW_MACRO, 'LPASSMC', 0), vote(HW_DCODEC, 'LPASSDC', 1),
+         clock(CLK_TX_CORE, 19200000), clock(CLK_TX_NPL, 19200000), clock(CLK_VA_CORE, 19200000), clock(CLK_VA_NPL, 19200000),
+         delay(10)]
+    s += codec_on()
+    s += pads_pair_on(8, 9, 0x088) + pads_pair_on(12, 13, 0x08C)
+    s += [port_set_param(PORT_TX3, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, cdc_dma_cfg()),
+          shmem(8192)]
+    s += asm_capture_on()
+    s += mics_sweep() + [asmread_nf(100)]
+    s += [i2c(1, 2, 0x10, 0x38), i2c(1, 2, 0x0F, 0xD8), delay(50)] + mics_sweep() +          [i2c(1, 3, 0x0F), i2c(1, 3, 0x10), i2c(1, 0, 0x0F), i2c(1, 0, 0x10)]
+    s += [i2c(0, 2, 0x0F, 0xD8), delay(50)] + mics_sweep() + [i2c(0, 3, 0x0F), i2c(0, 0, 0x0F)]
+    s += [cleanup(), i2c(1, 3, 0x0F), i2c(1, 3, 0x10), i2c(0, 3, 0x0F), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    s += asm_capture_off()
+    s += [apr(SVC_AFE, AFE_PORT_CMD_DEVICE_STOP, struct.pack('<HH', PORT_TX3, 0), wait_ms=3000, flags=0)]
+    s += pads_pair_off(12, 13, 0x08C) + pads_pair_off(8, 9, 0x088) + codec_off()
+    s += [clock(CLK_VA_NPL, 19200000, False, 0), clock(CLK_VA_CORE, 19200000, False, 0),
+          clock(CLK_TX_NPL, 19200000, False, 0), clock(CLK_TX_CORE, 19200000, False, 0),
+          devote(HW_DCODEC, 1), devote(HW_MACRO, 0), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    return b''.join(s)
+
+
+def script_ap17():
+    """ap17 (after ap16b: with the PEP votes of pm8350c L12 1.8 V + L9 2.9 V the DMICs answer: DMIC1/3/5 noise floors rms 6/11/16;
+    the s2mpb02 BB rails changed nothing). Hook variable: only L12C in the ADSP PEP file. Here: DMIC1/3/5 sweep + 150 reads of DMIC1,
+    no I2C, no rail writes."""
+    s = [ready(8000),
+         vote(HW_MACRO, 'LPASSMC', 0), vote(HW_DCODEC, 'LPASSDC', 1),
+         clock(CLK_TX_CORE, 19200000), clock(CLK_TX_NPL, 19200000), clock(CLK_VA_CORE, 19200000), clock(CLK_VA_NPL, 19200000),
+         delay(10)]
+    s += codec_on()
+    s += pads_pair_on(8, 9, 0x088) + pads_pair_on(12, 13, 0x08C)
+    s += [port_set_param(PORT_TX3, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, cdc_dma_cfg()),
+          shmem(8192)]
+    s += asm_capture_on()
+    s += mics_sweep() + [asmread_nf(150)]
+    s += [cleanup(), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    s += asm_capture_off()
+    s += [apr(SVC_AFE, AFE_PORT_CMD_DEVICE_STOP, struct.pack('<HH', PORT_TX3, 0), wait_ms=3000, flags=0)]
+    s += pads_pair_off(12, 13, 0x08C) + pads_pair_off(8, 9, 0x088) + codec_off()
+    s += [clock(CLK_VA_NPL, 19200000, False, 0), clock(CLK_VA_CORE, 19200000, False, 0),
+          clock(CLK_TX_NPL, 19200000, False, 0), clock(CLK_TX_CORE, 19200000, False, 0),
+          devote(HW_DCODEC, 1), devote(HW_MACRO, 0), apr(SVC_CORE, AVCS_GET_STATE_, b'', flags=0, wait_ms=1000)]
+    return b''.join(s)
+
+
 AVCS_GET_STATE_ = 0x0001290C
 SCRIPTS = {'ap2': script_ap2, 'ap4': script_ap4, 'ap5': script_ap5, 'ap6': script_ap6, 'ap7': script_ap7, 'ap8': script_ap7,
-           'ap9': script_ap9, 'ap10': script_ap10, 'ap11': script_ap11, 'ap12': script_ap12, 'ap13': script_ap13, 'ap14': script_ap14, 'ap15': script_ap15}
+           'ap9': script_ap9, 'ap10': script_ap10, 'ap11': script_ap11, 'ap12': script_ap12, 'ap13': script_ap13, 'ap14': script_ap14, 'ap15': script_ap15, 'ap16': script_ap16, 'ap17': script_ap17}
 
 NAMES = {0x01: 'result', 0x10: 'ifaces st', 0x11: 'ifaces n', 0x12: 'open dev', 0x13: 'query if', 0x14: 'if size/ver',
          0x15: 'script read st', 0x16: 'script len', 0x17: 'if deref fn',

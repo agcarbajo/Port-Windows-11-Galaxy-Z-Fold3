@@ -2,6 +2,9 @@
 
 ## 2026-12-07
 
+- Microphone (trials only): the microphones answer under Windows. Their 1.8 V supply, pm8350c L12, is always-on in Android
+  and off under Windows; a PMIC vote for it in the ADSP's PEP resource file fixes the all-zero samples. Android probe in
+  `tools/adsp/android`, notes in `research/audio.md`. No endpoint yet.
 - S Pen works on the inner display: with a real pen the coordinates were rotated 90 degrees; the default axis mapping of
   `drivers/src/q2qspen` is now InvertX 1, InvertY 1, Swap 0.
 - Microphone (trials only): the capture stall was a limit of the probe, not of the DSP. The whole digital path to Windows

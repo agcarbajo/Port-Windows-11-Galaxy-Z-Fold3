@@ -60,6 +60,10 @@ buffers into Windows memory, but the samples are still all zero. There is no aud
   PCM, so the PDM input, decimator, codec DMA, ADM, ASM and the Windows buffer all work. The DMIC clock reaches the pad (the
   APPS TLMM input of GPIO 174, the same pad as LPI GPIO 6, toggles while the VA clock is on and stops when it is off). The codec
   is bolero 2.0.
-- Open: no microphone drives its data line (DMIC0-5, clock 1.2-4.8 MHz). The audio device tree declares no microphone supply;
-  the always-on s2mpb02 LDOs that are off under Windows (sub L12, sub L18) do not change it. Next: find the microphone supply
-  (Android state during a recording) or other pads.
+- Microphone supply found (2026-12-07). In Android (root, an `AudioRecord` probe that keeps the samples in memory,
+  `tools/adsp/android`) the microphones give real level and no regulator changes state while recording, so they hang off an
+  always-on rail. Of the rails Android keeps on without any consumer, **pm8350c L12 (1.8 V, RPMh `ldoc12`) is off under
+  Windows**. Adding `PMICVREGVOTE {"PPP_RESOURCE_ID_LDO12_C", 1, 1800000, 1, 7, 0}` to every PSTATE of the ADSP's PEP
+  resource file turns it on when the ADSP starts, and then DMIC1, DMIC3 and DMIC5 deliver data (stable noise floor per
+  microphone instead of all-zero samples). pm8350c L9 and the s2mpb02 buck-boosts are not needed.
+- Open: a test with real sound, and a capture endpoint (WaveRT miniport on top of the APR client).
