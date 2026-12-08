@@ -11,8 +11,10 @@
     - binds the driver's NAS and data-system (DSD) clients to subscription 2;
     - moves the default data subscription there with DSD `SWITCH_DDS`, as Android does when you pick the data SIM;
     - points its UIM requests at slot 2.
-  - Tested on the phone with the SIM in slot 2: registered on the home network (5G SA), packet service attached, and the
-    APN context and IPv4 came up. An HTTP check over the modem passed for the whole session.
+  - Tested on the phone in both positions:
+    - SIM in slot 2: registered on the home network (5G SA), packet service attached, APN context and IPv4 up.
+    - SIM moved to slot 1: the filter took the original path, and data came up the same way.
+    - Both times an HTTP check over the modem passed for the whole session.
   - The NAS dual-standby request for the data subscription is not supported by this modem (error 94). The DSD message
     is the one that works.
   - Notes in `research/cellular-sim.md`. Not yet done: Windows' own SIM selection and the eSIM.
