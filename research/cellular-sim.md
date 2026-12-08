@@ -1,6 +1,8 @@
 # Second SIM slot and eSIM
 
-Status on 2026-12-08: **not working in Windows**. Mobile data works with the SIM in slot 1.
+Status on 2026-12-08: with a patched QBI filter on subscription 2 (trial only), **the slot-2 SIM is ready and registered
+in Windows (Home)**, but there is **no mobile data yet**: the default data subscription is still subscription 1. With the SIM in
+slot 1, the daily filter gives mobile data. The eSIM is still Android-only.
 
 ## What the phone has
 
@@ -55,7 +57,7 @@ RIL in this firmware:
 - **The change on the driver side is small.**
   - Its card-status logic goes through two helpers, and one of them already accepts card index 1.
   - All UIM file reads use a fixed session type, and every QMI request leaves through one dispatch function.
-- **Candidate under test (not run yet):**
+- **Candidate tested (sim4):**
   - provision the GW secondary session on slot 2;
   - bind the driver's NAS client to subscription 2;
   - make the driver read the secondary session indexes;
@@ -63,3 +65,20 @@ RIL in this firmware:
   - Everything is a runtime command: nothing is written to the modem's NV or EFS.
   - Data will also need the default data subscription on subscription 2. That is left for after the registration test,
     because the modem may store that preference.
+
+## Result of the subscription-2 trial (2026-12-08)
+
+- **Sequence observed:**
+  - the GW secondary session on slot 2 was accepted;
+  - the NAS bind to subscription 2 was accepted;
+  - the driver then saw the secondary session index and the USIM application ready.
+- **What Windows reported:**
+  - `ReadyState Initialized`;
+  - `RegisterState Home` on the home network (NR);
+  - the home provider was read correctly.
+- **No mobile data yet:**
+  - packet service stayed in `Attaching`, waiting for the data-system module to report an attach;
+  - the modem attaches packet data on the default data subscription, and that is still subscription 1, which has no SIM.
+- **Next step:**
+  - move the default data subscription to subscription 2, temporarily, through the NAS dual-standby request;
+  - it is prepared but not run, because it is not yet proven that the modem does not store it in NV.
