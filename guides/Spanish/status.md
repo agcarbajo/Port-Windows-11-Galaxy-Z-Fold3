@@ -43,7 +43,7 @@ Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md
 | Proximidad | ✅ | |
 | Ángulo de bisagra | ❌ | El concentrador de sensores no lo publica |
 | Barómetro | ❌ | |
-| Huella | 🟡 | La app de TrustZone de Samsung carga y lee el sensor; Windows muestra el lector. La inscripción llega al 100 % pero la app aún no puede terminarla (su fuente de números aleatorios falla en Windows) |
+| Huella | 🟡 | La app de TrustZone de Samsung carga y lee el sensor; Windows muestra el lector. La app acepta el token de autenticación de Gatekeeper desde Windows (probado sin dedo); la inscripción, la identificación y Windows Hello con el dedo aún no están probados |
 
 ## Conectividad
 

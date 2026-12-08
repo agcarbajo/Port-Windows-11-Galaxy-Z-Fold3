@@ -26,4 +26,5 @@ DWORD GkVerify(ULONGLONG challenge, const BYTE *handle, DWORD handleLen, const B
 /* securefp cmd 19 generate_challenge: returns the 64-bit nonce (also logs the raw response). */
 DWORD FpGenerateChallenge(Q2QFP_TA *fp, ULONGLONG *challenge, Q2QFP_GKLOG log);
 /* securefp cmd 13 hat_op: deliver the 69-byte HAT (request layout from libbauthtzcommon BAuth_Hat_OP). */
+DWORD FpPreEnroll(Q2QFP_TA *fp, ULONGLONG *challenge, Q2QFP_GKLOG log);
 DWORD FpHatOp(Q2QFP_TA *fp, const BYTE *hat, DWORD hatLen, Q2QFP_GKLOG log);

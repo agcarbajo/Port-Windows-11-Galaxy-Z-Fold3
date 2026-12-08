@@ -43,7 +43,7 @@ per-game tool: [GPU driver and games](gpu-en.md).
 | Proximity | ✅ | |
 | Hinge angle | ❌ | Not published by the sensor hub |
 | Barometer | ❌ | |
-| Fingerprint | 🟡 | Samsung's TrustZone app loads and reads the sensor; Windows lists the reader. Enrollment reaches 100 % but the app cannot finish it yet (its random-number source fails under Windows) |
+| Fingerprint | 🟡 | Samsung's TrustZone app loads and reads the sensor; Windows lists the reader. The app accepts the Gatekeeper auth token from Windows (tested without a finger); enrollment, identification and Windows Hello with a finger are not tested yet |
 
 ## Connectivity
 

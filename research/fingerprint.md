@@ -123,3 +123,30 @@ The previous section's cause was wrong. TrustZone randomness works, under Androi
 
 Next: reverse the key selection in `skeymast` (`tz_get_key_ex`, `share_key`, shared HMAC commands), then an enrollment
 with the finger.
+
+## 2026-12-08 (later): the auth token is accepted (`hat_op` status 0)
+
+The previous section's last lead was wrong: the key is fine. Three more mismatches between our client and the app were
+found by reading `securefp` and the Android HAL, and fixed one by one. Each was confirmed on the phone without a finger.
+
+1. **Token position.** `hat_op` takes the 69-byte `hw_auth_token` at request +4. Request +0x4d is an optional data blob,
+   with its length at +0x44d. We had put the token at +0x4d, so the app read zeros as the token and answered 0x1c
+   (`IntegrityCheckAuthToken`). With the blob length 0 (the HAL's "hidl" path), the app first checks that the token's
+   challenge equals its stored pre-enroll challenge, then the HMAC.
+2. **Which challenge.** `hat_op` compares with the challenge stored by the app's control command (cmd 12) with BAUTH op
+   0x2b, pre-enroll, not with the one from `generate_challenge` (cmd 19). Otherwise it answers 0x3d.
+   - The control command takes request and response of exactly 0xfa140 and 0xfa040 bytes.
+   - It reads the output length it may use from the response buffer (+0xfa00c). The HAL writes it into the response part
+     of its single shared buffer before sending.
+   - Qualcomm's TrEE driver zeroes the caller's response and copies only the request into the shared buffer, so the app
+     saw a length of 0 (0x33). `tools/fingerprint/build_q2qtree_mdtlen.py` now also builds v3 of the patched driver, which
+     hands the caller's response to the app, as qseecom does. Windows boots and runs normally with it.
+3. **Byte order.** The app stores the pre-enroll challenge as the big-endian value of the 8 random bytes it returns. The
+   token must carry that value.
+
+Result without a finger: session key chain 0, pre-enroll challenge, Gatekeeper verify 0 with a 69-byte token, `hat_op`
+status 0. The WinBio adapter (`drivers/src/q2qfpadapter`) now runs the same session before every enrollment, uses the HAL
+request layouts, and never identifies without a session key and a stored template.
+
+Next, needs a finger: enrollment to 100 % with a template, identification with the same and with another finger, then
+Windows Hello.

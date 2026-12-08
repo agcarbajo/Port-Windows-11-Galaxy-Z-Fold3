@@ -26,6 +26,7 @@
  */
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "q2qfp_ta.h"
 #include "q2qfp_gk.h"
 
@@ -298,24 +299,65 @@ DWORD FpGenerateChallenge(Q2QFP_TA *fp, ULONGLONG *challenge, Q2QFP_GKLOG log)
     return (e || status) ? (e ? e : 31) : 0;
 }
 
+DWORD FpPreEnroll(Q2QFP_TA *fp, ULONGLONG *challenge, Q2QFP_GKLOG log)
+{
+    /* The challenge hat_op checks (tl_hat_op_stub 0x9588: ctx->preEnrollChallenge at ctx+0x258241 == hat->challenge, else
+     * 0x3d, fpr4) is NOT the one of cmd 19: it is set by the control command (cmd 12) with BAUTH opcode 0x2b (pre-enroll,
+     * do_extra_control 0x9fcc/0xa6d0: 8 random bytes, also written to the output; 0x2c clears it). Control command layout
+     * (handler 0x65c8): request EXACTLY 0xfa140 and response EXACTLY 0xfa040 bytes; req [0]=12, [8]=opcode, [0xc] a string
+     * (copied when present), in_data at +0x10c with its length at +0xfa10c; the requested output length is read from the
+     * RESPONSE buffer at +0xfa00c (>= 8 for pre-enroll); status at rsp+4, output at rsp+0xc, its length back at +0xfa00c. */
+    BYTE *req = (BYTE *)VirtualAlloc(NULL, 0xfa140, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    BYTE *rsp = (BYTE *)VirtualAlloc(NULL, 0xfa040, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    DWORD e = ERROR_OUTOFMEMORY, i;
+    ULONG status = 0, outLen = 0;
+    *challenge = 0;
+    if (!req || !rsp) goto out;
+    *(ULONG *)req = 12;                   /* TA control */
+    *(ULONG *)(req + 8) = 0x2b;           /* BAUTH pre-enroll */
+    req[0xc] = '0';                       /* user id, as enroll_init */
+    *(ULONG *)(req + 0xfa10c) = 0;        /* no in_data */
+    *(ULONG *)(rsp + 0xfa00c) = 0x40;     /* output room (the TA wants >= 8) */
+    e = TaSend(fp, req, 0xfa140, rsp, 0xfa040);
+    status = *(ULONG *)(rsp + 4);
+    outLen = *(ULONG *)(rsp + 0xfa00c);
+    if (log) {
+        char s[400]; int k = 0;
+        for (i = 0; i + 4 <= 0x20 && k < (int)sizeof(s) - 12; i += 4) k += _snprintf_s(s + k, sizeof(s) - k, _TRUNCATE, " %08lx", *(ULONG *)(rsp + i));
+        s[k] = 0;
+        log("gk: pre-enroll (cmd 12 op 0x2b) err %lu written %llu status 0x%lx outlen %lu rsp:%s", e, fp->LastWritten, status, outLen, s);
+    }
+    /* fpr6: the TA keeps the challenge as the BIG-endian value of the 8 random bytes (0xc764 before the store at
+     * ctx+0x258241) but outputs the raw bytes; the HAT must carry the big-endian value, else hat_op answers 0x3d. */
+    if (!e && !status && outLen >= 8) *challenge = _byteswap_uint64(*(ULONGLONG *)(rsp + 0xc));
+    if (log) log("gk: pre-enroll challenge = 0x%016llx", *challenge);
+    if (!e && (status || outLen < 8)) e = 31;
+out:
+    if (req) VirtualFree(req, 0, MEM_RELEASE);
+    if (rsp) VirtualFree(rsp, 0, MEM_RELEASE);
+    return e;
+}
+
 DWORD FpHatOp(Q2QFP_TA *fp, const BYTE *hat, DWORD hatLen, Q2QFP_GKLOG log)
 {
-    /* securefp cmd 13 request, from libbauthtzcommon BAuth_Hat_OP: [0]=13, HAT at +0x4d, len u32 at +0x44d, a context
-     * u32 at +0x49 (left 0 = default user). 2026-12-08: the HAL's 0x8c0 is ONE buffer = request 0x480 + response 0x440;
-     * the TA handler (0x7658) answers 0x33 ('invalid length') to anything else, so the old 0x8c0/0x8c0 call never
-     * delivered the HAT. Status u32 at rsp+4. */
-    BYTE *req = (BYTE *)VirtualAlloc(NULL, 0x8c0, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    BYTE *rsp = (BYTE *)VirtualAlloc(NULL, 0x8c0, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    /* securefp cmd 13 hat_op (2026-12-08, RE of the handler 0x7658 and tl_hat_op_stub 0x96b4): request EXACTLY 0x480 and
+     * response EXACTLY 0x440 bytes (the HAL's 0x8c0 is one buffer = both), else 0x33. Layout: [0]=13, the hw_auth_token
+     * (69 B, version byte 0) at +4, then an optional in_data at +0x4d with its u32 length at +0x44d (<= 0x400). With
+     * in_data_len 0 (the "hidl" path) the TA checks hat->challenge == its last generate_challenge (cmd 19), then
+     * IntegrityCheckAuthToken (HMAC-SHA256 of the first 0x25 bytes with the key from cmd 15 decap), then keeps the
+     * secure user id. The old code put the HAT at +0x4d (in_data) and left +4 zero: 0x1c IntegrityCheckAuthToken. */
+    BYTE *req = (BYTE *)VirtualAlloc(NULL, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    BYTE *rsp = (BYTE *)VirtualAlloc(NULL, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     DWORD e = ERROR_OUTOFMEMORY;
     if (!req || !rsp) goto out;
-    ZeroMemory(req, 0x8c0);
-    ZeroMemory(rsp, 0x8c0);
+    ZeroMemory(req, 0x480);
+    ZeroMemory(rsp, 0x440);
     *(ULONG *)req = TA_HAT_OP;            /* 13 */
-    if (hatLen > 0x400) hatLen = 0x400;
-    memcpy(req + 0x4d, hat, hatLen);
-    *(ULONG *)(req + 0x44d) = hatLen;
+    if (hatLen > 0x45) hatLen = 0x45;
+    memcpy(req + 4, hat, hatLen);
+    *(ULONG *)(req + 0x44d) = 0;          /* no in_data: the HAL's hidl path */
     e = TaSend(fp, req, 0x480, rsp, 0x440);
-    if (log) log("gk: hat_op cmd13 (0x480/0x440) err %lu ret 0x%lx status 0x%lx", e, *(ULONG *)rsp, *(ULONG *)(rsp + 4));
+    if (log) log("gk: hat_op cmd13 (0x480/0x440, HAT at +4) err %lu ret 0x%lx status 0x%lx", e, *(ULONG *)rsp, *(ULONG *)(rsp + 4));
     if (!e && *(ULONG *)(rsp + 4)) e = 31;
 out:
     if (req) VirtualFree(req, 0, MEM_RELEASE);

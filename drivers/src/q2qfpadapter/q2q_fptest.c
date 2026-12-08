@@ -198,18 +198,13 @@ static DWORD MintHat(Q2QFP_TA *fp)
     if (r) { PLog("mkhat: GkEnroll failed %lu", r); return r; }
     f = fopen("C:/ProgramData/q2qfp/gk_handle.bin", "wb");
     if (f) { fwrite(handle, 1, hlen, f); fclose(f); }
-    r = FpGenerateChallenge(fp, &chal, PLog);
-    if (r) { PLog("mkhat: challenge failed %lu", r); return r; }
+    /* fpr4: hat_op compares with the PRE-ENROLL challenge (control cmd 12, op 0x2b), not cmd 19 (status 0x3d) */
+    r = FpPreEnroll(fp, &chal, PLog);
+    if (r || !chal) { PLog("mkhat: pre-enroll failed %lu", r); return r ? r : 31; }
     hatlen = sizeof(hat);
     r = GkVerify(chal, handle, hlen, NULL, 0, hat, &hatlen, PLog);
     if (r) { PLog("mkhat: GkVerify failed %lu", r); return r; }
     PLog("mkhat: HAT %lu bytes (expected 69/0x45)", hatlen);
-    /* 2026-12-08 (fpr2): skeymast's share_key (0x203) and CreateAuthToken both use tz_get_key_ex(1), which takes the key
-     * from StrongBox once GK has fetched it, else falls back to skeymast's own derived key. The chain run before GK exported
-     * the fallback key (same blob every boot) and hat_op failed IntegrityCheckAuthToken (0x1c). Re-run the chain now, after
-     * GK enroll/verify, so securefp gets the key the HAT was signed with. */
-    PLog("mkhat: key chain again after GK (key from StrongBox now?)");
-    FpKeyChain(fp, 6, PLog);
     r = FpHatOp(fp, hat, hatlen, PLog);
     PLog("mkhat: hat_op result %lu", r);
     return r;

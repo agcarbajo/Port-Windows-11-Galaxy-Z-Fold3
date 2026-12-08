@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * q2qfp_flow 0.2.0 (2026-12-08): the Android HAL session around enroll and identify is now reproduced (see below).
  * q2qfp_flow 0.1.0 (2026-12-07): TA command sequence behind the WinBio adapters, modelled on the Android HAL loop
  * (libbauthserver check_opcode, observed in the binary): every *_do call returns an opcode telling the host what to do
  * next. Known so far (TA securefp, gf_set_check_finger_down): 4 = finger detection armed, wait for the sensor interrupt.
@@ -10,7 +11,20 @@
  *              [0x1c..] template data, length @0xa0020;
  *   identify_do rsp: [0] opcode, [4] status, [0x14] matched score, [0x18] matched biometric index.
  * State kept outside TrustZone in C:\ProgramData\q2qfp: meta.bin (TA metadata from prepare / enroll_final), map.bin
- * (TA index -> Windows identity), templ-<index>.bin, adapter.log.
+ * (TA index -> Windows identity), templ-<index>.bin, gk_handle.bin (Gatekeeper password handle), adapter.log.
+ *
+ * 0.2.0 (2026-12-08, from the TA's handlers and the fptest runs fpk2/fpr2-fpr4):
+ *  - before every enroll and identify: the session key chain skeymast 0x203 -> authhat -> securefp cmd 15 (q2qfp_key.c);
+ *  - before enroll_init: a hardware auth token. The control command 12 with BAUTH op 0x2b (pre-enroll) gives the challenge, Gatekeeper
+ *    in skeymast verifies the adapter's own password with it (q2qfp_gk.c, own uid, handle kept in gk_handle.bin), and
+ *    hat_op (cmd 13, 0x480/0x440, HAT at +4) hands the token to securefp;
+ *  - enroll_init / identify_init in the HAL layout: user id at +0xc, index +0x10c, 7 at +0x110 and store path at +0x114
+ *    (enroll, 0x180 bytes); user id at +0xc, template at +0x10c with its length at +0x9610c and store path at +0x96559
+ *    (identify, 0x965c0 bytes);
+ *  - the enrolled template comes from the op-0 response at 100 % (data at +0x1c, length at +0x9601c); identify_do gives
+ *    the result at +0x10 / +0x14 and an updated template at +0x38 (length at +0x96038);
+ *  - identify never runs without a session key AND a stored template (the TA dies on identify_do otherwise, user tests 3
+ *    and fpk1): with no template, or if the key chain fails, a touch is detected through enroll and reported as no match.
  */
 #define NTDDI_VERSION 0x0A000000
 #define _WIN32_WINNT 0x0A00
@@ -21,11 +35,16 @@
 #include <stdarg.h>
 #include "q2qfp_ta.h"
 #include "q2qfp_flow.h"
+#include "q2qfp_key.h"
+#include "q2qfp_gk.h"
 #include "../q2qfp/q2qfp_ioctl.h"
 
 #define DIR L"C:\\ProgramData\\q2qfp"
 #define OP_WAIT_IRQ 4
 #define MAX_FINGERS 10
+#define USERID "0"
+#define STOREPATH "/data/vendor/biometrics/fp/User_0"
+#define TEMPL_MAX 0x96000
 
 typedef struct { LONG Index; ULONG SubFactor; WINBIO_IDENTITY Identity; } MAP_ENTRY;
 
@@ -39,7 +58,9 @@ static ULONG EnrollPercent, EnrollIndex;
 static BYTE *Rsp;           /* 0xa0100 bytes */
 static BYTE *Req;           /* 0x96780 bytes */
 static LONG LastMatch = -1;
+static LONG IdentifyIndex = -1;   /* template passed to identify_init, -1 = none (touch detection only) */
 static BOOL FdtOnly;          /* identify with nothing enrolled: finger detection armed through enroll (2026-12-07 fpt1) */
+static ULONG SensorType;      /* type_check result (6 on this phone): picks the authhat encapsulation target */
 static ULONG NextOp = 1;      /* bauth continuation: the opcode the TA returned is passed back in the next *_do (HAL: BAuth_*_Do(&op)) */
 
 VOID FlowLog(const char *fmt, ...)
@@ -167,6 +188,7 @@ HRESULT FlowAttach(HANDLE device)
             ULONG st = 0, res = 0;
             e = TaTypeCheck(&Ta, 7, &st, &res);
             FlowLog("type_check err %lu status 0x%lx result 0x%lx", e, st, res);
+            SensorType = res;
         }
     }
     if (!Prepared) {
@@ -190,6 +212,62 @@ VOID FlowDetach(VOID)
 
 BOOL FlowReady(VOID) { return Open && Prepared; }
 
+/* session key (and, for enroll, the auth token) as BAuth_GetK_From_KM + BAuth_Hat_OP do before the TA commands */
+static HRESULT Session(BOOL hat)
+{
+    static BYTE handle[256], token[128];
+    DWORD hlen = 0, tlen, r;
+    ULONGLONG chal = 0;
+    r = FpKeyChain(&Ta, SensorType, FlowLog);
+    FlowLog("session: key chain %lu", r);
+    if (r) return WINBIO_E_DEVICE_FAILURE;
+    if (!hat) return S_OK;
+    if (!ReadAll(L"gk_handle.bin", handle, sizeof(handle), &hlen) || hlen < 32) {
+        hlen = sizeof(handle);
+        r = GkEnroll(NULL, 0, handle, &hlen, FlowLog);
+        FlowLog("session: gatekeeper enroll %lu handle %lu", r, hlen);
+        if (r || !hlen) return WINBIO_E_DEVICE_FAILURE;
+        WriteAll(L"gk_handle.bin", handle, hlen);
+    }
+    r = FpPreEnroll(&Ta, &chal, FlowLog);     /* hat_op checks the pre-enroll challenge (control op 0x2b), not cmd 19 */
+    if (r || !chal) { FlowLog("session: challenge failed %lu", r); return WINBIO_E_DEVICE_FAILURE; }
+    tlen = sizeof(token);
+    r = GkVerify(chal, handle, hlen, NULL, 0, token, &tlen, FlowLog);
+    FlowLog("session: gatekeeper verify %lu token %lu", r, tlen);
+    if (r || tlen != 0x45) return WINBIO_E_DEVICE_FAILURE;
+    r = FpHatOp(&Ta, token, tlen, FlowLog);
+    FlowLog("session: hat_op %lu", r);
+    SecureZeroMemory(token, sizeof(token));
+    return r ? WINBIO_E_DEVICE_FAILURE : S_OK;
+}
+
+static DWORD EnrollInit(const char *tag, ULONG index)
+{
+    ZeroMemory(Req, 0x180);
+    *(ULONG *)(Req + 8) = 1;
+    memcpy(Req + 0xc, USERID, sizeof(USERID) - 1);
+    *(ULONG *)(Req + 0x10c) = index;
+    *(ULONG *)(Req + 0x110) = 7;
+    memcpy(Req + 0x114, STOREPATH, sizeof(STOREPATH) - 1);
+    return Call(tag, TA_ENROLL_INIT, 0x180, 0x40);
+}
+
+/* the first mapped index with a stored template; -1 if none */
+static LONG TemplateIndex(DWORD *len)
+{
+    MAP_ENTRY m[MAX_FINGERS];
+    DWORD n = 0, i;
+    ReadAll(L"map.bin", (BYTE *)m, sizeof(m), &n);
+    for (i = 0; i < n / sizeof(MAP_ENTRY); i++) {
+        WCHAR name[32];
+        _snwprintf_s(name, 32, _TRUNCATE, L"templ-%ld.bin", m[i].Index);
+        ZeroMemory(Req + 0x10c, 0x10);
+        if (ReadAll(name, Req + 0x10c, TEMPL_MAX, len) && *len) return m[i].Index;
+    }
+    *len = 0;
+    return -1;
+}
+
 /* call *_do until the TA asks for the interrupt (or gives up); returns the last opcode in *op */
 static HRESULT DoLoop(BOOL enroll, ULONG *op)
 {
@@ -208,10 +286,11 @@ static HRESULT DoLoop(BOOL enroll, ULONG *op)
              * word (0x10, 5 % after one touch) is only read from the op 0 response that closes a sample */
             if (*op == 0) EnrollPercent = *(ULONG *)(Rsp + 0x10);
             FlowLog("enroll op %lu status 0x%lx percent %lu count %lu/%lu tlen %lu", *op, *(ULONG *)(Rsp + 4), EnrollPercent,
-                    *(ULONG *)(Rsp + 0x14), *(ULONG *)(Rsp + 0x18), *(ULONG *)(Rsp + 0xa0020));
+                    *(ULONG *)(Rsp + 0x14), *(ULONG *)(Rsp + 0x18), *(ULONG *)(Rsp + 0x9601c));
             if (EnrollPercent >= 100) {
-                DWORD tl = *(ULONG *)(Rsp + 0xa0020);
-                if (tl && tl <= 0xa0000) {
+                DWORD tl = *(ULONG *)(Rsp + 0x9601c);
+                if (*(ULONG *)(Rsp + 4)) FlowLog("enroll: 100 %% with status 0x%lx (no template)", *(ULONG *)(Rsp + 4));
+                if (tl && tl <= TEMPL_MAX) {
                     WCHAR name[32];
                     _snwprintf_s(name, 32, _TRUNCATE, L"templ-%lu.bin", EnrollIndex);
                     WriteAll(name, Rsp + 0x1c, tl);
@@ -219,7 +298,8 @@ static HRESULT DoLoop(BOOL enroll, ULONG *op)
                 return S_OK;
             }
         } else {
-            FlowLog("identify op %lu status 0x%lx score %lu idx %ld", *op, *(ULONG *)(Rsp + 4), *(ULONG *)(Rsp + 0x14), *(LONG *)(Rsp + 0x18));
+            FlowLog("identify op %lu status 0x%lx w10 %lu w14 %ld upd %lu", *op, *(ULONG *)(Rsp + 4), *(ULONG *)(Rsp + 0x10), *(LONG *)(Rsp + 0x14),
+                    *(ULONG *)(Rsp + 0x96038));
         }
         if (*op == OP_WAIT_IRQ) return S_OK;
         if (*op == 8 || *op == 0x2a) DeviceIoctl(Q2QFP_IOCTL_HW_RESET, 0);
@@ -265,32 +345,46 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
     if (!FlowReady()) { LeaveCriticalSection(&Lock); return WINBIO_E_DEVICE_FAILURE; }
     if (enroll) {
         if (!EnrollInitDone) {
-            ZeroMemory(Req, 0x180);
-            *(ULONG *)(Req + 8) = EnrollIndex;
-            e = Call("enroll_init", TA_ENROLL_INIT, 0x180, 0x40);
+            hr = Session(TRUE);
+            if (FAILED(hr)) { LeaveCriticalSection(&Lock); FlowLog("arm enroll: session failed 0x%08lx", hr); return hr; }
+            e = EnrollInit("enroll_init", EnrollIndex);
             if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
             EnrollInitDone = TRUE;
             NextOp = 1;
         }
     } else {
+        DWORD tl = 0;
+        LONG ti;
         LastMatch = -1;
-        ZeroMemory(Req, 0x96780);
-        e = Call("identify_init", TA_IDENTIFY_INIT, 0x96780, 0x1c0);
-        if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
-        NextOp = 1;
+        IdentifyIndex = -1;
+        ZeroMemory(Req, 0x965c0);
+        ti = TemplateIndex(&tl);
+        if (ti >= 0 && SUCCEEDED(Session(FALSE))) {
+            ZeroMemory(Req, 0x10c);
+            ZeroMemory(Req + 0x10c + tl, 0x965c0 - 0x10c - tl);
+            *(ULONG *)(Req + 8) = 1;
+            memcpy(Req + 0xc, USERID, sizeof(USERID) - 1);
+            *(ULONG *)(Req + 0x9610c) = tl;
+            memcpy(Req + 0x96559, STOREPATH, sizeof(STOREPATH) - 1);
+            e = Call("identify_init", TA_IDENTIFY_INIT, 0x965c0, 0x1c0);
+            if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
+            IdentifyIndex = ti;
+            NextOp = 1;
+        } else {
+            FlowLog("identify: template %ld (%lu B), no identify without key and template: touch detection only", ti, tl);
+        }
     }
     FdtOnly = FALSE;
-    hr = DoLoop(enroll, &op);
-    if (SUCCEEDED(hr) && enroll && op == 0) {
+    if (!enroll && IdentifyIndex < 0) { hr = S_OK; op = 0; }
+    else hr = DoLoop(enroll, &op);
+    if (SUCCEEDED(hr) && enroll && op == 0 && EnrollPercent < 100) {
         /* 2026-12-07 user test 2 (adapter.log 14:19-14:21): after a sample closes (op 0, 5 %), enroll_do 1 only repeats that
          * op 0 response and finger detection is not re-armed, so the second capture waited for an interrupt that never came.
          * Seen in the same log: cancel + enroll_init + enroll_do 1 answers op 4 again and the TA keeps the progress
          * (count 1 -> 2, 5 % -> 10 % on the next touch). Re-arm that way. */
         ZeroMemory(Req, 0x40);
         Call("cancel(rearm)", TA_CANCEL, 0x40, 0x40);
-        ZeroMemory(Req, 0x180);
-        *(ULONG *)(Req + 8) = EnrollIndex;
-        e = Call("enroll_init(rearm)", TA_ENROLL_INIT, 0x180, 0x40);
+        e = EnrollInit("enroll_init(rearm)", EnrollIndex);
         if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
         NextOp = 1;
         hr = DoLoop(TRUE, &op);
@@ -300,6 +394,10 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
         /* fpt1 + the first Hello test: with nothing enrolled identify_do answers op 0 at once and never arms finger detection,
          * so Hello's 'touch the sensor' step waited forever. Arm detection through enroll (enroll_do 1 -> op 4), report the
          * touch as an identify capture without match, and cancel the enroll afterwards (nothing is finalised). */
+        if (IdentifyIndex >= 0) {
+            /* identify_do with a template answered op 0 at once: nothing to wait for; treat as no match (never seen yet) */
+            FlowLog("identify: op 0 right after identify_init with a template");
+        }
         ZeroMemory(Req, 0x40);
         Call("cancel", TA_CANCEL, 0x40, 0x40);
         ZeroMemory(Req, 0x180);
@@ -336,10 +434,17 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
     }
     hr = DoLoop(enroll, &op);
     if (SUCCEEDED(hr) && !enroll) {
-        LONG idx = *(LONG *)(Rsp + 0x18);
-        ULONG score = *(ULONG *)(Rsp + 0x14);
-        LastMatch = (score && idx >= 0 && idx < MAX_FINGERS) ? idx : -1;
-        FlowLog("identify result score %lu idx %ld -> match %ld", score, idx, LastMatch);
+        /* HAL BAuth_Identify_Do: return code at +4, result words at +0x10 / +0x14, updated template at +0x38 (len +0x96038).
+         * One template is passed, so a non-zero result with status 0 is a match of IdentifyIndex. */
+        ULONG st = *(ULONG *)(Rsp + 4), w10 = *(ULONG *)(Rsp + 0x10), w14 = *(ULONG *)(Rsp + 0x14), ul = *(ULONG *)(Rsp + 0x96038);
+        LastMatch = (op == 0 && st == 0 && (w10 || w14) && IdentifyIndex >= 0) ? IdentifyIndex : -1;
+        FlowLog("identify result status 0x%lx w10 %lu w14 %lu upd %lu -> match %ld", st, w10, w14, ul, LastMatch);
+        if (LastMatch >= 0 && ul && ul <= TEMPL_MAX) {
+            WCHAR name[32];
+            _snwprintf_s(name, 32, _TRUNCATE, L"templ-%ld.bin", LastMatch);
+            WriteAll(name, Rsp + 0x38, ul);
+        }
+        IdentifyIndex = -1;
     }
     if (SUCCEEDED(hr) && enroll && EnrollPercent == before && EnrollPercent < 100) *reject = WINBIO_FP_POOR_QUALITY;
     LeaveCriticalSection(&Lock);
@@ -373,6 +478,7 @@ HRESULT FlowEnrollCommit(PWINBIO_IDENTITY id, WINBIO_BIOMETRIC_SUBTYPE sub, LONG
     EnterCriticalSection(&Lock);
     if (EnrollPercent < 100) { LeaveCriticalSection(&Lock); return WINBIO_E_INCORRECT_SENSOR_POOL; }
     ZeroMemory(Req, 0x40);
+    *(ULONG *)(Req + 8) = 1;          /* as q2q_fptest full (HAL BAuth_Enroll_Final) */
     e = Call("enroll_final", TA_ENROLL_FINAL, 0x40, 0xa040);
     if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
     outLen = *(ULONG *)(Rsp + 0xa00c);

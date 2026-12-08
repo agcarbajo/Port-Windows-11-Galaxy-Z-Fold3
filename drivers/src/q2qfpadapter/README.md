@@ -1,7 +1,9 @@
 # q2qfpadapter (WinBio adapters for the side fingerprint sensor, GPL-2.0-only)
 
-Work in progress. Tested on the phone: the app loads, the sensor answers and Windows lists the reader. With the key chain and a Gatekeeper
-auth token an enrollment reaches 100 %, but the app does not hand out the template yet (see `research/fingerprint.md`).
+Work in progress. Tested on the phone without a finger: the app loads, the sensor answers and Windows lists the reader. The
+key chain, a pre-enroll challenge, a Gatekeeper auth token bound to it and the app's `hat_op` all succeed (status 0). Not tested
+yet with a finger in this version: enrollment to 100 % with a template, identification and Windows Hello (see
+`research/fingerprint.md`).
 
 - `q2qfpadapter.c`: WinBio sensor and engine adapter, interface version 3.0. Capture, templates and matching happen inside the
   Samsung trusted app `securefp` (TrustZone). The adapter drives its command sequence and waits for the sensor interrupt
@@ -18,7 +20,11 @@ auth token an enrollment reaches 100 %, but the app does not hand out the templa
   `authhat` → `securefp`.
 - `q2qfp_gk.c`: Gatekeeper client for `skeymast` (enroll and verify of the adapter's own password, ASN.1 messages framed as
   `[u64 length][DER]`). It mints the hardware auth token (69 bytes) that `securefp` needs before an enrollment, and delivers
-  it with the app's `hat_op` command. It uses its own Gatekeeper user id, never the phone owner's.
+  it with the app's `hat_op` command. It uses its own Gatekeeper user id, never the phone owner's. The challenge comes from
+  the app's pre-enroll control command (cmd 12, op 0x2b) and is the big-endian value of the 8 bytes it returns.
+- Every `securefp` command checks the exact request and response lengths and answers 0x33 otherwise (cmd 19 0x40/0x80,
+  `hat_op` 0x480/0x440 with the token at +4, control 0xfa140/0xfa040). The control command reads the output length from the
+  response buffer, so QcTrEE must hand the caller's response to the app: `tools/fingerprint/build_q2qtree_mdtlen.py` (v3).
 - `q2q_fptest.c`: bench client of the TA (type check, prepare, enroll/identify probes, raw commands; `getk` key chain,
   `gk` Gatekeeper token without a finger, `full` enroll + identify with the finger).
 - `q2q_wbtest.c`: WinBio client check (unit list, identify with a timeout).

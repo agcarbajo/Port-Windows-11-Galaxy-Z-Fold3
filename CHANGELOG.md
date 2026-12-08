@@ -2,6 +2,12 @@
 
 ## 2026-12-08
 
+- Fingerprint: the app now accepts the Gatekeeper auth token (`hat_op` status 0, tested without a finger). Three fixes:
+  - the token goes at request +4;
+  - its challenge must come from the app's pre-enroll control command and is read big-endian;
+  - a v3 patch of the Qualcomm TrEE driver (`tools/fingerprint/build_q2qtree_mdtlen.py`) hands the caller's response
+    buffer to the app, as on Android.
+  The WinBio adapter does the same session before enrolling. Enrollment and Windows Hello with a finger are not tested yet.
 - Fingerprint, correction: TrustZone randomness was never broken. Each `securefp` command demands exact request and
   response lengths and answers 0x33 otherwise. `generate_challenge` needs 0x40/0x80 and `hat_op` needs 0x480/0x440; we
   were sending other sizes. With the right sizes the app returns a fresh random challenge under both Android and Windows.
