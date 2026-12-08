@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-08
+
+- Fingerprint: the session key chain and a Gatekeeper hardware auth token now work from Windows (`q2qfp_key.c`,
+  `q2qfp_gk.c`), and an enrollment with the finger reaches 100 %. The app still cannot hand out the template: its
+  random-number call to TrustZone fails under Windows for this 64-bit app (a 32-bit app gets random bytes fine). Clock and
+  bus votes for the key manager and crypto engine were tried and ruled out. Details in `research/fingerprint.md`.
+
 ## 2026-12-07
 
 - Fingerprint: Samsung's trusted app `securefp` now loads from Windows and talks to the sensor, and Windows lists the reader

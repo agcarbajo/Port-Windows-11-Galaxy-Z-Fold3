@@ -63,3 +63,31 @@ What the setup needs:
 
 The other file-loaded apps of the BSP extension INFs are signed with a different chain. They are disabled
 (`Enabled` 0).
+
+## 2026-12-08: auth token solved, blocked on the trusted app's random number generator
+
+1. **Session key.** Before every enroll or identify, the Android HAL runs a key chain: Samsung's keymaster app
+   `skeymast` → `authhat` → `securefp`. `q2qfp_key.c` does the same from Windows and it works. Without it, the app answers
+   0x33 at `identify_init` and when an enrollment reaches 100 %.
+2. **Gatekeeper auth token.** `securefp` also wants a hardware auth token (`hw_auth_token`, 69 bytes) from Gatekeeper,
+   which on Samsung phones lives inside `skeymast`. `q2qfp_gk.c` talks to it from Windows:
+   - ASN.1 request/response messages framed as `[u64 length][DER]`; enroll is command 0x201, verify 0x202;
+   - the first enroll must send the "current password" and "current handle" fields as empty, not absent;
+   - the adapter uses its own Gatekeeper user id, never the phone owner's (user 0 has the owner's PIN);
+   - result: a 58-byte password handle and a 69-byte token, which the app's `hat_op` command accepts.
+3. **Enrollment.** With the finger, an enrollment now climbs cleanly to 100 % (20 samples). At 100 % the app still
+   answers 0x33 and hands out no template.
+4. **Cause.** The app's `generate_challenge` command fails exactly when its random-bytes call to the TrustZone PRNG service
+   fails, and sealing the template needs random bytes too. Randomness itself works under Windows: `skeymast` (a 32-bit app
+   using the same service) produces a different random id on every boot. Only `securefp`, a 64-bit app, gets no bytes.
+
+Ruled out on the phone:
+- bus votes for the PRNG/crypto paths in the Windows power engine's boot list (early blue screen);
+- RPMh clock votes cast from UEFI for the key manager clock (HK0) and the crypto engine (CE0), both confirmed sent;
+- the common library not being loaded (the app's other library calls work);
+- a missing key-manager init from the OS (Linux only programs the storage-encryption side).
+
+Next candidates:
+- the second UEFI instance (Samsung's UEFI → ABL → this port's UEFI): its SCM driver logs 22 failed TrustZone
+  commands at start;
+- a reference run of the same command sequence under Android.

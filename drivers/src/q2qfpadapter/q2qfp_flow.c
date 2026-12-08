@@ -39,6 +39,7 @@ static ULONG EnrollPercent, EnrollIndex;
 static BYTE *Rsp;           /* 0xa0100 bytes */
 static BYTE *Req;           /* 0x96780 bytes */
 static LONG LastMatch = -1;
+static BOOL FdtOnly;          /* identify with nothing enrolled: finger detection armed through enroll (2026-12-07 fpt1) */
 static ULONG NextOp = 1;      /* bauth continuation: the opcode the TA returned is passed back in the next *_do (HAL: BAuth_*_Do(&op)) */
 
 VOID FlowLog(const char *fmt, ...)
@@ -193,7 +194,7 @@ BOOL FlowReady(VOID) { return Open && Prepared; }
 static HRESULT DoLoop(BOOL enroll, ULONG *op)
 {
     ULONG k;
-    for (k = 0; k < 12; k++) {
+    for (k = 0; k < 40; k++) {
         DWORD e;
         ZeroMemory(Req, 0x40);
         *(ULONG *)(Req + 8) = NextOp;
@@ -202,7 +203,10 @@ static HRESULT DoLoop(BOOL enroll, ULONG *op)
         *op = *(ULONG *)Rsp;
         NextOp = *op ? *op : 1;
         if (enroll) {
-            EnrollPercent = *(ULONG *)(Rsp + 0x10);
+            /* fpt1 (user touching): enroll_do 1 -> op 4 (finger detection armed), after the gpio38 interrupt enroll_do 4 -> op 5 ->
+             * op 6 -> op 0 with words {0x10: 5, 0x14: 1, 0x18: 1}; the intermediate responses are all zero, so the progress
+             * word (0x10, 5 % after one touch) is only read from the op 0 response that closes a sample */
+            if (*op == 0) EnrollPercent = *(ULONG *)(Rsp + 0x10);
             FlowLog("enroll op %lu status 0x%lx percent %lu count %lu/%lu tlen %lu", *op, *(ULONG *)(Rsp + 4), EnrollPercent,
                     *(ULONG *)(Rsp + 0x14), *(ULONG *)(Rsp + 0x18), *(ULONG *)(Rsp + 0xa0020));
             if (EnrollPercent >= 100) {
@@ -220,7 +224,7 @@ static HRESULT DoLoop(BOOL enroll, ULONG *op)
         if (*op == OP_WAIT_IRQ) return S_OK;
         if (*op == 8 || *op == 0x2a) DeviceIoctl(Q2QFP_IOCTL_HW_RESET, 0);
         else if (*op == 0) return S_OK;
-        Sleep(10);
+        Sleep(*op == 3 ? 200 : 10);   /* 3 = lift the finger */
     }
     return WINBIO_E_DEVICE_FAILURE;
 }
@@ -275,7 +279,39 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
         if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
         NextOp = 1;
     }
+    FdtOnly = FALSE;
     hr = DoLoop(enroll, &op);
+    if (SUCCEEDED(hr) && enroll && op == 0) {
+        /* 2026-12-07 user test 2 (adapter.log 14:19-14:21): after a sample closes (op 0, 5 %), enroll_do 1 only repeats that
+         * op 0 response and finger detection is not re-armed, so the second capture waited for an interrupt that never came.
+         * Seen in the same log: cancel + enroll_init + enroll_do 1 answers op 4 again and the TA keeps the progress
+         * (count 1 -> 2, 5 % -> 10 % on the next touch). Re-arm that way. */
+        ZeroMemory(Req, 0x40);
+        Call("cancel(rearm)", TA_CANCEL, 0x40, 0x40);
+        ZeroMemory(Req, 0x180);
+        *(ULONG *)(Req + 8) = EnrollIndex;
+        e = Call("enroll_init(rearm)", TA_ENROLL_INIT, 0x180, 0x40);
+        if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
+        NextOp = 1;
+        hr = DoLoop(TRUE, &op);
+        FlowLog("enroll re-arm: hr 0x%08lx op %lu", hr, op);
+    }
+    if (SUCCEEDED(hr) && !enroll && op == 0) {
+        /* fpt1 + the first Hello test: with nothing enrolled identify_do answers op 0 at once and never arms finger detection,
+         * so Hello's 'touch the sensor' step waited forever. Arm detection through enroll (enroll_do 1 -> op 4), report the
+         * touch as an identify capture without match, and cancel the enroll afterwards (nothing is finalised). */
+        ZeroMemory(Req, 0x40);
+        Call("cancel", TA_CANCEL, 0x40, 0x40);
+        ZeroMemory(Req, 0x180);
+        *(ULONG *)(Req + 8) = NextIndex();
+        e = Call("enroll_init(fdt)", TA_ENROLL_INIT, 0x180, 0x40);
+        if (!e) {
+            NextOp = 1;
+            hr = DoLoop(TRUE, &op);
+            FdtOnly = SUCCEEDED(hr) && op == OP_WAIT_IRQ;
+        } else hr = HRESULT_FROM_WIN32(e);
+        FlowLog("identify with nothing enrolled: finger detection through enroll hr 0x%08lx op %lu fdt %d", hr, op, FdtOnly);
+    }
     LeaveCriticalSection(&Lock);
     FlowLog("arm %s: hr 0x%08lx op %lu", enroll ? "enroll" : "identify", hr, op);
     return hr;
@@ -288,6 +324,16 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
     BOOL enroll = (purpose & WINBIO_PURPOSE_ENROLL) != 0 || (EnrollActive && !(purpose & (WINBIO_PURPOSE_VERIFY | WINBIO_PURPOSE_IDENTIFY)));
     *reject = 0;
     EnterCriticalSection(&Lock);
+    if (!enroll && FdtOnly) {
+        FdtOnly = FALSE;
+        ZeroMemory(Req, 0x40);
+        Call("cancel(fdt)", TA_CANCEL, 0x40, 0x40);
+        LastMatch = -1;
+        NextOp = 1;
+        FlowLog("identify with nothing enrolled: finger seen, no match");
+        LeaveCriticalSection(&Lock);
+        return S_OK;
+    }
     hr = DoLoop(enroll, &op);
     if (SUCCEEDED(hr) && !enroll) {
         LONG idx = *(LONG *)(Rsp + 0x18);
@@ -316,7 +362,7 @@ HRESULT FlowEnrollStatus(PWINBIO_REJECT_DETAIL reject)
     return EnrollPercent >= 100 ? S_OK : WINBIO_I_MORE_DATA;
 }
 
-SIZE_T FlowEnrollSamplesHint(VOID) { return 12; }
+SIZE_T FlowEnrollSamplesHint(VOID) { return 20; }   /* 5 % per accepted touch (fpt1) */
 
 ULONG FlowEnrollPercent(VOID) { return EnrollPercent > 100 ? 100 : EnrollPercent; }
 

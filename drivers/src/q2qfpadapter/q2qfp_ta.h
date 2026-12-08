@@ -29,6 +29,9 @@ typedef struct {
 
 /* open the TA service; returns ERROR_SUCCESS or a Win32 error */
 DWORD TaOpen(Q2QFP_TA *ta);
+DWORD TaOpenGuid(Q2QFP_TA *ta, const GUID *g);
+#define Q2QFP_AUTHHAT_SERVICE L"{5D1C2E3A-8B47-4F6E-9A21-6C0B3D7E8F41}"
+#define Q2QFP_SKM_SERVICE L"{7E2B4C1D-3A58-4D9F-B6E2-0F1A2C3B4D52}"
 VOID TaClose(Q2QFP_TA *ta);
 /* raw send (SecureApp FunctionCode 0): request and response buffers as the TA expects them */
 DWORD TaSend(Q2QFP_TA *ta, const VOID *req, DWORD reqLen, VOID *rsp, DWORD rspLen);

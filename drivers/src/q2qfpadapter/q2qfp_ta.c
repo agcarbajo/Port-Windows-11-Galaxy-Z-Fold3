@@ -49,6 +49,24 @@ static BOOL IfacePath(const GUID *g, WCHAR *out, DWORD cch)
     return ok;
 }
 
+/* any secure app service by its GUID (2026-12-07: the HAT key chain also talks to authhat and skeymast) */
+DWORD TaOpenGuid(Q2QFP_TA *ta, const GUID *g)
+{
+    WCHAR path[1024];
+    TR_INFO info;
+    DWORD got = 0;
+    ZeroMemory(ta, sizeof(*ta));
+    ta->Service = INVALID_HANDLE_VALUE;
+    if (!IfacePath(g, path, ARRAYSIZE(path))) return ERROR_DEV_NOT_EXIST;
+    ta->Service = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (ta->Service == INVALID_HANDLE_VALUE) return ta->LastError = GetLastError();
+    ZeroMemory(&info, sizeof(info));
+    if (DeviceIoControl(ta->Service, IOCTL_TR_SERVICE_QUERY, NULL, 0, &info, sizeof(info), &got, NULL)) {
+        ta->InterfaceVersion = info.InterfaceVersion; ta->Major = info.Major; ta->Minor = info.Minor;
+    } else { ta->InterfaceVersion = 1; ta->Major = 1; }
+    return ERROR_SUCCESS;
+}
+
 DWORD TaOpen(Q2QFP_TA *ta)
 {
     WCHAR path[1024];
