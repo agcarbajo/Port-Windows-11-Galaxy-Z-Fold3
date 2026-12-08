@@ -32,3 +32,34 @@ QBI would need second-subscription support:
 - send UICC commands to slot 2, which also covers eSIM profile management.
 
 None of this needs changes to the modem's NV or EFS.
+
+## Static analysis of the subscription-2 route (2026-12-08)
+
+Done on the PC only, from the driver's own QMI tables, the traces of the earlier attempts and the symbol strings of Samsung's
+RIL in this firmware:
+
+- **The modem will not move slot 2 to subscription 1.**
+  - After the primary-session request on slot 2, the driver keeps receiving NAS indications, but no UIM card-status
+    indication ever arrives. The trace is not losing events.
+  - Logical slot 1 cannot be remapped to physical slot 2. The RIL only switches logical slot 2 between physical 2 (card)
+    and 3 (eSIM). Disabling logical slot 2 first would not change that wiring.
+- **Subscription 2 is the native route.**
+  - Android puts the slot-2 card on the GW secondary session.
+  - Samsung's RIL binds every QMI client to its subscription: NAS, WDS, DSD, DMS, WMS, PBM and voice
+    (`...BindSubscription`).
+  - It switches the default data subscription with a permanent or temporary parameter.
+- **The driver has none of the bind messages, but its own QMI tables contain them.**
+  - NAS `BIND_SUBSCRIPTION`: one mandatory 1-byte TLV.
+  - WDS `Bind Subscription` (0xAF), as in libqmi.
+  - DSD and DMS have request pairs of the same shape, but there is no public source to confirm them.
+- **The change on the driver side is small.**
+  - Its card-status logic goes through two helpers, and one of them already accepts card index 1.
+  - All UIM file reads use a fixed session type, and every QMI request leaves through one dispatch function.
+- **Candidate under test (not run yet):**
+  - provision the GW secondary session on slot 2;
+  - bind the driver's NAS client to subscription 2;
+  - make the driver read the secondary session indexes;
+  - translate its UIM requests to the secondary session and slot 2.
+  - Everything is a runtime command: nothing is written to the modem's NV or EFS.
+  - Data will also need the default data subscription on subscription 2. That is left for after the registration test,
+    because the modem may store that preference.
