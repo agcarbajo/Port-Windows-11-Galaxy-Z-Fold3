@@ -1,0 +1,153 @@
+Turnip on a6xx (Adreno 660): VK_KHR_8bit_storage (storageBuffer8BitAccess) and shaderInt8.
+Applies on top of q2q-mesa.patch. See README.md ("8-bit storage on a6xx").
+
+--- a/src/freedreno/vulkan/tu_device.cc	2026-12-08 06:32:29.627998900 +0100
++++ b/src/freedreno/vulkan/tu_device.cc	2026-12-08 07:17:06.606762800 +0100
+@@ -147,7 +147,7 @@
+                       struct vk_device_extension_table *ext)
+ {
+    *ext = (struct vk_device_extension_table) { .table = {
+-      .KHR_8bit_storage = device->info->a7xx.storage_8bit,
++      .KHR_8bit_storage = true, /* q2q gb7: a6xx 8-bit SSBO access lowered to 32-bit loads + atomics (tu_shader.cc) */
+       .KHR_16bit_storage = device->info->a6xx.storage_16bit,
+       .KHR_bind_memory2 = true,
+       .KHR_buffer_device_address = true,
+@@ -388,13 +388,13 @@
+    /* Vulkan 1.2 */
+    features->samplerMirrorClampToEdge            = true;
+    features->drawIndirectCount                   = true;
+-   features->storageBuffer8BitAccess             = pdevice->info->a7xx.storage_8bit;
++   features->storageBuffer8BitAccess             = true; /* q2q gb7: lowered on a6xx (tu_lower_a6xx_8bit) */
+    features->uniformAndStorageBuffer8BitAccess   = false;
+    features->storagePushConstant8                = false;
+    features->shaderBufferInt64Atomics            = false;
+    features->shaderSharedInt64Atomics            = false;
+    features->shaderFloat16                       = true;
+-   features->shaderInt8                          = false;
++   features->shaderInt8                          = true; /* q2q gb7: 8-bit ALU done at 16 bits (tu_lower_a6xx_8bit) */
+ 
+    features->descriptorIndexing                                 = true;
+    features->shaderInputAttachmentArrayDynamicIndexing          = false;
+--- a/src/freedreno/vulkan/tu_shader.cc	2026-12-08 06:32:29.636513600 +0100
++++ b/src/freedreno/vulkan/tu_shader.cc	2026-12-08 07:17:06.599095900 +0100
+@@ -2347,6 +2347,110 @@
+    return &shader->base;
+ }
+ 
++
++/* q2q gb7 (2026-12-08): VK_KHR_8bit_storage and shaderInt8 on a6xx, which has no native 8-bit SSBO access
++ * (a7xx.storage_8bit). 8-bit SSBO / shared loads become 32-bit loads plus extraction, 8-bit stores
++ * become a pair of 32-bit atomics (iand + ior) on the containing dword so neighbouring bytes written by other
++ * invocations are kept, and 8-bit ALU is done at 16 bits. Geekbench 7 lists a Vulkan device only with
++ * storageBuffer8BitAccess + shaderInt8 (and the 16-bit pair).
++ */
++static nir_mem_access_size_align
++tu_a6xx_8bit_mem_size_align(nir_intrinsic_op intrin, uint8_t bytes,
++                            uint8_t bit_size, uint32_t align_mul,
++                            uint32_t align_offset, bool offset_is_const,
++                            const void *cb_data)
++{
++   if (bit_size != 8) {
++      /* unchanged */
++      return (nir_mem_access_size_align) {
++         .num_components = (uint8_t) (bytes / (bit_size / 8)),
++         .bit_size = bit_size,
++         .align = 1,
++      };
++   }
++   unsigned dwords = bytes >= 4 ? MIN2(bytes / 4, 4) : 1;
++   return (nir_mem_access_size_align) {
++      .num_components = (uint8_t) dwords,
++      .bit_size = 32,
++      .align = 4,
++   };
++}
++
++static unsigned
++tu_a6xx_8bit_alu_size(const nir_instr *instr, UNUSED void *data)
++{
++   switch (instr->type) {
++   case nir_instr_type_alu: {
++      nir_alu_instr *alu = nir_instr_as_alu(instr);
++      if (nir_op_infos[alu->op].is_conversion)
++         return 0;
++      bool has8 = alu->def.bit_size == 8;
++      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++)
++         has8 |= alu->src[i].src.ssa->bit_size == 8;
++      return has8 ? 16 : 0;
++   }
++   case nir_instr_type_phi:
++      return nir_instr_as_phi(instr)->def.bit_size == 8 ? 16 : 0;
++   case nir_instr_type_intrinsic: {
++      nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
++      switch (intrin->intrinsic) {
++      case nir_intrinsic_read_invocation:
++      case nir_intrinsic_read_first_invocation:
++      case nir_intrinsic_shuffle:
++      case nir_intrinsic_shuffle_xor:
++      case nir_intrinsic_shuffle_up:
++      case nir_intrinsic_shuffle_down:
++      case nir_intrinsic_quad_broadcast:
++      case nir_intrinsic_quad_swap_horizontal:
++      case nir_intrinsic_quad_swap_vertical:
++      case nir_intrinsic_quad_swap_diagonal:
++      case nir_intrinsic_reduce:
++      case nir_intrinsic_inclusive_scan:
++      case nir_intrinsic_exclusive_scan:
++         return intrin->def.bit_size == 8 ? 16 : 0;
++      case nir_intrinsic_vote_ieq:
++         return intrin->src[0].ssa->bit_size == 8 ? 16 : 0;
++      default:
++         return 0;
++      }
++   }
++   default:
++      return 0;
++   }
++}
++
++static void
++tu_lower_a6xx_8bit(nir_shader *nir)
++{
++   const nir_lower_mem_access_bit_sizes_options mem_opts = {
++      .callback = tu_a6xx_8bit_mem_size_align,
++      /* not nir_var_mem_global: ldg/stg take u8 natively on a6xx (the iand/ior global atomics hit an ir3 assert
++       * in vkd3d-proton's GDeflate shader, gb6/gb8) */
++      .modes = nir_var_mem_ssbo | nir_var_mem_shared,
++      .may_lower_unaligned_stores_to_atomics = true,
++      .cb_data = NULL,
++   };
++   bool progress = false, mem = false, alu = false;
++   const bool dbg = getenv("Q2Q_TU8_DEBUG") != NULL;
++   if (dbg) {
++      fprintf(stderr, "q2q8: before (bit_sizes_int 0x%x)\n", nir->info.bit_sizes_int);
++      nir_print_shader(nir, stderr);
++   }
++   NIR_PASS(mem, nir, nir_lower_mem_access_bit_sizes, &mem_opts);
++   NIR_PASS(alu, nir, nir_lower_bit_size, tu_a6xx_8bit_alu_size, NULL);
++   progress = mem || alu;
++   if (progress) {
++      NIR_PASS_V(nir, nir_copy_prop);
++      NIR_PASS_V(nir, nir_opt_dce);
++   }
++   if (dbg) {
++      fprintf(stderr, "q2q8: after mem=%d alu=%d\n", mem, alu);
++      if (progress)
++         nir_print_shader(nir, stderr);
++      fflush(stderr);
++   }
++}
++
+ VkResult
+ tu_shader_create(struct tu_device *dev,
+                  struct tu_shader **shader_out,
+@@ -2446,6 +2550,9 @@
+       NIR_PASS_V(nir, nir_lower_compute_system_values, &compute_sysval_options);
+    }
+ 
++   if (!dev->physical_device->info->a7xx.storage_8bit)
++      tu_lower_a6xx_8bit(nir);
++
+    nir_assign_io_var_locations(nir, nir_var_shader_in, &nir->num_inputs, nir->info.stage);
+    nir_assign_io_var_locations(nir, nir_var_shader_out, &nir->num_outputs, nir->info.stage);
+ 

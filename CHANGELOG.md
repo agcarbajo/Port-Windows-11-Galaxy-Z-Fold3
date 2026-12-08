@@ -2,6 +2,17 @@
 
 ## 2026-12-08
 
+- Geekbench 7 reported "No compatible GPUs found". Its Vulkan device list keeps a GPU only with 8-bit storage and
+  int8 (`storageBuffer8BitAccess`, `shaderInt8`) plus the 16-bit pair, and turnip had no 8-bit storage on a6xx.
+  - `gpu/mesa/q2q-turnip-a6xx-8bit.patch` adds both. 8-bit access to storage buffers and shared memory is emulated with
+    32-bit loads and atomic stores. Global memory stays native. 8-bit ALU runs at 16 bits.
+  - Checked on the phone: Geekbench's filter passes, an 8-bit compute test gives 0 wrong values, and OpenGL (zink),
+    DXVK D3D11 and vkd3d-proton D3D12 show no regression.
+  - A first version also emulated global memory and broke vkd3d-proton's GDeflate shader. That case is fixed.
+  - The Geekbench GPU run itself is still pending: the free version needs Internet.
+  - CPU: core placement and per-core speed tool; putting the Cortex-X1 in its own MADT efficiency class works but gave
+    no gain in the measured load.
+  - Notes in `research/benchmarks.md`, tools in `tools/benchmark`.
 - Fingerprint: the app now accepts the Gatekeeper auth token (`hat_op` status 0, tested without a finger). Three fixes:
   - the token goes at request +4;
   - its challenge must come from the app's pre-enroll control command and is read big-endian;

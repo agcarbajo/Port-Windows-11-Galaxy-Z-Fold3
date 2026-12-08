@@ -31,6 +31,19 @@ Each library is built for ARM64, ARM64EC (`--cross-file cross-arm64ec.ini`, with
 `arwrap_arm64ec.py` as the static library tool) and x86. The ARM64 and ARM64EC builds are linked
 into one ARM64X DLL so that native and emulated x64 processes load the same file.
 
+## 8-bit storage on a6xx
+
+`q2q-turnip-a6xx-8bit.patch` (applies on top of `q2q-mesa.patch`) exposes `VK_KHR_8bit_storage`,
+`storageBuffer8BitAccess` and `shaderInt8` on the Adreno 660, which has no native 8-bit access to storage buffers.
+
+- 8-bit loads from storage buffers and shared memory become 32-bit loads.
+- 8-bit stores become a pair of 32-bit atomics (`and` then `or`) on the containing dword.
+- Global memory stays native.
+- 8-bit ALU runs at 16 bits.
+
+Geekbench 7 lists a Vulkan GPU only with these features. Details and checks in
+[`research/benchmarks.md`](../../research/benchmarks.md).
+
 ## Driver version (version resource)
 
 DXGI reports the file version of the DLL named in `UserModeDriverName` (the ARM64X forwarder

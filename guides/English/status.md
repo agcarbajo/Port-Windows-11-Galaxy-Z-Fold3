@@ -3,7 +3,7 @@
 [Home](../../README.md) | **English** | [Español](../Spanish/status.md)
 
 - Device: **Samsung Galaxy Z Fold3 — SM-F926B / q2q**
-- Last updated: **2026-12-04**
+- Last updated: **2026-12-08**
 - Releases: none yet
 
 ✅ Working · ⚠️ Partial · ❌ Not working · ❔ Not tested
@@ -25,6 +25,9 @@ Own WDDM driver with a Mesa user-mode stack. Native Direct3D 11 (feature level 1
 9–12 through DXVK / vkd3d-proton, Vulkan (turnip) and OpenGL 4.6 (zink), for ARM64, emulated x64
 and 32-bit x86 processes. DWM, transparency and browser compositing run on the GPU. Details and the
 per-game tool: [GPU driver and games](gpu-en.md).
+
+Vulkan reports 8-bit storage and int8 (emulated on the Adreno 660), the features Geekbench 7 requires to list a
+GPU. The Geekbench GPU benchmark itself has not been run yet: [benchmarks](../../research/benchmarks.md).
 
 ## Touch
 
