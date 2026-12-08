@@ -64,7 +64,7 @@ What the setup needs:
 The other file-loaded apps of the BSP extension INFs are signed with a different chain. They are disabled
 (`Enabled` 0).
 
-## 2026-12-08: auth token solved, blocked on the trusted app's random number generator
+## 2026-12-08: auth token solved, blocked on the trusted app's random number generator (cause corrected below)
 
 1. **Session key.** Before every enroll or identify, the Android HAL runs a key chain: Samsung's keymaster app
    `skeymast` → `authhat` → `securefp`. `q2qfp_key.c` does the same from Windows and it works. Without it, the app answers
@@ -91,3 +91,35 @@ Next candidates:
 - the second UEFI instance (Samsung's UEFI → ABL → this port's UEFI): its SCM driver logs 22 failed TrustZone
   commands at start;
 - a reference run of the same command sequence under Android.
+
+## 2026-12-08 (morning): the "random number" block was our own request sizes
+
+The previous section's cause was wrong. TrustZone randomness works, under Android and under Windows.
+
+1. **Exact command lengths.** Every command handler in `securefp` checks the request and response lengths exactly.
+   A mismatch makes it log "invalid length" and return 0x33, the same code a failed random-bytes call returns.
+   - `generate_challenge` (cmd 19): request 0x40, response 0x80. The challenge is a u64 at response +0x10.
+   - `hat_op` (cmd 13): request 0x480, response 0x440. The Android HAL's 0x8c0 is one buffer holding both.
+   - `decap_key` (cmd 15): request 0x440, response 0xa040. This one was already right.
+
+   We were sending 0xa0c0/0xa0c0 for cmd 19 and 0x8c0/0x8c0 for cmd 13. The challenge therefore never existed, and the
+   auth token never reached the app.
+2. **Android reference.** A small qseecom client (`tools/fingerprint/q2q_qseeprobe.c`, static ARM64, run from tmpfs with
+   root) uses the TA the HAL already loaded. With the old sizes it gets 0x33 under Android too. With 0x40/0x80 it gets
+   status 0 and a new random challenge on every call. The same holds under Windows.
+3. **Encoder bug.** The Gatekeeper encoder wrote any 64-bit integer whose top byte is non-zero as a zero-length INTEGER.
+   A real challenge is such a value, so `skeymast` rejected the verify request. This is now fixed.
+4. **Ruled out by the same runs:** the second UEFI instance, cmnlib64, and clock or bus votes. A pre-Windows UEFI probe
+   shows `EFI_RNG_PROTOCOL` returning varying data. The normal world may not open TrustZone's PRNG object directly
+   (expected).
+
+5. **Where it stands now.** Under Windows, `generate_challenge` returns a real challenge. Gatekeeper mints a 69-byte token
+   bound to it, and `hat_op` now reaches the app's code, which rejects the token's MAC (`IntegrityCheckAuthToken`, 0x1c).
+   - `skeymast` signs tokens and exports the key for `securefp` (command 0x203) through the same key function. That
+     function takes the HMAC key from StrongBox when it is available, or else falls back to a device-derived key.
+   - The exported blob is identical on every boot, even when it is exported after Gatekeeper has fetched the StrongBox key.
+   - The likely missing piece is the Keymaster 4 shared-HMAC setup. On Android, keystore runs it at boot between
+     `skeymast` and StrongBox; under Windows nothing does.
+
+Next: reverse the key selection in `skeymast` (`tz_get_key_ex`, `share_key`, shared HMAC commands), then an enrollment
+with the finger.

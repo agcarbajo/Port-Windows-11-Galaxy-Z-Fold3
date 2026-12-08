@@ -204,6 +204,12 @@ static DWORD MintHat(Q2QFP_TA *fp)
     r = GkVerify(chal, handle, hlen, NULL, 0, hat, &hatlen, PLog);
     if (r) { PLog("mkhat: GkVerify failed %lu", r); return r; }
     PLog("mkhat: HAT %lu bytes (expected 69/0x45)", hatlen);
+    /* 2026-12-08 (fpr2): skeymast's share_key (0x203) and CreateAuthToken both use tz_get_key_ex(1), which takes the key
+     * from StrongBox once GK has fetched it, else falls back to skeymast's own derived key. The chain run before GK exported
+     * the fallback key (same blob every boot) and hat_op failed IntegrityCheckAuthToken (0x1c). Re-run the chain now, after
+     * GK enroll/verify, so securefp gets the key the HAT was signed with. */
+    PLog("mkhat: key chain again after GK (key from StrongBox now?)");
+    FpKeyChain(fp, 6, PLog);
     r = FpHatOp(fp, hat, hatlen, PLog);
     PLog("mkhat: hat_op result %lu", r);
     return r;

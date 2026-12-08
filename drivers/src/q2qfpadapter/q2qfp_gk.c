@@ -50,11 +50,13 @@ static void dlen(DER *d, DWORD L)
     else if (L < 0x100) { dput(d, 0x81); dput(d, (BYTE)L); }
     else { dput(d, 0x82); dput(d, (BYTE)(L >> 8)); dput(d, (BYTE)L); }
 }
-/* INTEGER from an unsigned value, DER-minimal with a leading zero when the top bit is set. */
+/* INTEGER from an unsigned value, DER-minimal with a leading zero when the top bit is set. 2026-12-08: first started at 8,
+ * so any value with a non-zero top byte (a real 64-bit challenge) was written as a zero-length INTEGER (fpr1: skeymast
+ * 'in->long0 has invalid length 0'). */
 static void dint(DER *d, ULONGLONG v)
 {
     BYTE t[9];
-    int i, first = 8;
+    int i, first = 0;
     for (i = 0; i < 8; i++) t[i] = (BYTE)(v >> (56 - 8 * i));
     for (i = 0; i < 7 && t[i] == 0; i++) first = i + 1;
     dput(d, 0x02);
@@ -267,43 +269,41 @@ DWORD GkVerify(ULONGLONG challenge, const BYTE *handle, DWORD handleLen, const B
 
 DWORD FpGenerateChallenge(Q2QFP_TA *fp, ULONGLONG *challenge, Q2QFP_GKLOG log)
 {
-    /* securefp cmd 19 generate_challenge. Request shape is unconfirmed; try req+8 = 0 then 1, with a data-sized
-     * response so a nonce in the data area is visible. Non-fatal: if nothing usable, *challenge stays 0 and the flow
-     * still reaches verify (the HAT it mints is bound to whatever we pass). */
-    BYTE *req = (BYTE *)VirtualAlloc(NULL, 0xa0c0, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    BYTE *rsp = (BYTE *)VirtualAlloc(NULL, 0xa0c0, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    DWORD e, i, param;
+    /* securefp cmd 19 generate_challenge (2026-12-08, RE of the TA handler + Android check): the handler demands a request of
+     * EXACTLY 0x40 bytes and a response of EXACTLY 0x80 bytes, otherwise it logs "invalid length" and answers 0x33 (the old
+     * 0xa0c0/0xa0c0 call was the whole "PRNG failure"). Request {u32 19, u32 0, u32 param}; response: status u32 at +4,
+     * echo of param at +0xc, challenge u64 at +0x10, uptime at +0x18, then a MAC. Verified on Android: status 0, a new
+     * random challenge per call. */
+    BYTE *req = (BYTE *)VirtualAlloc(NULL, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    BYTE *rsp = (BYTE *)VirtualAlloc(NULL, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    DWORD e, i;
+    ULONG status;
     *challenge = 0;
     if (!req || !rsp) { if (req) VirtualFree(req, 0, MEM_RELEASE); if (rsp) VirtualFree(rsp, 0, MEM_RELEASE); return ERROR_OUTOFMEMORY; }
-    for (param = 0; param <= 1; param++) {
-        ULONG status;
-        ZeroMemory(req, 0xa0c0);
-        ZeroMemory(rsp, 0xa0c0);
-        *(ULONG *)req = TA_GENERATE_CHALLENGE;
-        *(ULONG *)(req + 8) = param;
-        e = TaSend(fp, req, 0xa0c0, rsp, 0xa0c0);
-        status = *(ULONG *)(rsp + 4);
-        if (log) {
-            char s[200]; int k = 0;
-            for (i = 0; i + 4 <= 0x30 && k < (int)sizeof(s) - 12; i += 4) k += _snprintf_s(s + k, sizeof(s) - k, _TRUNCATE, " %08lx", *(ULONG *)(rsp + i));
-            s[k] = 0;
-            log("gk: challenge cmd19 param %lu err %lu status 0x%lx rsp:%s", param, e, status, s);
-        }
-        if (e || status) continue;
-        /* a nonzero 64-bit nonce at +8 (small response) or in the data area +0xc */
-        if (*(ULONGLONG *)(rsp + 8)) { *challenge = *(ULONGLONG *)(rsp + 8); break; }
-        if (*(ULONGLONG *)(rsp + 0xc)) { *challenge = *(ULONGLONG *)(rsp + 0xc); break; }
+    ZeroMemory(req, 0x40);
+    ZeroMemory(rsp, 0x80);
+    *(ULONG *)req = TA_GENERATE_CHALLENGE;
+    e = TaSend(fp, req, 0x40, rsp, 0x80);
+    status = *(ULONG *)(rsp + 4);
+    if (log) {
+        char s[400]; int k = 0;
+        for (i = 0; i + 4 <= 0x44 && k < (int)sizeof(s) - 12; i += 4) k += _snprintf_s(s + k, sizeof(s) - k, _TRUNCATE, " %08lx", *(ULONG *)(rsp + i));
+        s[k] = 0;
+        log("gk: challenge cmd19 (0x40/0x80) err %lu status 0x%lx rsp:%s", e, status, s);
     }
+    if (!e && !status) *challenge = *(ULONGLONG *)(rsp + 0x10);
     if (log) log("gk: challenge = 0x%016llx", *challenge);
     VirtualFree(req, 0, MEM_RELEASE);
     VirtualFree(rsp, 0, MEM_RELEASE);
-    return 0;
+    return (e || status) ? (e ? e : 31) : 0;
 }
 
 DWORD FpHatOp(Q2QFP_TA *fp, const BYTE *hat, DWORD hatLen, Q2QFP_GKLOG log)
 {
-    /* securefp cmd 13 request, from libbauthtzcommon BAuth_Hat_OP: size 0x8c0, [0]=13, HAT at +0x4d, len u32 at
-     * +0x44d, a context u32 at +0x49 (left 0 = default user). */
+    /* securefp cmd 13 request, from libbauthtzcommon BAuth_Hat_OP: [0]=13, HAT at +0x4d, len u32 at +0x44d, a context
+     * u32 at +0x49 (left 0 = default user). 2026-12-08: the HAL's 0x8c0 is ONE buffer = request 0x480 + response 0x440;
+     * the TA handler (0x7658) answers 0x33 ('invalid length') to anything else, so the old 0x8c0/0x8c0 call never
+     * delivered the HAT. Status u32 at rsp+4. */
     BYTE *req = (BYTE *)VirtualAlloc(NULL, 0x8c0, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     BYTE *rsp = (BYTE *)VirtualAlloc(NULL, 0x8c0, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     DWORD e = ERROR_OUTOFMEMORY;
@@ -314,8 +314,9 @@ DWORD FpHatOp(Q2QFP_TA *fp, const BYTE *hat, DWORD hatLen, Q2QFP_GKLOG log)
     if (hatLen > 0x400) hatLen = 0x400;
     memcpy(req + 0x4d, hat, hatLen);
     *(ULONG *)(req + 0x44d) = hatLen;
-    e = TaSend(fp, req, 0x8c0, rsp, 0x8c0);
-    if (log) log("gk: hat_op cmd13 err %lu ret 0x%lx w1 0x%lx", e, *(ULONG *)rsp, *(ULONG *)(rsp + 4));
+    e = TaSend(fp, req, 0x480, rsp, 0x440);
+    if (log) log("gk: hat_op cmd13 (0x480/0x440) err %lu ret 0x%lx status 0x%lx", e, *(ULONG *)rsp, *(ULONG *)(rsp + 4));
+    if (!e && *(ULONG *)(rsp + 4)) e = 31;
 out:
     if (req) VirtualFree(req, 0, MEM_RELEASE);
     if (rsp) VirtualFree(rsp, 0, MEM_RELEASE);

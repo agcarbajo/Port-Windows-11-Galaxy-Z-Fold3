@@ -2,6 +2,13 @@
 
 ## 2026-12-08
 
+- Fingerprint, correction: TrustZone randomness was never broken. Each `securefp` command demands exact request and
+  response lengths and answers 0x33 otherwise. `generate_challenge` needs 0x40/0x80 and `hat_op` needs 0x480/0x440; we
+  were sending other sizes. With the right sizes the app returns a fresh random challenge under both Android and Windows.
+  The Gatekeeper encoder also wrote 64-bit challenges as zero-length integers; that is fixed too. The auth token now
+  reaches the app, which rejects its MAC: the key `skeymast` exports to `securefp` is not the one it signs tokens with
+  (the Keymaster shared-HMAC setup is the next lead). New Android reference probe `tools/fingerprint/q2q_qseeprobe.c`.
+  Details in `research/fingerprint.md`.
 - Second SIM slot and eSIM: the phone's eSIM shares the second SIM line (Samsung "TSDS"), and the Qualcomm MBIM driver only
   handles the first subscription and slot 1. Starting the SIM in slot 2 as primary, and Windows' own SIM selection, were both
   accepted by the modem but never made the SIM ready. Mobile data in Windows needs the SIM in slot 1 for now. Notes in
