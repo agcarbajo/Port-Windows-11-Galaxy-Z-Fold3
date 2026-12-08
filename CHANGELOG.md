@@ -2,6 +2,10 @@
 
 ## 2026-12-08
 
+- Second SIM slot and eSIM: the phone's eSIM shares the second SIM line (Samsung "TSDS"), and the Qualcomm MBIM driver only
+  handles the first subscription and slot 1. Starting the SIM in slot 2 as primary, and Windows' own SIM selection, were both
+  accepted by the modem but never made the SIM ready. Mobile data in Windows needs the SIM in slot 1 for now. Notes in
+  `research/cellular-sim.md`, Android probes in `tools/cellular`.
 - Fingerprint: the session key chain and a Gatekeeper hardware auth token now work from Windows (`q2qfp_key.c`,
   `q2qfp_gk.c`), and an enrollment with the finger reaches 100 %. The app still cannot hand out the template: its
   random-number call to TrustZone fails under Windows for this 64-bit app (a 32-bit app gets random bytes fine). Clock and
