@@ -54,7 +54,7 @@ una GPU. La prueba de GPU de Geekbench aún no se ha ejecutado: [benchmarks](../
 | --- | :---: | --- |
 | Wi-Fi | ✅ | |
 | Bluetooth | ✅ | |
-| Datos móviles | ✅ | 5G / LTE |
+| Datos móviles | ✅ | 5G / LTE, SIM física en la ranura 1 o en la 2 (se elige sola); la eSIM todavía no |
 | GPS | ❌ | El driver carga pero no obtiene posición |
 | USB | ✅ | Modo host con hubs USB-C: teclado, ratón, almacenamiento |
 

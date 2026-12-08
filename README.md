@@ -32,7 +32,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Proximity | ✅ | |
 | Wi-Fi | ✅ | |
 | Bluetooth | ✅ | |
-| Mobile data | ✅ | 5G / LTE, SIM in slot 1 (slot 2 and eSIM not yet: [notes](research/cellular-sim.md)) |
+| Mobile data | ✅ | 5G / LTE, SIM in slot 1 or slot 2, picked automatically (eSIM not yet: [notes](research/cellular-sim.md)) |
 | GPS | ❌ | The driver loads but gets no fix |
 | USB | ✅ | Host mode: hubs, keyboard, mouse |
 | Battery | ✅ | Both packs reported as one battery; battery temperature |

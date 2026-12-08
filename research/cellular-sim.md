@@ -1,8 +1,7 @@
 # Second SIM slot and eSIM
 
-Status on 2026-12-08: with a patched QBI filter on subscription 2 (trial only), **the slot-2 SIM is ready and registered
-in Windows (Home)**, but there is **no mobile data yet**: the default data subscription is still subscription 1. With the SIM in
-slot 1, the daily filter gives mobile data. The eSIM is still Android-only.
+Status on 2026-12-08: **mobile data works in Windows with the physical SIM in slot 1 or in slot 2**. The daily QBI filter
+picks the subscription automatically. Windows' own SIM selection and the eSIM are not done yet.
 
 ## What the phone has
 
@@ -82,3 +81,32 @@ RIL in this firmware:
 - **Next step:**
   - move the default data subscription to subscription 2, temporarily, through the NAS dual-standby request;
   - it is prepared but not run, because it is not yet proven that the modem does not store it in NV.
+
+## Data on subscription 2 and the automatic filter (2026-12-08)
+
+- **The NAS route for the data subscription is not supported.**
+  - The NAS dual-standby request with "default data subscription = 2" was answered with QMI error 94 (not supported).
+  - Packet service stayed in `Attaching`.
+- **On this modem the default data subscription (DDS) is set through the data-system service (DSD).**
+  - The driver's own QMI tables have `SWITCH_DDS` (a DDS value plus an optional permanent/temporary type), `GET_CURRENT_DDS`
+    and `BIND_SUBSCRIPTION`.
+  - Samsung's RIL uses the same DSD messages (`TxSetDualStandbyPref`, `RxSwitchDdsIndi`, `TxDsdBindSubscription`).
+- **Two steps were needed:**
+  - `SWITCH_DDS` to subscription 2 alone was accepted, but the driver's DSD client still reported "not attached";
+  - after also binding that DSD client to subscription 2, the attach was reported.
+  - Result: packet service attached, APN context active, IPv4 up, and HTTP over the modem working for the whole test.
+- **One filter for both slots.** The filter keeps a single flag in memory, which is zero at load.
+  - If slot 1 holds a present card, the flag stays at zero and every changed code path does exactly what the previous
+    daily filter did. This was checked offline by emulating both binaries with the same synthetic card-status responses:
+    the QMI requests are byte-identical.
+  - Only when slot 1 has no card and slot 2 has a USIM does the filter set the flag. It then:
+    - starts the secondary GW session on slot 2;
+    - binds NAS and DSD to subscription 2;
+    - switches the DDS (permanent, as Android does when the user picks the data SIM);
+    - reads the secondary session indexes;
+    - sends its UIM requests to slot 2.
+  - Nothing is written to the modem's NV or EFS by the driver. The DDS preference is the modem's own setting. Under Windows
+    it lives in the modem's file-system copy, which is restored from the golden set at every boot.
+- **Still to do:**
+  - Windows' SIM selection: the slot-mapping query still reports slot 0 when slot 2 is in use.
+  - The eSIM: the eUICC shares line 2. With the physical SIM in slot 1, line 2 is free for it.

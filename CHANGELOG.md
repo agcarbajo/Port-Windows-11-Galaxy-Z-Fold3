@@ -2,6 +2,20 @@
 
 ## 2026-12-08
 
+- Mobile data now works with the physical SIM in either slot. The Qualcomm MBIM filter picks the subscription on its own,
+  as Samsung's Android RIL does:
+  - With a card in slot 1 it behaves exactly as the previous daily filter. This was checked by emulating both binaries
+    with the same card states; the QMI requests are byte-identical.
+  - With a SIM only in slot 2 it switches to the second subscription:
+    - starts the secondary GW session on slot 2;
+    - binds the driver's NAS and data-system (DSD) clients to subscription 2;
+    - moves the default data subscription there with DSD `SWITCH_DDS`, as Android does when you pick the data SIM;
+    - points its UIM requests at slot 2.
+  - Tested on the phone with the SIM in slot 2: registered on the home network (5G SA), packet service attached, and the
+    APN context and IPv4 came up. An HTTP check over the modem passed for the whole session.
+  - The NAS dual-standby request for the data subscription is not supported by this modem (error 94). The DSD message
+    is the one that works.
+  - Notes in `research/cellular-sim.md`. Not yet done: Windows' own SIM selection and the eSIM.
 - Geekbench 7 reported "No compatible GPUs found". Its Vulkan device list keeps a GPU only with 8-bit storage and
   int8 (`storageBuffer8BitAccess`, `shaderInt8`) plus the 16-bit pair, and turnip had no 8-bit storage on a6xx.
   - `gpu/mesa/q2q-turnip-a6xx-8bit.patch` adds both. 8-bit access to storage buffers and shared memory is emulated with

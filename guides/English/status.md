@@ -54,7 +54,7 @@ GPU. The Geekbench GPU benchmark itself has not been run yet: [benchmarks](../..
 | --- | :---: | --- |
 | Wi-Fi | ✅ | |
 | Bluetooth | ✅ | |
-| Mobile data | ✅ | 5G / LTE |
+| Mobile data | ✅ | 5G / LTE, physical SIM in slot 1 or slot 2 (picked automatically); eSIM not yet |
 | GPS | ❌ | The driver loads but gets no fix |
 | USB | ✅ | Host mode through USB-C hubs: keyboard, mouse, storage |
 
