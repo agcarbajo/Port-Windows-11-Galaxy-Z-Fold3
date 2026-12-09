@@ -2,6 +2,15 @@
 
 ## 2026-12-09
 
+- eSIM: the eUICC now answers under Windows (test image, not the daily yet).
+  - It sits in the NXP NFC/eSE combo. Under Windows nothing powered it: its 1.8 V supply (L13C) was off and its enable line
+    (GPIO 62) was held low.
+  - A new UEFI driver (`uefi/drivers/Q2qL13cVoteDxe`) sets L13C to 1.8 V, enables it, waits 20 ms and raises the enable line,
+    as Android does. With a 1 ms wait it did not work.
+  - The modem then reports the eUICC, reads its EID and profile list, and Windows sees slot 2 as an eUICC.
+  - Choosing the eSIM from Windows and managing profiles from Settings are the next steps.
+  - Details and the tools (modem debug capture in Android and Windows, NFC power-cycle tool, TLMM probe) are in
+    `research/cellular-sim.md` and `tools/cellular/`.
 - Mobile data recovers on its own after a modem failure. The modem sometimes stops about 10 s after it starts (seen twice
   this week, with and without the eSIM enabled). Before, the data service then left every later boot without data until the
   UEFI marker was re-armed by hand from TWRP. Now the marker stays armed, and the next boot simply tries again (up to 3 failed

@@ -110,3 +110,50 @@ RIL in this firmware:
 - **Still to do:**
   - Windows' SIM selection: the slot-mapping query still reports slot 0 when slot 2 is in use.
   - The eSIM: the eUICC shares line 2. With the physical SIM in slot 1, line 2 is free for it.
+
+## eSIM: the eUICC answers under Windows (2026-12-09)
+
+- **What the eSIM switch looks like when it works (Android).** Modem debug messages were captured in Android with the
+  vendor `diag_mdlog` (message masks only, decoded with the modem's own QShrink 4 database; `tools/cellular/modem_diag.sh`,
+  `run_modem_diag.sh`, `decode_qmdl.py`). Enabling the eSIM profile from Settings gives:
+  - power down of SIM line 2;
+  - `start set gpio` and `eSIM mode(2,3) efs update success!`;
+  - card reset and power up at 1.8 V;
+  - `This is an eUICC card`, about 45 ms later.
+  The same sequence is what the Windows driver already sends (power down, slot switch 0x46 {2, 3}, power up).
+- **Modem debug messages under Windows.** The Qualcomm DiagRouter only forwards message masks to peripherals that are
+  connected when the masks are set. The modem starts later than the client. `tools/cellular/q2qdiag.c` now asks for the
+  SSID ranges again and re-sends the same masks at +10 to +120 s and then every 60 s.
+- **Timing.** The first Windows attempts sent the power down while the modem was still probing the empty physical slot 2
+  (1.8 V, then 3 V). The power down failed with error 3, and the GPIO switched to the eUICC in the middle of that probe.
+  The driver now waits first (a chain of read-only slot-status queries) and only sends the switch if the power down
+  succeeded.
+- **The eUICC lives in the NXP NFC/eSE combo.** The modem calls it `combo_euicc`. In the device tree the NXP NFC controller
+  (`pn547` on I2C at `0x2b`, with the `p61` eSE on SPI) takes:
+  - its 1.8 V supply from `pm8350c_l13` (L13C);
+  - its enable line (VEN) from TLMM GPIO 62.
+- **What Android does with the combo.** In Android (`tools/cellular/euicc_hw_probe.sh`, read only), L13C is always on at
+  1.8 V and the driver reports `en: 1, firm: 0, pvdd: 1`, whether the eSIM is on or off. Two experiments, with NFC switched off:
+  - with no NFC session, the eUICC still works;
+  - after a power cycle of the NFC controller through its own driver, with no NCI command at all
+    (`tools/cellular/q2qnfcpwr.c`), it still works.
+  So the eUICC needs power and VEN, not an initialized NFC stack.
+- **What Windows had.** Under Windows L13C was off, with its setpoint at the DT `init-voltage` of 3.0 V, and GPIO 62 was an
+  output driven low.
+- **Fix in the UEFI.** `uefi/drivers/Q2qL13cVoteDxe` sends, at ReadyToBoot, the RPMh votes for `ldoc13` (cmd-db `0x41700`) in
+  this order:
+  1. 1800 mV, then HPM. A setpoint-only build was checked first: 1800 mV with the LDO still off, so the enable never gives
+     3.0 V.
+  2. Enable.
+  3. A wait, then VEN as a GPIO output driven high with the DT `nfc_enable_active` configuration. The level is set before the
+     output enable, so the line never glitches low.
+- **Result.**
+  - With a 1 ms wait between the supply and VEN, the eUICC still did not answer.
+  - With 20 ms it does: `This is an eUICC card`, eUICC phase 2, the modem's LPA opens ISD-R and reads the EID and the
+    profile list, and the driver reports slot 2 as an eUICC with a card present (`is_euicc 1`).
+  - A read-only TLMM probe under Windows (`tools/cellular/q2qtlmmprobe.c`) shows that VEN stays high for the whole session.
+- **Still to do:**
+  - a second boot to confirm the 20 ms;
+  - a daily UEFI with only this change;
+  - letting Windows choose between the physical SIM and the eSIM, instead of switching at every boot;
+  - profile management from Settings, through the driver's UICC low-level access.

@@ -1,0 +1,31 @@
+## @file
+#  q2q pm8350c LDO13 (NXP NFC/eSE/eUICC combo nfc_pvdd 1.8 V) RPMh VRM vote, voltage + mode only, 2026-12-09, eSIM (copy of Q2qL3cVoteDxe).
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = Q2qL13cSetDxe
+  FILE_GUID      = d3f8a2b6-41e7-4c9d-8a5b-07e19c4f6d32
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = Q2qL13cVoteEntry
+
+[Sources]
+  Q2qL13cVoteDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  IoLib
+  BaseMemoryLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+
+[BuildOptions]
+  *_*_*_CC_FLAGS = -DQ2Q_L13C_ENABLE=0
+
+[Depex]
+  gEfiVariableArchProtocolGuid AND gEfiVariableWriteArchProtocolGuid
