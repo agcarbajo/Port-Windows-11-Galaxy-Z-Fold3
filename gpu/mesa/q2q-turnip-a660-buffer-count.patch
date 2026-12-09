@@ -1,0 +1,40 @@
+Turnip on a660: a storage/texel buffer descriptor counts at most 2^27 elements; clamp instead of letting a larger range wrap.
+Applies on top of q2q-turnip-kmd-limits.patch. See research/benchmarks.md.
+
+--- a/src/freedreno/vulkan/tu_descriptor_set.cc	2026-12-09 06:32:04.045035700 +0100
++++ b/src/freedreno/vulkan/tu_descriptor_set.cc	2026-12-09 06:32:04.088640500 +0100
+@@ -1038,10 +1038,15 @@
+    uint64_t base_va = va & ~0x3full;
+    unsigned offset = va & 0x3f;
+    uint32_t range = buffer_info->range;
++   /* q2q gb7 (2026-12-09): the element count of a buffer descriptor holds 27 bits on a660 (q2q_vkbig on the phone: a
++    * 547 MiB storage buffer bound whole read correctly up to 16 MiB and as 0 from 64 MiB, i.e. 286785536 16-bit elements
++    * wrapped to 18350080). Apps that bind more than maxStorageBufferRange (Geekbench 7 ORB binds 547 MiB) get the first
++    * 2^27 elements readable instead of a wrapped count. */
++   const uint32_t q2q_max_elems = (1u << 27) - 1;
+ 
+    if (info->a6xx.storage_16bit) {
+       dst[0] = A6XX_TEX_CONST_0_TILE_MODE(TILE6_LINEAR) | A6XX_TEX_CONST_0_FMT(FMT6_16_UINT);
+-      dst[1] = DIV_ROUND_UP(range, 2);
++      dst[1] = MIN2(DIV_ROUND_UP(range, 2), q2q_max_elems);
+       dst[2] =
+          A6XX_TEX_CONST_2_STRUCTSIZETEXELS(1) |
+          A6XX_TEX_CONST_2_STARTOFFSETTEXELS(offset / 2) |
+@@ -1056,7 +1061,7 @@
+     */
+    if (!info->a6xx.storage_16bit || !info->a6xx.has_isam_v) {
+       dst[0] = A6XX_TEX_CONST_0_TILE_MODE(TILE6_LINEAR) | A6XX_TEX_CONST_0_FMT(FMT6_32_UINT);
+-      dst[1] = DIV_ROUND_UP(range, 4);
++      dst[1] = MIN2(DIV_ROUND_UP(range, 4), q2q_max_elems);
+       dst[2] =
+          A6XX_TEX_CONST_2_STRUCTSIZETEXELS(1) |
+          A6XX_TEX_CONST_2_STARTOFFSETTEXELS(offset / 4) |
+@@ -1068,7 +1073,7 @@
+ 
+    if (info->a7xx.storage_8bit) {
+       dst[0] = A6XX_TEX_CONST_0_TILE_MODE(TILE6_LINEAR) | A6XX_TEX_CONST_0_FMT(FMT6_8_UINT);
+-      dst[1] = range;
++      dst[1] = MIN2(range, q2q_max_elems);
+       dst[2] =
+          A6XX_TEX_CONST_2_STRUCTSIZETEXELS(1) |
+          A6XX_TEX_CONST_2_STARTOFFSETTEXELS(offset) |

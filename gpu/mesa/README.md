@@ -53,6 +53,9 @@ Geekbench 7 lists a Vulkan GPU only with these features. Details and checks in
 - The memory limits reported are the KMD's: 256 MiB per allocation and a 2 GiB heap.
 - Error paths print a short `q2q-tu:` / `q2q-vk:` line to stderr.
 
+`q2q-turnip-a660-buffer-count.patch` (on top of the previous one): an A660 buffer descriptor counts at most 2^27
+elements. A larger binding (beyond `maxStorageBufferRange`) is clamped to that count instead of wrapping.
+
 ## Driver version (version resource)
 
 DXGI reports the file version of the DLL named in `UserModeDriverName` (the ARM64X forwarder

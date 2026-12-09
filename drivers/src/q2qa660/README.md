@@ -4,7 +4,8 @@ WDDM miniport for the Adreno 660 and the three displays of the Fold3 (inner pane
 USB-C DisplayPort). Started from the Adreno 610 driver of
 [topaz-woa](https://github.com/MakrSas/topaz-woa) and rewritten for the A660.
 
-These are the sources of the build currently in use (`h4r6cv2`), as one flat folder: the nine
+These are the sources of the build currently in use (`h4r6cv2bo` = `h4r6cv2` with single buffers of up to 768 MiB
+instead of 256 MiB), as one flat folder: the nine
 compilation units and every file they include. `q2q_a660_gpu_cp_wddm136port_h4r6cv2.c` is the main unit.
 Most of the driver lives in the `.inc` files it includes:
 

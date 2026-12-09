@@ -57,7 +57,9 @@ The free version needs Internet for every run; the runs below went over mobile d
 | Driver | GPU score | Errors |
 | --- | --- | --- |
 | 8-bit storage only | 350-362 | `allocate_buffer` -2 once, `vkQueueSubmit` -4 (device lost) twice |
-| + KMD limits ([`q2q-turnip-kmd-limits.patch`](../gpu/mesa/q2q-turnip-kmd-limits.patch)) | **1439** | `allocate_buffer` -2 once |
+| + KMD limits ([`q2q-turnip-kmd-limits.patch`](../gpu/mesa/q2q-turnip-kmd-limits.patch)) | 1439 | `allocate_buffer` -2 once |
+| + KMD buffers up to 768 MiB | 1471 | Feature Matching (ORB) fails validation |
+| + buffer count clamp ([`q2q-turnip-a660-buffer-count.patch`](../gpu/mesa/q2q-turnip-a660-buffer-count.patch)) | **1488** | Feature Matching (ORB) fails validation |
 
 Error traces added to turnip showed the cause:
 
@@ -68,7 +70,14 @@ Error traces added to turnip showed the cause:
   KMD keeps every buffer mapped and uses the list only for bookkeeping. Vulkan apps may free memory only after the GPU is
   done with it, so that bookkeeping is not needed for the other buffers.
 - Turnip also reports the KMD's real limits: 256 MiB per allocation and a 2 GiB heap, instead of 4 GiB and 9 GiB.
-- One workload still asks for a 547 MiB buffer, over the KMD's 256 MiB per buffer. Fixing that needs a KMD change.
+- One workload asks for a 547 MiB buffer. The KMD now accepts single buffers of up to 768 MiB. A test allocated 547 MiB,
+  filled it on the GPU and checked it from the CPU. It also held 700 MiB while D3D11, D3D12 and OpenGL ran, and DWM stayed
+  up.
+- That workload, Feature Matching (ORB), now runs but fails Geekbench's validation: the GPU finds 0 features, the CPU 180.
+  - Cause: on the A660 a buffer descriptor counts at most 2^27 elements. Geekbench binds the 547 MiB buffer as one storage
+    buffer, larger than the 128 MiB `maxStorageBufferRange`, and the count wrapped. Only the first 35 MiB were readable.
+  - Turnip now clamps the count, so the first 256 MiB read correctly; that is still not enough for ORB.
+  - A full fix would need turnip to reach such buffers through their address (global memory) instead of a descriptor.
 
 A same-boot A/B against the previous build showed no regression in OpenGL (zink), DXVK D3D11 and vkd3d-proton D3D12.
 
@@ -97,7 +106,8 @@ A same-boot A/B against the previous build showed no regression in OpenGL (zink)
   | stock MADT | 844 | 2844 |
   | CPU 7 in class 2 | 980 | 2917 |
 
-  One pair only. A run started hot (85 C) gave 700 / 2099.
+  Second pair, daily run first: 846 / 2908 (stock) and 987 / 2906 (class 2). Single-Core is +16-17 % in both pairs;
+  Multi-Core does not change. A run started hot (85 C) gave 700 / 2099.
 
 ## Tools
 

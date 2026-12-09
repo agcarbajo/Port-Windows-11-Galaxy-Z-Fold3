@@ -21,7 +21,7 @@ C_ASSERT(sizeof(struct topazgpu_escape) == 16 + TOPAZGPU_ESC_MAX_DATA);
 #define Q2Q_MSM_VERSION_MINOR 9 /* FD_VERSION_VA_SIZE, as the reference KMD reports */
 #define Q2Q_MSM_BOS 8192U /* wddm32 */
 #define Q2Q_MSM_SHARES 6U
-#define Q2Q_MSM_BO_MAX_BYTES 0x10000000U /* wddm32: 256 MiB */
+#define Q2Q_MSM_BO_MAX_BYTES 0x30000000U /* h4r6cv2bo: 768 MiB (wddm32: 256 MiB) */
 #define Q2Q_MSM_MAX_CMDS 512U
 #define Q2Q_MSM_MAX_SUBMIT_BOS 4096U /* wddm32 */
 #define Q2Q_MSM_GMEM_BYTES 0x180000U    /* a660v2: 1.5 MiB (adreno-gpulist.h of the q2q kernel) */

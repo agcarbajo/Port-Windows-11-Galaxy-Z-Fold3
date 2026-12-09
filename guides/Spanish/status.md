@@ -27,8 +27,8 @@ x86 de 32 bits. DWM, las transparencias y la composición de los navegadores van
 Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md).
 
 Vulkan anuncia almacenamiento de 8 bits e int8 (emulados en el Adreno 660), lo que Geekbench 7 exige para listar
-una GPU. Geekbench 7 lista la GPU y completa su prueba de GPU (Vulkan), salvo una carga que necesita un búfer mayor de lo que admite
-el driver: [benchmarks](../../research/benchmarks.md).
+una GPU. Geekbench 7 lista la GPU y completa su prueba de GPU (Vulkan) (1488). Una carga (Feature Matching) no pasa la validación:
+enlaza un búfer de almacenamiento de 547 MiB y los descriptores de la A660 llegan a 256 MiB: [benchmarks](../../research/benchmarks.md).
 
 ## Táctil
 

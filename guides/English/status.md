@@ -27,8 +27,8 @@ and 32-bit x86 processes. DWM, transparency and browser compositing run on the G
 per-game tool: [GPU driver and games](gpu-en.md).
 
 Vulkan reports 8-bit storage and int8 (emulated on the Adreno 660), the features Geekbench 7 requires to list a
-GPU. Geekbench 7 lists the GPU and completes its GPU (Vulkan) benchmark, except one workload that needs a buffer larger than the
-driver allows: [benchmarks](../../research/benchmarks.md).
+GPU. Geekbench 7 lists the GPU and completes its GPU (Vulkan) benchmark (1488). One workload (Feature Matching) fails
+validation: it binds a 547 MiB storage buffer, and the A660 descriptors reach 256 MiB: [benchmarks](../../research/benchmarks.md).
 
 ## Touch
 

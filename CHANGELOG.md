@@ -6,12 +6,15 @@
   - Turnip turned submits the q2q KMD refuses (more than 512 command buffers or 4096 buffers) into "device lost". It now
     splits them, in order, within those limits.
   - It also reports the KMD's real memory limits: 256 MiB per allocation and a 2 GiB heap.
-  - One workload still needs a 547 MiB buffer, over the KMD's per-buffer limit.
+  - The KMD now accepts single buffers of up to 768 MiB (was 256 MiB). Score 1488.
+  - One workload (Feature Matching) binds a 547 MiB storage buffer. A660 buffer descriptors count at most 2^27
+    elements, so it still fails validation. Turnip now clamps the count instead of wrapping it
+    (`gpu/mesa/q2q-turnip-a660-buffer-count.patch`).
   - No regression in zink, DXVK or vkd3d-proton (same-boot A/B).
   - `gpu/mesa/q2q-turnip-kmd-limits.patch`.
 - CPU: the firmware runs the A55, A78 and X1 clusters at or near their maximum clock. The 1498 MHz Windows shows is the
   boot value. Putting the X1 in its own MADT efficiency class makes Windows schedule single threads on it.
-  - Geekbench 7 single-core 980 vs 844 (multi 2917 vs 2844) in one cold pair.
+  - Geekbench 7 Single-Core +16-17 % in two cold pairs (980 vs 844, 987 vs 846); Multi-Core unchanged.
   - Not the default yet. Notes in `research/benchmarks.md`.
 
 ## 2026-12-08
