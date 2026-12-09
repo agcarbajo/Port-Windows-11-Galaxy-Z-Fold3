@@ -84,13 +84,13 @@ function MarkerArm {
     $mk = MarkerPath; if (-not $mk) { return $false }
     try {
         if (-not (Test-Path -LiteralPath $mk)) { $fs = [System.IO.File]::Open($mk, 'CreateNew', 'Write', 'None'); $b = [System.Text.Encoding]::ASCII.GetBytes("q2q-ipa-pil`n"); $fs.Write($b, 0, $b.Length); $fs.Flush($true); $fs.Close() }
-        try { Get-Volume -Path $script:espRoot -ErrorAction Stop | Write-VolumeCache -ErrorAction Stop } catch { }
+        try { [void][Q2qCm]::FlushVolume($script:espRoot) } catch { }
     } catch { Note ('marker arm failed: ' + $_.Exception.GetType().Name) }
     return (Test-Path -LiteralPath $mk)
 }
 function MarkerDisarm {
     $mk = MarkerPath; if (-not $mk) { return }
-    try { if (Test-Path -LiteralPath $mk) { Remove-Item -LiteralPath $mk -Force -ErrorAction Stop }; try { Get-Volume -Path $script:espRoot -ErrorAction Stop | Write-VolumeCache -ErrorAction Stop } catch { } } catch { Note ('marker disarm failed: ' + $_.Exception.GetType().Name) }
+    try { if (Test-Path -LiteralPath $mk) { Remove-Item -LiteralPath $mk -Force -ErrorAction Stop }; try { [void][Q2qCm]::FlushVolume($script:espRoot) } catch { } } catch { Note ('marker disarm failed: ' + $_.Exception.GetType().Name) }
     Note ('early marker removed again: present=' + (Test-Path -LiteralPath $mk))
 }
 function Stop-Up($t) {
@@ -119,6 +119,10 @@ function Q2qAddType($name, $text) {
     } catch { Note ("type cache ${name}: " + $_.Exception.Message + ' (compiled in memory instead)') }
     Add-Type -TypeDefinition $text
 }
+# ---- fast5 (2026-12-09, cel): also the ESP lookup (Get-Partition) and the ESP cache flush (Get-Volume | Write-VolumeCache) leave
+# CIM: volumes of the system disk by IOCTL_STORAGE_GET_DEVICE_NUMBER, the EFI system partition by IOCTL_DISK_GET_PARTITION_INFO_EX
+# (GPT type c12a7328-...), the same single-ESP rule (Q2qEspPick) and the same \\?\Volume{...}\ access path; flush = FlushFileBuffers
+# on the volume handle. ----
 # ---- fast4 (2026-12-09, cel: boot latency): no CIM/WMI on the modem path. du2/du3 showed >25 s of this script spent in CIM
 # calls (Win32_OperatingSystem, Win32_SystemDriver, Get-PnpDevice/Get-PnpDeviceProperty) while WMI is saturated at boot. The same
 # facts come from the kernel (boot time: NtQuerySystemInformation SystemTimeOfDayInformation, the source of LastBootUpTime), the
@@ -130,7 +134,51 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using System.Text;
 public static class Q2qCm {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string n, uint acc, uint share, IntPtr sa, uint disp, uint flags, IntPtr t);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint code, IntPtr inb, uint insz, byte[] outb, uint outsz, out uint ret, IntPtr ov);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool FlushFileBuffers(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr FindFirstVolumeW(StringBuilder name, uint len);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool FindNextVolumeW(IntPtr h, StringBuilder name, uint len);
+    [DllImport("kernel32.dll")] static extern bool FindVolumeClose(IntPtr h);
+    static readonly IntPtr BAD = new IntPtr(-1);
+    static IntPtr Open(string dev, uint access) { return CreateFileW(dev, access, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); }
+    // IOCTL_STORAGE_GET_DEVICE_NUMBER: disk number of a volume / drive; -1 on error
+    static long DiskOf(string dev, out uint part) {
+        part = 0; IntPtr h = Open(dev, 0); if (h == BAD) return -1;
+        try { byte[] b = new byte[12]; uint r; if (!DeviceIoControl(h, 0x2D1080, IntPtr.Zero, 0, b, 12, out r, IntPtr.Zero)) return -1;
+              part = BitConverter.ToUInt32(b, 8); return BitConverter.ToUInt32(b, 4); }
+        finally { CloseHandle(h); }
+    }
+    // IOCTL_DISK_GET_PARTITION_INFO_EX: GPT partition type of a volume (Guid.Empty if not GPT or on error)
+    static Guid GptType(string dev, out uint partNo) {
+        partNo = 0; IntPtr h = Open(dev, 0); if (h == BAD) return Guid.Empty;
+        try { byte[] b = new byte[144]; uint r; if (!DeviceIoControl(h, 0x70048, IntPtr.Zero, 0, b, 144, out r, IntPtr.Zero)) return Guid.Empty;
+              if (BitConverter.ToInt32(b, 0) != 1) return Guid.Empty;
+              partNo = BitConverter.ToUInt32(b, 24); byte[] g = new byte[16]; Array.Copy(b, 32, g, 0, 16); return new Guid(g); }
+        finally { CloseHandle(h); }
+    }
+    // the EFI system partitions on the disk of the system drive: "\\?\Volume{...}\|<partition number>" each (Get-Partition's AccessPaths/PartitionNumber)
+    public static string[] Esp(char sysDrive) {
+        List<string> l = new List<string>(); uint p;
+        long sysDisk = DiskOf(@"\\.\" + sysDrive + ":", out p); if (sysDisk < 0) return l.ToArray();
+        Guid espType = new Guid("c12a7328-f81f-11d2-ba4b-00a0c93ec93b");
+        StringBuilder sb = new StringBuilder(260); IntPtr f = FindFirstVolumeW(sb, 260); if (f == BAD) return l.ToArray();
+        try {
+            do {
+                string vol = sb.ToString(); string dev = vol.TrimEnd('\\'); uint q, partNo;
+                if (DiskOf(dev, out q) == sysDisk && GptType(dev, out partNo) == espType) l.Add(vol + "|" + partNo);
+            } while (FindNextVolumeW(f, sb, 260));
+        } finally { FindVolumeClose(f); }
+        return l.ToArray();
+    }
+    // Write-VolumeCache: flush the volume (needs write access to the volume handle; SYSTEM has it)
+    public static bool FlushVolume(string vol) {
+        IntPtr h = Open(vol.TrimEnd('\\'), 0xC0000000); if (h == BAD) return false;
+        try { return FlushFileBuffers(h); } finally { CloseHandle(h); }
+    }
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Locate_DevNodeW(out uint dn, string id, uint flags);
     [DllImport("cfgmgr32.dll")] static extern int CM_Get_DevNode_Status(out uint status, out uint problem, uint dn, uint flags);
     [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int cls, byte[] buf, int len, out int ret);
@@ -276,13 +324,11 @@ function Q2qStockRfsIdle($svcStatus, $start, [int]$devCount) {
 # ---- end of the port1 resolution helpers ----
 $sysDrive = "$env:SystemDrive"   # port1: no fixed drive letter (C: on today's phone)
 function EspFind {
-    try {
-        $cdisk = (Get-Partition -DriveLetter $sysDrive[0] -ErrorAction Stop).DiskNumber
-        $one = Q2qEspPick @(Get-Partition -DiskNumber $cdisk -ErrorAction Stop)
-    } catch { $one = $null }
-    if (-not $one) { return $null }
-    $script:espPart = $one.PartitionNumber
-    return @($one.AccessPaths | Where-Object { $_ -like '\\?\Volume*' })[0]
+    # fast5: no CIM (see the fast5 note); the same rule as Q2qEspPick: exactly one EFI system partition on the system disk
+    try { $r = @([Q2qCm]::Esp($sysDrive[0])) } catch { $r = @() }
+    if ($r.Count -ne 1) { return $null }
+    $script:espPart = [int]($r[0].Split('|')[1])
+    return $r[0].Split('|')[0]
 }
 $espRoot = EspFind
 $script:espRoot = $espRoot
@@ -599,7 +645,7 @@ Note 'AMSS OK for 60 s'
 try {
     $mk = Join-Path $espRoot 'q2q\ipa-pil.once'
     if (-not (Test-Path -LiteralPath $mk)) { $fs = [System.IO.File]::Open($mk, 'CreateNew', 'Write', 'None'); $b = [System.Text.Encoding]::ASCII.GetBytes("q2q-ipa-pil`n"); $fs.Write($b, 0, $b.Length); $fs.Flush($true); $fs.Close() }
-    try { Get-Volume -Path $espRoot -ErrorAction Stop | Write-VolumeCache -ErrorAction Stop } catch { }
+    try { [void][Q2qCm]::FlushVolume($espRoot) } catch { }
     Note ('next-boot marker armed=' + (Test-Path -LiteralPath $mk))
 } catch { Note ('marker re-arm failed (next boot stays plain): ' + $_.Exception.GetType().Name) }
 $script:earlyArmed = $false
@@ -613,8 +659,8 @@ exit 0
 # SIG # Begin signature block
 # MIIHVwYJKoZIhvcNAQcCoIIHSDCCB0QCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAymMiaHFx2ujCS
-# YsjpaAJSP+2Ckh2Jla2niwq6oqVQlaCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCwYdCMn12lqmGD
+# RDmhQyBBExrskMQkEdAfzsT9nFBm66CCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
 # rUbzsct30wuEMA0GCSqGSIb3DQEBCwUAMDExLzAtBgNVBAMMJlEycVNpZ25pbmdQ
 # cm9iZS0yMDI2MTAxM1QxNzM3NDkwMDIzOTFaMB4XDTI2MTAxMjE0MzAwMloXDTI3
 # MTAxMzE1NDE1MVowMTEvMC0GA1UEAwwmUTJxU2lnbmluZ1Byb2JlLTIwMjYxMDEz
@@ -641,14 +687,14 @@ exit 0
 # MTNUMTczNzQ5MDAyMzkxWgIQF6pvE2l13q1G87HLd9MLhDANBglghkgBZQMEAgEF
 # AKCBhDAYBgorBgEEAYI3AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgor
 # BgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3
-# DQEJBDEiBCBmDCGOSpG1DviFAhS9VWM0QiE/NRsemUOoXhFEynpxQjANBgkqhkiG
-# 9w0BAQEFAASCAYB3RDVaqEUjqHdkRoxH8wxUDI4Br+1waB3wxOjUIg8wVxEcpLau
-# fCNrcek66z7K04iYmP0LSX/PHI+GN6RzIWF0pRJxJBByK9xZDOjZF/WcZTgFHcA3
-# iRG5vA+iZsfUpMuFIgG/ffHkTuVfXW15QwrATXH7a/keZPmNUO8jVRaM8S5PigWH
-# fOgexfDTGqQWpkXEq3a+a6/hJDXEGH4J1QGF0O/yLXg42Iyam7B2mwoVnqkCpF55
-# QBXnpl+tf0sH6S3tk83Ib14stD7Twbtu+IV7XmRbST4vBcXLh/dxe2S8SO5yCOo+
-# MjUvITEgBucPBrDfet4hEfDxilLJVd2KOr3+SOtw61Z1HDHt6MI1FjQt6d2KBkZL
-# e7TVwCShO7gZSfceaJ7tWq49OE5wV96/nXTAYFqNX6vtGa9zMZggCV8vUU74DF7s
-# TrZHqZmZWWlD3gfMlE38Wo2aOZ1nf9+5N+saaL9QddNNqMv8B43bSsq5OE2332oE
-# AnuI8GtwrTmylrk=
+# DQEJBDEiBCBAkaNcpH2rkLELlEZBfSa3ak6AK4C3EG0RT60MaS1YvjANBgkqhkiG
+# 9w0BAQEFAASCAYBMrGUmln9VOhBaLuwCj0yahw7mbtQ86+/oXOwl+qoGGHys5YYD
+# amNoUteW7p/I6+qsNfFTu2Y+fDINOv6d7mgNC20ZCMnlhwceFpGGwVBeXbodF4S5
+# GgiRRmsG+FrzX1hs+UudAvFQ1phpO4oC5R6YN8YmmCI9RARxDxLrVjvlV9dAtTtq
+# qTcXKOMKuNG9/zQlq1FrLDUv/zNb9fDHfoanEHu5ubnn6ZvU0CBo3zTU7Ue8D5bZ
+# j8sKk272pNbyIwDLGGkW1OSCpi9I2KIw2c+gxVO7LscyoiltaWj4CybUAYiKHs1s
+# hadUT42Pn+ixn5d3g2tskalxJ8MuT7mQEcSJhZexW6OZ/CebgXaWOhgJvuxCLK+n
+# JPdTiGxhos08bkE/v1e62eCudFIgVoMnctt/XZm7o/sEaa27Qv0PbT8zndA3yZLc
+# XJwdY6rCz1TWapvRunlmqqyr4og90AThiQpBdeFUT80HwRGhoLWnoR0heFhOSCk7
+# /6wyGo47at3MzEo=
 # SIG # End signature block

@@ -15,8 +15,10 @@
 - eSIM: Windows still does not see it.
   - The standard QMI slot switch (logical 2 to physical 3) has no effect under Windows, and later made the driver report the
     slot-1 SIM as missing, so it is not used.
-  - Samsung's RIL uses the extended switch (UIM 0x62) with the full slot list. Sent from the driver it is rejected
-    (internal error). The RIL also sends a port list that the driver cannot encode yet.
+  - Samsung's RIL switches with a sequence: power down SIM line 2, then the switch (UIM 0x46, logical 2 to physical 3), then
+    power the line back up. Sent from the driver, the switch is now accepted, but the modem under Windows still does not show
+    the eUICC, with or without an enabled profile. The extended switch (0x62) is rejected even with the port list the RIL adds.
+  - The data service also finds the EFI partition without WMI now; the modem starts about 20 s after the service.
 - Vulkan: the Geekbench 7 GPU benchmark now runs: score 1439, up from 350-362.
   - Turnip turned submits the q2q KMD refuses (more than 512 command buffers or 4096 buffers) into "device lost". It now
     splits them, in order, within those limits.
