@@ -18,7 +18,7 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parent
 ROOT = APP.parents[1]
-VERSION = '0.4.0-q2q'
+VERSION = '0.5.0-q2q'
 BUILD_TOOLS = '36.0.0'
 PLATFORM = 'android-36'
 KEY_DIR = ROOT / 'build' / 'woa-helper-q2q-testkey'

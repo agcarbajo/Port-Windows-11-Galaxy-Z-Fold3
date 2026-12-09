@@ -121,7 +121,7 @@ mkimg "$U/daily.img" $SIZE d; h "$U/daily.img" > "$T/daily.sha"; echo "$(cat "$T
 mkimg "$U/eu3e.img" $SIZE e; h "$U/eu3e.img" > "$T/eu3e.sha"; echo "$(cat "$T/eu3e.sha")  eu3e.img" > "$U/eu3e.img.sha256"
 $DB quickboot-pinned other >/dev/null 2>&1 && bad "quickboot-pinned other accepted" || ok "quickboot-pinned other refused"
 out=$($DB quickboot-pinned daily --reboot)
-echo "$out" | grep -q '^READBACK_OK' && echo "$out" | grep -q 'UEFI daily 875f923f' && ok "pinned daily readback" || bad "pinned daily: $out"
+echo "$out" | grep -q '^READBACK_OK' && echo "$out" | grep -q 'UEFI daily 7215f0ef' && ok "pinned daily readback" || bad "pinned daily: $out"
 cmp -s "$T/sda19" "$U/daily.img" && ok "daily written" || bad "daily content"
 $DB status | grep -q 'BOOT_UEFI daily-data-sensors' && ok "status daily label" || bad "status daily label"
 $DB status >/dev/null && ok "status exit 0" || bad "status exit"

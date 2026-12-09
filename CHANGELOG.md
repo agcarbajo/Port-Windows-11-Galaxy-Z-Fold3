@@ -2,7 +2,9 @@
 
 ## 2026-12-09
 
-- eSIM: the eUICC now answers under Windows (test image, not the daily yet).
+- eSIM: the eUICC now answers under Windows. The daily UEFI is now pc2 (7215f0ef): pc1 plus only this change, checked on two
+  boots with the eSIM switch and on a normal daily boot (mobile data on SIM 1, sensors and modem unchanged, no errors).
+  WOA Helper 0.5.0 writes this image for "Quickboot to Windows".
   - It sits in the NXP NFC/eSE combo. Under Windows nothing powered it: its 1.8 V supply (L13C) was off and its enable line
     (GPIO 62) was held low.
   - A new UEFI driver (`uefi/drivers/Q2qL13cVoteDxe`) sets L13C to 1.8 V, enables it, waits 20 ms and raises the enable line,

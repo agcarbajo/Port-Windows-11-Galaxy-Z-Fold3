@@ -44,11 +44,11 @@ LOG=$BASE/log.txt
 MNT=/mnt/woaq2q/win
 # Known images of this project (SHA-256 of the full 100663296-byte partition content).
 STOCK_BOOT_SHA=192c3d57d30e267bc899bd53150590382d226bee31edb621fdaf709826373a1e   # stock F926BXXSJJZH3 boot
-# Everyday Windows UEFI (2026-12-09): pc1 875f923f = ad3 (tz1 + microphone ADSP) + MADT CPU 7 efficiency class 2,
-# build/q2q-release-uefi-20261208T043614Z. Default for the Android -> Windows switch.
-# Previous dailies: ad3 4bd1776d (2026-12-07), tz1 43c95c66 (2026-12-06, build/q2q-release-uefi-20261206T134627Z).
+# Everyday Windows UEFI (2026-12-09): pc2 7215f0ef = pc1 + the eSIM power (pm8350c LDO13 1.8 V for the NXP NFC/eSE/eUICC combo,
+# 20 ms, then its enable line), build/q2q-release-uefi-20261209T214740Z. Default for the Android -> Windows switch.
+# Previous dailies: pc1 875f923f (2026-12-09, build/q2q-release-uefi-20261208T043614Z), ad3 4bd1776d (2026-12-07), tz1 43c95c66 (2026-12-06, build/q2q-release-uefi-20261206T134627Z).
 # Previous daily (2026-11-26): 0bf3453a, build/q2q-release-uefi-20261126T160754Z (no USB-C video rails).
-DAILY_UEFI_SHA=875f923f56af928545d2dba88c979a47b7c194054706fb490655a88fadbbdc07
+DAILY_UEFI_SHA=7215f0ef338141ba913a874625ae2b31e4c376786fdf3522193e26a2f066a6ee
 # Fallback: older stable UEFI EU3e (build/q2q-release-uefi-20261123T135203Z). Boots Windows, but with it
 # there is no mobile data (no PAS 15) and no sensors (no SCSS/SEN2).
 EU3E_UEFI_SHA=e445d3085b21dc1986173c5b9b91938d24de534f393b9a260b55873838edbee4
@@ -331,7 +331,7 @@ act_quickboot() {
     validate_image "$img" "$want"
     flash_validated "$img" "$want" uefi
     case "$(uefi_label "$want")" in
-        daily-data-sensors) echo "UEFI daily 875f923f (pc1: data, sensors, USB-C video, thermal zones, microphone)" ;;
+        daily-data-sensors) echo "UEFI daily 7215f0ef (pc2: data, sensors, USB-C video, thermal zones, microphone, eSIM power)" ;;
         eu3e-fallback) echo "UEFI fallback EU3e (no mobile data, no sensors)" ;;
         *) echo "UEFI is not a pinned image (own risk)" ;;
     esac
