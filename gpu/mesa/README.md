@@ -44,6 +44,15 @@ into one ARM64X DLL so that native and emulated x64 processes load the same file
 Geekbench 7 lists a Vulkan GPU only with these features. Details and checks in
 [`research/benchmarks.md`](../../research/benchmarks.md).
 
+## Submits and memory within the KMD limits
+
+`q2q-turnip-kmd-limits.patch` (on top of the 8-bit patch):
+
+- Submits with more than 512 command buffers, or more than 4096 buffers, are split into several in order. These limits
+  are the q2q KMD's.
+- The memory limits reported are the KMD's: 256 MiB per allocation and a 2 GiB heap.
+- Error paths print a short `q2q-tu:` / `q2q-vk:` line to stderr.
+
 ## Driver version (version resource)
 
 DXGI reports the file version of the DLL named in `UserModeDriverName` (the ARM64X forwarder

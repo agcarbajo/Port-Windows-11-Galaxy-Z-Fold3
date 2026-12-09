@@ -1,0 +1,233 @@
+Turnip over the q2q WDDM KMD: real memory limits, GEM_SUBMIT split to the KMD limits (512 cmds, 4096 bos), error traces.
+Applies on top of q2q-mesa.patch and q2q-turnip-a6xx-8bit.patch. See research/benchmarks.md.
+
+--- a/src/freedreno/vulkan/tu_device.cc	2026-12-09 04:13:01.381643100 +0100
++++ b/src/freedreno/vulkan/tu_device.cc	2026-12-09 04:13:01.629940200 +0100
+@@ -704,7 +704,13 @@
+     */
+    p->maxPerSetDescriptors = MAX_SET_SIZE / (2 * A6XX_TEX_CONST_DWORDS * 4);
+    /* Our buffer size fields allow only this much */
++#ifdef _WIN32
++   /* q2q gb7 (2026-12-09): the q2q KMD refuses a GEM_NEW above Q2Q_MSM_BO_MAX_BYTES (256 MiB); report that, so apps size
++    * their buffers to it instead of getting VK_ERROR_OUT_OF_DEVICE_MEMORY (Geekbench 7 GPU, gb12). */
++   p->maxMemoryAllocationSize = 256ull * 1024 * 1024;
++#else
+    p->maxMemoryAllocationSize = 0xFFFFFFFFull;
++#endif
+ 
+ }
+ 
+@@ -856,7 +862,11 @@
+     * GetBufferDeviceRequirements won't fall over if someone actually creates
+     * a 4GB buffer.
+     */
++#ifdef _WIN32
++   p->maxBufferSize = 256ull * 1024 * 1024; /* q2q gb7: = maxMemoryAllocationSize (KMD limit) */
++#else
+    p->maxBufferSize = 1ull << 32;
++#endif
+ }
+ 
+ static void
+--- a/src/freedreno/vulkan/tu_knl_drm_msm.cc	2026-12-09 04:13:01.482048300 +0100
++++ b/src/freedreno/vulkan/tu_knl_drm_msm.cc	2026-12-09 04:13:01.721981100 +0100
+@@ -603,8 +603,13 @@
+ 
+    int ret = drmCommandWriteRead(dev->fd,
+                                  DRM_MSM_GEM_NEW, &req, sizeof(req));
+-   if (ret)
++   if (ret) {
++      fprintf(stderr, "q2q-tu: GEM_NEW failed: size %llu flags 0x%x ret %d errno %d heap_used %llu bo_count %u\n",
++              (unsigned long long) req.size, req.flags, ret, errno, (unsigned long long) dev->physical_device->heap.used,
++              dev->bo_count);
++      fflush(stderr);
+       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   }
+ 
+    struct tu_bo* bo = tu_device_lookup_bo(dev, req.handle);
+    assert(bo && bo->gem_handle == 0);
+@@ -952,6 +957,98 @@
+    }
+ }
+ 
++#ifdef _WIN32
++/* q2q gb7 (2026-12-09): the q2q KMD (q2q_wddm_msm_umd.inc) refuses a GEM_SUBMIT with more than Q2Q_MSM_MAX_CMDS (512)
++ * cmds or more than Q2Q_MSM_MAX_SUBMIT_BOS (4096) bos with EINVAL, which turnip turns into DEVICE_LOST (Geekbench 7
++ * GPU, gb13: nr_cmds 1000; nr_bos 5387). The KMD keeps every bo mapped for its whole life and uses the list only to
++ * validate the handles and to stamp each bo's LastFence (zombie release, scanout of presented surfaces). So:
++ *  - more than 512 cmds: several submits in order on the same queue, the in syncobjs on the first, the out syncobjs on
++ *    the last (the KMD executes them in order);
++ *  - more than 4096 bos: each submit lists only the bos its cmds point to plus the implicit-sync (shared/presented) bos.
++ *    The other bos keep an older LastFence, which is fine for Vulkan: an app may only free memory the GPU is done with.
++ * Nothing changes for submits inside both limits. */
++#define Q2Q_KMD_MAX_CMDS 512u
++#define Q2Q_KMD_MAX_BOS 4096u
++
++static int
++q2q_submit_split(struct tu_device *dev, struct drm_msm_gem_submit *full,
++                 struct drm_msm_gem_submit_cmd *all_cmds)
++{
++   const uint32_t n = full->nr_cmds;
++   const bool compact = dev->bo_count > Q2Q_KMD_MAX_BOS;
++   struct drm_msm_gem_submit_bo *bos = NULL;
++   struct drm_msm_gem_submit_cmd *cmds = NULL;
++   uint32_t *map = NULL;
++   int ret = 0;
++
++   if (compact) {
++      bos = (struct drm_msm_gem_submit_bo *) malloc(sizeof(*bos) * Q2Q_KMD_MAX_BOS);
++      cmds = (struct drm_msm_gem_submit_cmd *) malloc(sizeof(*cmds) * Q2Q_KMD_MAX_CMDS);
++      map = (uint32_t *) malloc(sizeof(*map) * dev->bo_count);
++      if (!bos || !cmds || !map) {
++         free(bos); free(cmds); free(map);
++         errno = ENOMEM;
++         return -1;
++      }
++   }
++
++   for (uint32_t done = 0; done < n && !ret;) {
++      const uint32_t chunk = MIN2(n - done, Q2Q_KMD_MAX_CMDS);
++      struct drm_msm_gem_submit req = *full;
++      req.nr_cmds = chunk;
++      req.cmds = (uint64_t)(uintptr_t)(all_cmds + done);
++      if (done) {
++         req.flags &= ~MSM_SUBMIT_SYNCOBJ_IN;
++         req.in_syncobjs = 0;
++         req.nr_in_syncobjs = 0;
++      }
++      if (done + chunk < n) {
++         req.flags &= ~MSM_SUBMIT_SYNCOBJ_OUT;
++         req.out_syncobjs = 0;
++         req.nr_out_syncobjs = 0;
++      }
++      if (compact) {
++         uint32_t nb = 0;
++         bool overflow = false;
++         memset(map, 0xff, sizeof(*map) * dev->bo_count);
++         for (uint32_t i = 0; i < dev->bo_count && !overflow; i++) {
++            struct tu_bo *bo = tu_device_lookup_bo(dev, dev->bo_list[i].handle);
++            if (!bo || !bo->implicit_sync)
++               continue;
++            if (nb == Q2Q_KMD_MAX_BOS) { overflow = true; break; }
++            map[i] = nb;
++            bos[nb++] = dev->bo_list[i];
++         }
++         for (uint32_t c = 0; c < chunk && !overflow; c++) {
++            uint32_t idx = all_cmds[done + c].submit_idx;
++            if (map[idx] == UINT32_MAX) {
++               if (nb == Q2Q_KMD_MAX_BOS) { overflow = true; break; }
++               map[idx] = nb;
++               bos[nb++] = dev->bo_list[idx];
++            }
++            cmds[c] = all_cmds[done + c];
++            cmds[c].submit_idx = map[idx];
++         }
++         if (overflow) {
++            errno = E2BIG;
++            ret = -1;
++            break;
++         }
++         req.nr_bos = nb;
++         req.bos = (uint64_t)(uintptr_t) bos;
++         req.cmds = (uint64_t)(uintptr_t) cmds;
++      }
++      ret = drmCommandWriteRead(dev->fd, DRM_MSM_GEM_SUBMIT, &req, sizeof(req));
++      if (!ret)
++         full->fence = req.fence;
++      done += chunk;
++   }
++
++   free(bos); free(cmds); free(map);
++   return ret;
++}
++#endif
++
+ static VkResult
+ tu_queue_submit_locked(struct tu_queue *queue, struct tu_msm_queue_submit *submit)
+ {
+@@ -1038,16 +1135,25 @@
+       fd_rd_output_end(rd_output);
+    }
+ 
+-   int ret = drmCommandWriteRead(queue->device->fd,
+-                                 DRM_MSM_GEM_SUBMIT,
+-                                 &req, sizeof(req));
++   int ret;
++#ifdef _WIN32
++   if (req.nr_cmds && (req.nr_cmds > Q2Q_KMD_MAX_CMDS || req.nr_bos > Q2Q_KMD_MAX_BOS))
++      ret = q2q_submit_split(queue->device, &req, submit->cmds); /* q2q gb7 */
++   else
++#endif
++   ret = drmCommandWriteRead(queue->device->fd,
++                             DRM_MSM_GEM_SUBMIT,
++                             &req, sizeof(req));
+ 
+    mtx_unlock(&queue->device->bo_mutex);
+ 
+    tu_debug_bos_print_stats(queue->device);
+ 
+-   if (ret)
++   if (ret) {
++      fprintf(stderr, "q2q-tu: GEM_SUBMIT failed: ret %d errno %d nr_bos %u nr_cmds %u\n", ret, errno, req.nr_bos, req.nr_cmds);
++      fflush(stderr);
+       return vk_device_set_lost(&queue->device->vk, "submit failed: %m");
++   }
+ 
+    p_atomic_set(&queue->fence, req.fence);
+ 
+@@ -1291,6 +1397,11 @@
+    device->sync_types[2] = NULL;
+ 
+    device->heap.size = tu_get_system_heap_size(device);
++#ifdef _WIN32
++   /* q2q gb7 (2026-12-09): every BO lives in the KMD's 3 GiB CB0 range, shared with DWM and the other processes; 3/4 of
++    * the 12 GiB of RAM (9 GiB) was a heap the KMD can never back. */
++   device->heap.size = MIN2(device->heap.size, 2ull * 1024 * 1024 * 1024);
++#endif
+    device->heap.used = 0u;
+    device->heap.flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+ 
+--- a/src/freedreno/vulkan/tu_knl_drm.cc	2026-12-09 04:13:01.432462500 +0100
++++ b/src/freedreno/vulkan/tu_knl_drm.cc	2026-12-09 04:13:01.678644100 +0100
+@@ -157,6 +157,8 @@
+    int err = drmSyncobjCreate(device->fd, flags, &sync->syncobj);
+ 
+    if (err < 0) {
++        fprintf(stderr, "q2q-tu: drmSyncobjCreate failed errno %d\n", errno);
++        fflush(stderr);
+         return vk_error(device, VK_ERROR_DEVICE_LOST);
+    }
+ 
+--- a/src/vulkan/runtime/vk_device.c	2026-12-09 04:13:01.532225600 +0100
++++ b/src/vulkan/runtime/vk_device.c	2026-12-09 04:13:01.765609900 +0100
+@@ -303,6 +303,17 @@
+ 
+    va_list ap;
+    va_start(ap, msg);
++#ifdef _WIN32
++   {  /* q2q gb7: release builds log nothing; say why the device is lost */
++      va_list ap2;
++      va_copy(ap2, ap);
++      fprintf(stderr, "q2q-vk: DEVICE_LOST at %s:%d: ", file, line);
++      vfprintf(stderr, msg, ap2);
++      fprintf(stderr, "\n");
++      fflush(stderr);
++      va_end(ap2);
++   }
++#endif
+    __vk_errorv(device, VK_ERROR_DEVICE_LOST, file, line, msg, ap);
+    va_end(ap);
+ 
+--- a/src/vulkan/runtime/vk_queue.c	2026-12-09 04:13:01.584092400 +0100
++++ b/src/vulkan/runtime/vk_queue.c	2026-12-09 04:13:01.809790200 +0100
+@@ -127,6 +127,10 @@
+    va_start(ap, msg);
+    vsnprintf(queue->_lost.error_msg, sizeof(queue->_lost.error_msg), msg, ap);
+    va_end(ap);
++#ifdef _WIN32
++   fprintf(stderr, "q2q-vk: QUEUE_LOST at %s:%d: %s\n", file, line, queue->_lost.error_msg); /* q2q gb7 */
++   fflush(stderr);
++#endif
+ 
+    p_atomic_inc(&queue->base.device->_lost.lost);
+ 

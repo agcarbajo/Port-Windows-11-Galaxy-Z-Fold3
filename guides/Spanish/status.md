@@ -3,7 +3,7 @@
 [Inicio](../../README.md) | [English](../English/status.md) | **Español**
 
 - Dispositivo: **Samsung Galaxy Z Fold3 — SM-F926B / q2q**
-- Última actualización: **2026-12-08**
+- Última actualización: **2026-12-09**
 - Releases: todavía ninguna
 
 ✅ Funciona · ⚠️ Parcial · ❌ No funciona · ❔ Sin probar
@@ -27,7 +27,8 @@ x86 de 32 bits. DWM, las transparencias y la composición de los navegadores van
 Detalles y la herramienta por juego: [GPU driver and games](../English/gpu-en.md).
 
 Vulkan anuncia almacenamiento de 8 bits e int8 (emulados en el Adreno 660), lo que Geekbench 7 exige para listar
-una GPU. La prueba de GPU de Geekbench aún no se ha ejecutado: [benchmarks](../../research/benchmarks.md).
+una GPU. Geekbench 7 lista la GPU y completa su prueba de GPU (Vulkan), salvo una carga que necesita un búfer mayor de lo que admite
+el driver: [benchmarks](../../research/benchmarks.md).
 
 ## Táctil
 

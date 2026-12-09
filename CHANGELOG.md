@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-09
+
+- Vulkan: the Geekbench 7 GPU benchmark now runs: score 1439, up from 350-362.
+  - Turnip turned submits the q2q KMD refuses (more than 512 command buffers or 4096 buffers) into "device lost". It now
+    splits them, in order, within those limits.
+  - It also reports the KMD's real memory limits: 256 MiB per allocation and a 2 GiB heap.
+  - One workload still needs a 547 MiB buffer, over the KMD's per-buffer limit.
+  - No regression in zink, DXVK or vkd3d-proton (same-boot A/B).
+  - `gpu/mesa/q2q-turnip-kmd-limits.patch`.
+- CPU: the firmware runs the A55, A78 and X1 clusters at or near their maximum clock. The 1498 MHz Windows shows is the
+  boot value. Putting the X1 in its own MADT efficiency class makes Windows schedule single threads on it.
+  - Geekbench 7 single-core 980 vs 844 (multi 2917 vs 2844) in one cold pair.
+  - Not the default yet. Notes in `research/benchmarks.md`.
+
 ## 2026-12-08
 
 - Mobile data now works with the physical SIM in either slot. The Qualcomm MBIM filter picks the subscription on its own,
