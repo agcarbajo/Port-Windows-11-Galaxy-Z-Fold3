@@ -2,6 +2,16 @@
 
 ## 2026-12-09
 
+- Mobile data recovers on its own after a modem failure. The modem sometimes stops about 10 s after it starts (seen twice
+  this week, with and without the eSIM enabled). Before, the data service then left every later boot without data until the
+  UEFI marker was re-armed by hand from TWRP. Now the marker stays armed, and the next boot simply tries again (up to 3 failed
+  boots in a row). Tested on the phone: a failed boot was followed by a boot with data.
+  - The data service also skips two full device enumerations at boot; the gain is small (about 1.5 s). Most of the time
+    before the modem starts goes to WMI queries while the system is busy booting. That is the next thing to cut.
+- WOA Helper 0.4.0: the "Quickboot to Windows" button writes the new daily UEFI (875f923f, which adds the Cortex-X1 core
+  class).
+- eSIM: Windows still does not see it. The standard QMI slot switch (logical 2 to physical 3) has no effect under Windows and
+  later made the driver report the slot-1 SIM as missing, so it is not used. Samsung's own switch command is the next lead.
 - Vulkan: the Geekbench 7 GPU benchmark now runs: score 1439, up from 350-362.
   - Turnip turned submits the q2q KMD refuses (more than 512 command buffers or 4096 buffers) into "device lost". It now
     splits them, in order, within those limits.

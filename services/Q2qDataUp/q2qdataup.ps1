@@ -126,7 +126,23 @@ try {
 # start so far came from the LocalSystem trial hook (normal priorities: all trials and persist boot 1); from the task 1 of 8 boots
 # was good, the rest failed at AMSS +4 s with fs_rmts_pm.c:1254. The process is put back to normal priorities here, before any
 # child is started (children inherit I/O and memory priority; a normal parent gives a normal class). Before/after values logged.
-Add-Type -TypeDefinition @"
+# ---- fast1 (2026-11-29): compiled helper types cached as DLLs in <Root>\cache (name + SHA-256 of the source text); a
+# compile on every boot cost several seconds before the modem start. Any cache problem falls back to the in-memory compile. ----
+function Q2qAddType($name, $text) {
+    try {
+        $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-', '').Substring(0, 16)
+        $dir = Join-Path $Root 'cache'; $dll = Join-Path $dir "$name-$h.dll"
+        if (-not (Test-Path -LiteralPath $dll)) {
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $tmp = Join-Path $dir "$name-$h-new.dll"; Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
+            Add-Type -TypeDefinition $text -OutputAssembly $tmp -OutputType Library -ErrorAction Stop
+            Move-Item -LiteralPath $tmp -Destination $dll -Force
+        }
+        Add-Type -Path $dll -ErrorAction Stop; return
+    } catch { Note ("type cache ${name}: " + $_.Exception.Message + ' (compiled in memory instead)') }
+    Add-Type -TypeDefinition $text
+}
+Q2qAddType 'prio' @"
 using System;
 using System.Runtime.InteropServices;
 public static class Q2qPrio {
@@ -212,7 +228,7 @@ if (-not $switchReq -and (Test-Path -LiteralPath $armedTxt) -and -not ($FromInst
     if ($an -like 'dataup-observe*') { Note "observe-only hook $an armed in this boot: not a modem writer, bring-up continues" }
     elseif (-not (Test-Path -LiteralPath $sj) -or ((Get-Item -LiteralPath $sj).LastWriteTime -gt $bootTime)) { Stop-Up "trial hook $an armed or running in this boot" }
 }
-Add-Type -TypeDefinition @'
+Q2qAddType 'du' @'
 using System;
 using System.Runtime.InteropServices;
 public static class Q2qDu {
@@ -289,10 +305,10 @@ if (-not $tb -or $tb.GetValue('NumSmp2pInterrupts') -ne 4 -or -not $e3 -or ('{0}
 $gFile = Q2qImageFile ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\qcGLINK' -ErrorAction SilentlyContinue).ImagePath)   # port1
 $gw = [Diagnostics.Stopwatch]::StartNew()
 do { $gDrv = Get-CimInstance Win32_SystemDriver -Filter "Name='qcGLINK'" -ErrorAction SilentlyContinue; if ($gDrv.State) { break }; Start-Sleep -Seconds 2 } while ($gw.Elapsed.TotalSeconds -lt 40)
-$gDev = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'ACPI\QCOM1A84*' })
+$gDev = @(Get-PnpDevice -PresentOnly -InstanceId 'ACPI\QCOM1A84*' -ErrorAction SilentlyContinue)   # fast1: filtered query
 $gHash = if ($gFile -and (Test-Path -LiteralPath $gFile)) { (Get-FileHash -LiteralPath $gFile -Algorithm SHA256).Hash } else { 'missing' }
 if ($gHash -ne '5D5F242BE955EB6220F629ECFF9E0092D433D3A28349592E3C83EEEE3CC02E3F' -or $gDrv.State -ne 'Running' -or $gDev.Count -ne 1 -or $gDev[0].Status -ne 'OK') { Stop-Up 'patched qcglink not running' }
-$amss = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'ACPI\QCOM1A1C*' })
+$amss = @(Get-PnpDevice -PresentOnly -InstanceId 'ACPI\QCOM1A1C*' -ErrorAction SilentlyContinue)   # fast1: filtered query
 if ($amss.Count -ne 1) { Stop-Up "AMSS instances=$($amss.Count)" }
 $id = $amss[0].InstanceId
 $hw = @((Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_HardwareIds).Data) -join ','
@@ -309,7 +325,9 @@ $store = Q2qRfsStore $rfsFile   # port1: the folder of the running driver, not a
 $rfsHash = if ($rfsFile -and (Test-Path -LiteralPath $rfsFile)) { (Get-FileHash -LiteralPath $rfsFile -Algorithm SHA256).Hash } else { 'missing' }
 if ((Get-Service Q2QRFSFILE -ErrorAction SilentlyContinue).Status -ne 'Running' -or $rfsHash -ne '273162B1C3F7DD4E04E8BA61EB9D9B763579C2C7C1AF69A338C457F326A83823' -or -not $store) { Stop-Up 'buffered RFS 273162B1 not running from its store folder' }
 $stockStart = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\QCREMOTEFS' -ErrorAction SilentlyContinue).Start
-$stockDev = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'ACPI\QCOM1A15*' -or $_.InstanceId -like 'ACPI\VEN_QCOM&DEV_1A15*' }).Count
+# 2026-12-09 fast3 (cel, boot latency): the two unfiltered Get-PnpDevice enumerations (all devices through CIM, ~5-7 s each
+# while WMI is busy at boot) become InstanceId-filtered queries, as fast1 did for the others; same devices, same counts.
+$stockDev = @(Get-PnpDevice -InstanceId 'ACPI\QCOM1A15*' -ErrorAction SilentlyContinue).Count + @(Get-PnpDevice -InstanceId 'ACPI\VEN_QCOM&DEV_1A15*' -ErrorAction SilentlyContinue).Count
 if (-not (Q2qStockRfsIdle (Get-Service QCREMOTEFS -ErrorAction SilentlyContinue).Status $stockStart $stockDev)) { Stop-Up 'stock RFS could run' }
 foreach ($n in @{ 'bootmodem_fs1' = 3145728; 'bootmodem_fs2' = 3145728; 'bootmodem_fsg' = 3145728; 'bootmodem_fsc' = 131072 }.GetEnumerator()) {
     $i = Get-Item -LiteralPath (Join-Path $store $n.Key) -ErrorAction SilentlyContinue
@@ -348,7 +366,7 @@ if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\qcmpss\Parameters
 $pcv = ($hklm.OpenSubKey('SYSTEM\CurrentControlSet\Services\Q2QIPA\Parameters')).GetValue('PipeCfg')
 if ((-join ($pcv | ForEach-Object { $_.ToString('x2') })) -ne '0500000600010e01050c0103') { Stop-Up 'PipeCfg is not the v4.9 value' }
 if ([int]($hklm.OpenSubKey('SYSTEM\CurrentControlSet\Services\Q2QIPA\Parameters')).GetValue('disablePowerCollapse', 0) -ne 1) { Stop-Up 'disablePowerCollapse is not 1' }
-$depDev = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'ACPI\Q2QD1A20*' })
+$depDev = @(Get-PnpDevice -PresentOnly -InstanceId 'ACPI\Q2QD1A20*' -ErrorAction SilentlyContinue)   # fast1: filtered query
 if ($depDev.Count -ne 1 -or $depDev[0].Status -ne 'OK' -or (Get-PnpDeviceProperty -InstanceId $depDev[0].InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data -ne 'qcmpss') { Stop-Up 'dependency node not started on qcmpss' }
 $rmt = Join-Path $Root 'q2qrmtassign.sys'; $loadExe = Join-Path $Root 'q2qload.exe'
 if ((Get-FileHash -LiteralPath $rmt -Algorithm SHA256).Hash -ne 'EB6160AC2191989A5317238E43691C1DBE4B094D51E13A9CC1A4EA35C40D78C5') { Stop-Up 'rmtfs assign driver hash' }
@@ -369,7 +387,7 @@ foreach ($n in 'fs1', 'fs2', 'fsg', 'fsc') {
 }
 Note 'EFS copies restored from the Android-written golden set (4 files, hashes verified)'
 # ---- 3. IPA: held disabled at boot; the store copy is the installed qcipa; enable and check ----
-$ipa = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'ACPI\Q2QI1A6A*' })
+$ipa = @(Get-PnpDevice -InstanceId 'ACPI\Q2QI1A6A*' -ErrorAction SilentlyContinue)   # fast3: filtered query
 if ($ipa.Count -ne 1) { Stop-Up "IPA instances=$($ipa.Count)" }
 $script:ipaId = $ipa[0].InstanceId
 function IpaCode { (Get-PnpDeviceProperty -InstanceId $script:ipaId -KeyName DEVPKEY_Device_ProblemCode -ErrorAction SilentlyContinue).Data }
@@ -409,14 +427,14 @@ $script:ipaEnabled = $true
 $null = & pnputil.exe /enable-device "$($script:ipaId)" 2>&1
 IpaDisableKeep   # switcharm (d): at once, not 12 s later (a restart or a switch in between left the node enabled for ever)
 $ti = [Diagnostics.Stopwatch]::StartNew(); $ipaOk = $true
-foreach ($mark in 1, 2, 4, 8, 12) {
+foreach ($mark in 1, 2, 4) {   # fast1: was 1, 2, 4, 8, 12 (63 of 63 logged runs were OK at +4 and stayed OK to +12); watched on during the AMSS watch
     while ($ti.Elapsed.TotalSeconds -lt $mark) { Start-Sleep -Milliseconds 200 }
     IpaDisableKeep -Quiet   # logs only if the bit was found clear again
     $c = IpaCode; $st = (Get-Service Q2QIPA -ErrorAction SilentlyContinue).Status
     if ($mark -ge 4 -and ($c -ne 0 -or "$st" -ne 'Running')) { $ipaOk = $false }
 }
 if (-not $ipaOk) { $null = & pnputil.exe /disable-device "$($script:ipaId)" 2>&1; Stop-Up "IPA not OK (problem $c, service $st); disabled again" }
-Note 'IPA OK (problem 0, Q2QIPA Running from +4 to +12 s)'
+Note 'IPA OK (problem 0, Q2QIPA Running at +4 s; fast1)'
 IpaDisableKeep
 # (rearm1 (a) early re-arm: moved to step 1b by switcharm)
 # ---- 4. rmtfs window shared with MSS for this boot ----
@@ -489,10 +507,25 @@ foreach ($mark in 2, 5, 10, 15, 20, 30, 40, 50, 60) {
     while ($t0.Elapsed.TotalSeconds -lt $mark) { Start-Sleep -Milliseconds 250 }
     $c = (Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_ProblemCode -ErrorAction SilentlyContinue).Data; $last = $c
     if ($mark -ge 5 -and $c -ne 0) { $ok = $false; Note "AMSS problem $c at +$mark s"; break }
+    if ($mark -le 10 -and -not $script:ipaLate) { $ic = IpaCode; if ($ic -ne 0) { $script:ipaLate = $true; Note "IPA problem $ic at AMSS +$mark s (fast1: the +8/+12 s IPA checks moved here, journal only)" } }
 }
 $lx = $lp.WaitForExit(30000); if (-not $lx) { try { $lp.Kill() } catch { } }
 foreach ($l in @(Get-Content -LiteralPath $loadLog -ErrorAction SilentlyContinue | Where-Object { $_ -match 'stop|exit|error' })) { Note ('load: ' + $l) }
-if (-not $ok) { Stop-Up "modem failed (problem $last): left down, no retry, marker NOT re-armed (next boots stay plain)" }
+# 2026-12-09 fast2 (cel; esim1 2026-12-09: one AMSS problem 43 at +10 s left every later boot without data until the marker was
+# re-armed by hand from TWRP): ONE variable, the marker after a MODEM failure. The marker is kept armed for the next boot, which
+# simply tries again, up to 3 failed boots in a row (state\amssfail.txt, cleared by a run that ends ok); from the 4th the old
+# fail-safe applies (marker removed, next boots plain). Nothing else changes: the modem is still not restarted in this boot.
+if (-not $ok) {
+    $ff = Join-Path $Root 'state\amssfail.txt'; $nf = 0
+    try { $nf = [int]("$(Get-Content -LiteralPath $ff -Raw -ErrorAction SilentlyContinue)".Trim()) } catch { $nf = 0 }
+    $nf++; try { Set-Content -LiteralPath $ff -Value $nf } catch { }
+    if ($nf -le 3) {
+        $script:earlyArmed = $false
+        Note ("modem failed (problem $last), failed boot $nf/3 in a row: next-boot marker kept armed=" + (MarkerArm))
+        Stop-Up "modem failed (problem $last): left down in this boot, the next boot retries ($nf/3)"
+    }
+    Stop-Up "modem failed (problem $last) $nf boots in a row: left down, marker NOT re-armed (next boots stay plain)"
+}
 Note 'AMSS OK for 60 s'
 # ---- 8. re-arm the one-shot UEFI marker for the next boot (only after a good bring-up) ----
 try {
@@ -504,6 +537,7 @@ try {
 $script:earlyArmed = $false
 Remove-Item -LiteralPath (Join-Path $Root 'state\open.txt') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path $Root 'state\recover.txt') -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $Root 'state\amssfail.txt') -Force -ErrorAction SilentlyContinue
 Set-Content -LiteralPath (Join-Path $Root 'state\last-result.txt') -Value ("$(Get-Date -Format o) ok")
 Note 'done'
 exit 0
@@ -511,8 +545,8 @@ exit 0
 # SIG # Begin signature block
 # MIIHVwYJKoZIhvcNAQcCoIIHSDCCB0QCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCARFB+08ELCuj1C
-# M3IWP9rJxpJseXrwUFR7fxU9AVRt5KCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDFBXMwTUvAwsCp
+# EWJO4rewjZiUHORBRdzKjewPC/kXWqCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
 # rUbzsct30wuEMA0GCSqGSIb3DQEBCwUAMDExLzAtBgNVBAMMJlEycVNpZ25pbmdQ
 # cm9iZS0yMDI2MTAxM1QxNzM3NDkwMDIzOTFaMB4XDTI2MTAxMjE0MzAwMloXDTI3
 # MTAxMzE1NDE1MVowMTEvMC0GA1UEAwwmUTJxU2lnbmluZ1Byb2JlLTIwMjYxMDEz
@@ -539,14 +573,14 @@ exit 0
 # MTNUMTczNzQ5MDAyMzkxWgIQF6pvE2l13q1G87HLd9MLhDANBglghkgBZQMEAgEF
 # AKCBhDAYBgorBgEEAYI3AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgor
 # BgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3
-# DQEJBDEiBCCN3LY/JgA4TSLlvQCy61SSAeWiDAPNhREP4ct4uXSW/jANBgkqhkiG
-# 9w0BAQEFAASCAYCg9TSQlUs8yCY0cq0CLOQimgB8UUcGCYbKg7F+F/8mD7dGBlhY
-# a+tdYgcruUQQ5ivANMVTcmTvl/zTNFG0ItGC4dRS2bCclKxb/OKdbyKP1Wdsens6
-# 1TR6WaMJiW0Mqja+51bGoVA5Hy2bASrR5BUBM8g9R2bWF6dVQMTL/TEz1MvJAMYi
-# RU17lI1ueAqCICx0BqiP+xWJkRiYQZEchsbYygwO/C8nfbtZDDTbUV2ktsTlhLLu
-# w/dA2V0sz+74UzadqExgJpyyS+M0UIYWEdwWkndGKaOWq3/fZZHHy2tXOzmQiJ83
-# l+VOZ4nzzZV6Uf9kG16aZF5QhCN0ZihoL5mQB4OtprQGlZY0QdLnmnIbRRbhZYti
-# ho+njtBiVzBFcBCk3MYbZEqxIbU+iOPxRJdAkqK46fhRs5CaGGb9QTHZyECkEblA
-# 1tMQ5nIqacha2TogNVQkGXjKpE/JCdfBoHxaPLrQdE7q29GcTOnq5ak9PcXqEt22
-# Uz9ylFaBCToaUNs=
+# DQEJBDEiBCD4FNHQCNrMjv7v/iK3SQnh9qp4C+tVZhSTHUFrE7TPYDANBgkqhkiG
+# 9w0BAQEFAASCAYCmRInsFUi6RdezMeUynS4O3VW1sMpYZdoF9BU8of+pGL9LZ3y9
+# R+3HvqYfLiQlecQSZMSbiY/T5Ivyf+hcT/uXGhnnsJ24mt9lN8LRba4ev7F5T6/9
+# Ed5m15qkMGXyASoemrKT0/Cwb6btEcIQ5RJN+COShoILHGrc5qERZFQZeNeRmGMP
+# 8WusSL6uRhEgRN3w34EWKbKNhI3QsuLtnGNyS1YF2kWZLxBlmvqliZmB0PSYh0hJ
+# xh44mWIrnzjNR5ncoKwOBTuJoFbpeod7/XYlNjvqMv21ZrMhkDH0OUs/bSoXHjzY
+# C+AfrWKEmyIsaGbw9b6MIlg0OKLpUQWsnpxOS7A6gkGTykrNwLCJwjDbfMdyKdzM
+# hvyNWjhhW3ITXcXiq9y6oIm8aYTwsgtCrsoI4oeReYZNRvDEf/7e9zQP8TJ5mFYA
+# VAuyVFwLBXogntu9VNOukmJ8HVxrbI0p14OSEgT2y0sPu2uQ5aVl2c/kElZJZREa
+# UKJUnpSyeK3LOy4=
 # SIG # End signature block

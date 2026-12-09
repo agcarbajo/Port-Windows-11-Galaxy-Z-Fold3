@@ -66,7 +66,7 @@ public class MainActivity extends Activity {
         addAction(root, "Copia del boot Android", v -> confirm(
                 "Copiar el boot actual (Android) a /sdcard/WOAHelperQ2Q/backups?", () -> run("backup")));
         addAction(root, "Quickboot a Windows (diario: datos + sensores)", v -> confirm(
-                "Se hara copia del boot actual, se escribira la UEFI diaria tz1 43c95c66 (datos, sensores, video USB-C, zonas termicas) "
+                "Se hara copia del boot actual, se escribira la UEFI diaria pc1 875f923f (datos, sensores, video USB-C, zonas termicas, microfono) "
                         + "en boot (con verificacion del hash) y se reiniciara a Windows.",
                 () -> run("quickboot-pinned", "daily", "--reboot")));
         addAction(root, "Quickboot a Windows (reserva EU3e, sin datos ni sensores)", v -> confirm(
