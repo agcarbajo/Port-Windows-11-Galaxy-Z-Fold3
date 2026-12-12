@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-12
+
+- Fingerprint: the encryption credential the trusted app needs is now restored under Windows (tested on the phone without a
+  finger; the sensor itself is not part of this step). This needed the K250A secure element, the SPU (Secure Processing
+  Unit) and keymaster's StrongBox, all from Windows:
+  - new drivers `drivers/src/q2qese` (secure element I2C) and `drivers/src/q2qspss` (SPU link, secure NVM, SPL listener),
+    both GPL-2.0;
+  - UEFI drivers `Q2qL3cVoteDxe` and `Q2qSpssPilDxe` and the table `SSDT-Q2QESE`, used only by trial images;
+  - `q2q_fptest` gains `hvrestore` and `kminit`.
+  - Details: `research/fingerprint.md`. Enrollment with a finger is the next test.
+
 ## 2026-12-09
 
 - eSIM: the eUICC now answers under Windows. The daily UEFI is now pc2 (7215f0ef): pc1 plus only this change, checked on two

@@ -80,6 +80,10 @@ Only RELEASE is built: a DEBUG build leaves no room in FVMAIN for the extra tabl
 | `Q2QL1W` | PEP device list (UFS0, IPA, USB0); USB0 votes LDO1_B for the USB-C DisplayPort PHY |
 | `Q2QTZ` | Thermal zones (read only): CPU little / big cores, GPU, NPU, memory, modem, cameras, video and always-on block, from the TSENS sensors; no trip points |
 
+Fingerprint trial images (not the daily image) add `SSDT-Q2QESE` (K250A secure element on `\_SB.I2C9`),
+`drivers/Q2qL3cVoteDxe` (1.8 V for the secure element) and `drivers/Q2qSpssPilDxe` (boots the SPU and reserves its GLINK edge
+for `drivers/src/q2qspss`).
+
 `build.py` reproduces the image of the release: every module is identical except `SmBiosTableDxe`, which
 carries the build date. `Q2QTZ` (2026-12-06) is newer than the published release image.
 

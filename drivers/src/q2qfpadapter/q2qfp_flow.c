@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * q2qfp_flow 0.2.3 (2026-12-09): TA bio index 1..4 (fpg9: index 0 -> 0x33 at 100 %, no template).
  * q2qfp_flow 0.2.0 (2026-12-08): the Android HAL session around enroll and identify is now reproduced (see below).
  * q2qfp_flow 0.1.0 (2026-12-07): TA command sequence behind the WinBio adapters, modelled on the Android HAL loop
  * (libbauthserver check_opcode, observed in the binary): every *_do call returns an opcode telling the host what to do
@@ -42,6 +43,7 @@
 #define DIR L"C:\\ProgramData\\q2qfp"
 #define OP_WAIT_IRQ 4
 #define MAX_FINGERS 10
+#define TA_MAX_FINGERS 4      /* securefp keeps bio indexes 1..4 */
 #define USERID "0"
 #define STOREPATH "/data/vendor/biometrics/fp/User_0"
 #define TEMPL_MAX 0x96000
@@ -316,11 +318,13 @@ static ULONG NextIndex(VOID)
     ULONG idx;
     ReadAll(L"map.bin", (BYTE *)m, sizeof(m), &len);
     n = len / sizeof(MAP_ENTRY);
-    for (idx = 0; idx < MAX_FINGERS; idx++) {
+    /* TA bio_idx (enroll_init +0x10c -> ctx+0x198) must be 1..4: encode_each_templ_ver3 answers 0x33 ("bioIndex is invalid")
+     * at 100 % otherwise (fpg9, index 0). Map entries without a template (2026-12-07, index 0) are never reused. */
+    for (idx = 1; idx <= TA_MAX_FINGERS; idx++) {
         for (i = 0; i < n && m[i].Index != (LONG)idx; i++) { }
         if (i == n) return idx;
     }
-    return 0;
+    return TA_MAX_FINGERS;
 }
 
 HRESULT FlowEnrollBegin(VOID)

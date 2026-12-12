@@ -28,4 +28,9 @@ yet with a finger in this version: enrollment to 100 % with a template, identifi
 - `q2q_fptest.c`: bench client of the TA (type check, prepare, enroll/identify probes, raw commands; `getk` key chain,
   `gk` Gatekeeper token without a finger, `full` enroll + identify with the finger).
 - `q2q_wbtest.c`: WinBio client check (unit list, identify with a timeout).
+- `q2qfp_ese.c`: client of the K250A secure element through `q2qese.sys` (ISO 7816-3 T=1, `SECURE_NVM` applet, challenge and
+  authenticated GET). `q2q_fptest hvrestore` restores the HwVault credentials 0, 1 and 11 from it (HwVault 0x2714 signs the
+  request, 0x2715 verifies and caches), as One UI does at boot.
+- `q2q_fptest kminit`: keymaster64 start-up (0x200, 0x207, 0x20d DMA bind, 0x215, 0x3121, 0x2116 CONFIGURE), needed before
+  credential 11 can be unwrapped through the SPU.
 - The TA image is OEM firmware. It is not part of this repository; take it from your own device's firmware.

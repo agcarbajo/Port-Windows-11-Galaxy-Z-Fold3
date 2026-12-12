@@ -150,3 +150,25 @@ request layouts, and never identifies without a session key and a stored templat
 
 Next, needs a finger: enrollment to 100 % with a template, identification with the same and with another finger, then
 Windows Hello.
+
+## 2026-12-12: the encryption credential is restored under Windows (tested on the phone, no finger)
+
+`securefp` derives its template key through Samsung's TA `hwvault`, which needs three credentials in its cache. One UI
+restores them at boot from the K250A secure element; credential 11 is wrapped by keymaster64's StrongBox, i.e. by the SPU.
+Under Windows `securefp` answered 0x48 (credential missing). The order that works is the one of the Ubuntu port of the
+Galaxy Tab S9 Ultra:
+
+1. **Secure element** (`drivers/src/q2qese`, `q2qfp_ese.c`, `SSDT-Q2QESE`, `Q2qL3cVoteDxe`): the K250A answers once its
+   1.8 V supply (pm8350c L3) is voted and its I2C controller is named `\_SB.I2C9`. Credentials 0 and 1 restore with only this.
+2. **SPU** (`uefi/drivers/Q2qSpssPilDxe`, `drivers/src/q2qspss`): the UEFI boots it; the Windows driver runs GLINK and serves
+   its secure NVM from its own files. The SP apps are inside the SPU firmware on SM8350 (loading them again is refused).
+3. **SPL listener `0xB000`**: the SPU-backed TrustZone code waits for the SPU interrupt through this listener. Qualcomm's TrEE
+   driver registers it for a TrEE OS service device that `q2qspss` creates; each `0x777` request is answered when the real
+   IPCC interrupt (client 16, signal 1) arrives.
+4. **keymaster64 start-up** (`q2q_fptest kminit`): `0x200`, `0x207`, `0x20d` (binds a 20 KiB buffer assigned to the SPU and
+   TrustZone, never released), `0x215`, `0x3121`, `0x2116`.
+5. `q2q_fptest hvrestore`: credentials 0, 1 and 11.
+
+Results: without the SPU, credential 11 fails with `strongbox_unwrap -10007`; with the keymaster start-up but no listener,
+`-2`; with all of it, `set_cached_cred id=11 ret=0`, about 28 listener requests answered with real interrupts, and the
+`securefp` probe passes the key derivation that used to stop at 0x48. Next: enrollment and identification with a finger.

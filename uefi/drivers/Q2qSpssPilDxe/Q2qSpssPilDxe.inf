@@ -1,0 +1,39 @@
+## @file
+#  q2q SPU bring-up probe (one-shot, \q2q\spss-pil.once): vreg.sp/gpio.sp XOB votes, PILDxe ProcessPilImage(L"SPSS"),
+#  GLINK SPSS edge (SMEM 478, 0x1885008/0x1885010, IPCC 16:0) and the channel names the SPU announces. 2026-12-09.
+#  SPDX-License-Identifier: GPL-2.0-only
+##
+
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = Q2qSpssPilDxe
+  FILE_GUID      = 4da0a879-e4e6-4ded-a2d9-5e0bb1404153
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = Q2qSpssPilEntry
+
+[Sources]
+  Q2qSpssPilDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  IoLib
+  BaseLib
+  BaseMemoryLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  DxeServicesTableLib
+
+[Protocols]
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiBlockIoProtocolGuid
+
+[BuildOptions]
+  # sp4 (2026-12-09): the UEFI boots the SPU and allocates SMEM 478 only; sp3c was built without this flag
+  *_*_*_CC_FLAGS = -DQ2Q_SP4_NO_GREET
+
+[Depex]
+  gEfiVariableArchProtocolGuid AND gEfiVariableWriteArchProtocolGuid

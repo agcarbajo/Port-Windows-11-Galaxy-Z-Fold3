@@ -1,0 +1,31 @@
+## @file
+#  q2q pm8350c LDO3 (K250A 1.8 V supply) RPMh VRM vote, voltage + mode only, 2026-12-09, fingerprint eSE (clone of Q2qHk0VoteDxe).
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = Q2qL3cSetDxe
+  FILE_GUID      = 4c27e5d1-9a63-4f08-b1e2-7d5a30c96e14
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = Q2qL3cVoteEntry
+
+[Sources]
+  Q2qL3cVoteDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  IoLib
+  BaseMemoryLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+
+[BuildOptions]
+  *_*_*_CC_FLAGS = -DQ2Q_L3C_ENABLE=0
+
+[Depex]
+  gEfiVariableArchProtocolGuid AND gEfiVariableWriteArchProtocolGuid

@@ -12,6 +12,8 @@ Driver set for Windows 11 ARM64 on the Galaxy Z Fold3 (`q2q`, SM-F926B).
 | `src/q2qa660` | Adreno 660 / display kernel driver (WDDM): GPU, inner and cover panels, USB-C DisplayPort |
 | `src/q2q_stm_spi` | Touch driver source: inner panel (SPI) and cover panel (I2C) builds, INFs in `inf/` |
 | `src/q2qbatt` | Battery and USB-C driver: fuel gauge, VBUS, USB-PD / DisplayPort alt mode |
+| `src/q2qspss` | SPU link (GLINK), secure NVM server and SPL listener for the fingerprint path (trial driver) |
+| `src/q2qese` | Raw I2C driver of the K250A secure element |
 | `src/q2qfold` | Fold agent: switches the panels when folding / unfolding |
 | `src/q2qload`, `src/q2qrmtassign`, `src/q2qsubl9` | Helpers of the mobile data and sensor services |
 | `inf/` | INFs of the q2q packages for the modem / IPA path (`q2qipa`, `q2qrfsfile`, `q2qmssdep`) |

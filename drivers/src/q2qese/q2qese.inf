@@ -1,0 +1,60 @@
+; q2qese.inf - raw I2C access to the K250A embedded secure element of SM-F926B (q2q). Device: ACPI\Q2QE0250 (SSDT Q2QESE,
+; I2cSerialBusV2 0x23 on \_SB.IC09 = QUP_1_SE_0). Bytes only; T=1 and APDUs in the user-mode client. Admin/SYSTEM access.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = q2qese.cat
+DriverVer   = 12/09/2026,0.1.1.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+q2qese.sys = 1
+
+[Manufacturer]
+%ProviderName% = Q2Q, NTARM64.10.0...16299
+
+[Q2Q.NTARM64.10.0...16299]
+%DeviceDesc% = Q2qEse_Inst, ACPI\Q2QE0250
+
+[Q2qEse_Inst.NT]
+CopyFiles = Q2qEse_Files
+
+[Q2qEse_Files]
+q2qese.sys
+
+[Q2qEse_Inst.NT.HW]
+AddReg = Q2qEse_HW_AddReg
+
+[Q2qEse_HW_AddReg]
+HKR,, Security,, "D:P(A;;GA;;;BA)(A;;GA;;;SY)"
+
+[Q2qEse_Inst.NT.Services]
+AddService = q2qese, 0x00000002, Q2qEse_Service
+
+[Q2qEse_Service]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\q2qese.sys
+
+[Q2qEse_Inst.NT.Wdf]
+KmdfService = q2qese, Q2qEse_WdfSect
+
+[Q2qEse_WdfSect]
+KmdfLibraryVersion = 1.15
+
+[Strings]
+ProviderName = "q2q WOA project"
+DiskName     = "q2q eSE driver"
+DeviceDesc   = "q2q K250A secure element (raw I2C)"
+ServiceDesc  = "q2q K250A raw I2C"
