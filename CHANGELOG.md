@@ -16,6 +16,15 @@
   trusted apps come from the user's own firmware.
 - Windows lists the fingerprint reader and Settings shows the Windows Hello fingerprint entry. Like the PIN entry, it reports
   "This option is currently unavailable" on this phone, which has no TPM. Being investigated.
+- Mobile data: choosing "SIM 2" in Settings with slot 2 empty, then "SIM 1" again, left the phone without mobile service until
+  a reboot. The Qualcomm filter mapped the modem's line 1 to the empty slot and, on the way back, did not switch it back nor
+  tell Windows. The daily filter (prov13g) now refuses that switch when slot 2 has no card: SIM 1 keeps working (checked on
+  the phone with the switch made from netsh and from Settings, data answering before and after). With a card in slot 2 the
+  switch works as before.
+- eSIM, trial filter only: with the eUICC switched to the second SIM line, Settings > Network & internet > Mobile network
+  shows "Connect with eSIM" and the eSIM profiles page (the existing profile is listed; add profile, EID and SM-DP address
+  are shown). Windows talks to the eUICC over the MBIM UICC commands without errors. Selecting the eSIM from Settings
+  without commands, and data on an eSIM profile, are next; the daily filter does not include this yet.
 
 ## 2026-12-12
 
