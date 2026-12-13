@@ -190,7 +190,7 @@ which the Qualcomm filter (QBI) turns into UIM `SWITCH_SLOT` (0x46) {logical 1, 
   - With the earlier variant, Settings showed "Connect with eSIM" and the eSIM profiles page (add profile, profile list, EID,
     SM-DP address).
   - Android afterwards is unchanged: SIM 1 with data, the eSIM profile disabled.
-  - The Settings page with this filter and data on an eSIM profile are still to be checked; the daily filter does not include it
-    yet.
+  - With prov22d, choosing SIM 2 in Settings' own selector shows the eSIM profiles page; it is the daily filter since
+    2026-12-13. Data on an eSIM profile is still to be checked.
 - The builders patch the Qualcomm filter binary from the user's own BSP. They need the private helper module
   `build_q2qmbbfilter_prov.py` (assembler, disassembler and the earlier patch offsets), which is not published.

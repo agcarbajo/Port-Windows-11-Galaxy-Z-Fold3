@@ -13,6 +13,14 @@
 
 ## 2026-12-13
 
+- eSIM in the daily: the daily filter is now prov22d. With slot 2 empty, choosing "SIM 2" in Settings > Network & internet >
+  Mobile network switches the modem to the eUICC, and Settings shows "Connect with eSIM" and the eSIM profiles page (add
+  profile, profile list, EID, SM-DP address). Choosing "SIM 1" brings mobile data back, with no reboot or service restart.
+  Checked on the phone from Settings itself, and on a normal daily boot (data from boot, sensors unchanged); Android sees no
+  change afterwards. Known limits:
+  - with a physical SIM in slot 2, "SIM 2" uses Qualcomm's own switch, not tested (no second SIM here);
+  - mobile data on an enabled eSIM profile has not been tested under Windows yet;
+  - the choice is not kept across reboots: Windows starts on SIM 1.
 - eSIM: real slot switch working in trials (not in the daily filter yet). Choosing "SIM 2" in Settings with slot 2 empty moves the
   eUICC onto the second line with Android's power-down / switch / power-up sequence. Windows then reports "no eSIM profile" and
   probes the eUICC by itself; "SIM 1" brings mobile data back, with no service restart. Details in `research/cellular-sim.md`;
