@@ -1,5 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * q2qfp_flow 0.2.3 (2026-12-09): TA bio index 1..4 (fpg9: index 0 -> 0x33 at 100 %, no template).
+ * q2qfp_flow 0.3.3 (2026-12-13, dsi1b): type_check asked again before the first capture when the attach one answered 0.
+ * q2qfp_flow 0.3.2 (2026-12-13, dsi1): the secure start-up never runs inside the WinBio service. In dsi1 the start-up run from
+ * the sensor Attach (keymaster64 0x200/0x207/0x20d, then 0x215) ended every time in a fail-fast of wbiosrvc.dll (0xC0000409 /
+ * 7, 0.7 s after attach; 26 service restarts), while the same code in q2q_fptest cached credential 11 at once. It now runs at
+ * boot in its own process (task \q2q\FpSecure: q2q_fptest secure); the adapter only reads the volatile marker SecureReady
+ * (no TrustZone call) and, before an enroll/identify, waits up to 20 s for it.
+ * q2qfp_flow 0.3.0 (2026-12-12): secure start-up (q2qfp_secure.c) once per boot before the first TA session.
  * q2qfp_flow 0.2.0 (2026-12-08): the Android HAL session around enroll and identify is now reproduced (see below).
  * q2qfp_flow 0.1.0 (2026-12-07): TA command sequence behind the WinBio adapters, modelled on the Android HAL loop
  * (libbauthserver check_opcode, observed in the binary): every *_do call returns an opcode telling the host what to do
@@ -10,7 +17,8 @@
  * guesses below can be checked against a real session:
  *   enroll_do  rsp: [0] opcode, [4] status, [0x10] percentage, [0x14] enrolled count, [0x18] total count,
  *              [0x1c..] template data, length @0xa0020;
- *   identify_do rsp: [0] opcode, [4] status, [0x14] matched score, [0x18] matched biometric index.
+ *   identify_do rsp: [0] opcode, [4] status (0 identified, 0x20 no match, 0x27 bad capture), [0x10] score, [0x14] matched
+ *              biometric index (2026-12-12, RE of the HAL; see FlowIdentify).
  * State kept outside TrustZone in C:\ProgramData\q2qfp: meta.bin (TA metadata from prepare / enroll_final), map.bin
  * (TA index -> Windows identity), templ-<index>.bin, gk_handle.bin (Gatekeeper password handle), adapter.log.
  *
@@ -36,6 +44,7 @@
 #include <stdarg.h>
 #include "q2qfp_ta.h"
 #include "q2qfp_flow.h"
+#include "q2qfp_secure.h"
 #include "q2qfp_key.h"
 #include "q2qfp_gk.h"
 #include "../q2qfp/q2qfp_ioctl.h"
@@ -186,6 +195,10 @@ HRESULT FlowAttach(HANDLE device)
         FlowLog("ta open err %lu if %lu ver %lu.%lu", e, Ta.InterfaceVersion, Ta.Major, Ta.Minor);
         if (e) { hr = HRESULT_FROM_WIN32(e); goto out; }
         Open = TRUE;
+        /* 2026-12-12: keymaster64 start-up + HwVault credentials 0/1/11 from the K250A, once per boot, before any securefp
+         * session (securefp derives its template key through HwVault slot 11; without it enroll ends with 0x48). Needs q2qspss
+         * (SPU, SPL listener, DMA buffer) and q2qese; a failure is logged and the flow goes on (the TA then reports it). */
+        FlowLog("secure start-up at attach: %s (done by the boot task \\q2q\\FpSecure, not in this service)", SecureReady() ? "ready" : "not yet");
         {
             ULONG st = 0, res = 0;
             e = TaTypeCheck(&Ta, 7, &st, &res);
@@ -220,6 +233,23 @@ static HRESULT Session(BOOL hat)
     static BYTE handle[256], token[128];
     DWORD hlen = 0, tlen, r;
     ULONGLONG chal = 0;
+    {
+        DWORD i;
+        for (i = 0; i < 40 && !SecureReady(); i++) Sleep(500);
+        FlowLog("session: secure start-up %s", SecureReady() ? "ready (credential 11 cached in this boot)" : "NOT ready after 20 s (boot task \\q2q\\FpSecure)");
+    }
+    if (!SensorType) {
+        /* 2026-12-13 dsi1b: the type_check at the first attach of the boot answered 0 (12-07 and the q2q_fptest runs: 6; 0 = no
+         * sensor answer, as with LDO16 off): ask again before the first capture */
+        DWORD i, e;
+        ULONG st = 0, res = 0;
+        for (i = 0; i < 5 && !res; i++) {
+            if (i) Sleep(200);
+            e = TaTypeCheck(&Ta, 7, &st, &res);
+            FlowLog("session: type_check again err %lu status 0x%lx result 0x%lx", e, st, res);
+        }
+        if (res) SensorType = res;
+    }
     r = FpKeyChain(&Ta, SensorType, FlowLog);
     FlowLog("session: key chain %lu", r);
     if (r) return WINBIO_E_DEVICE_FAILURE;
@@ -438,10 +468,13 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
     }
     hr = DoLoop(enroll, &op);
     if (SUCCEEDED(hr) && !enroll) {
-        /* HAL BAuth_Identify_Do: return code at +4, result words at +0x10 / +0x14, updated template at +0x38 (len +0x96038).
-         * One template is passed, so a non-zero result with status 0 is a match of IdentifyIndex. */
+        /* 2026-12-12 (RE of libbauthtzcommon BAuth_Identify_Do + libbauthserver FPBAuthService::identify, sp12b on the phone):
+         * response +0 opcode, +4 status (the TA's decision: 0 = identified, 0x20 = no match, 0x27 = unusable capture),
+         * +8 out param (-1 while waiting), +0x10 score, +0x14 MATCHED biometric index (the HAL stores the updated template under
+         * it), updated template at +0x38 (len +0x96038). A match is status 0 AND matched index == the TA index of the template
+         * passed to identify_init; anything else is a reject (security rule: never accept a finger the TA did not match). */
         ULONG st = *(ULONG *)(Rsp + 4), w10 = *(ULONG *)(Rsp + 0x10), w14 = *(ULONG *)(Rsp + 0x14), ul = *(ULONG *)(Rsp + 0x96038);
-        LastMatch = (op == 0 && st == 0 && (w10 || w14) && IdentifyIndex >= 0) ? IdentifyIndex : -1;
+        LastMatch = (op == 0 && st == 0 && IdentifyIndex >= 1 && w14 == (ULONG)IdentifyIndex) ? IdentifyIndex : -1;
         FlowLog("identify result status 0x%lx w10 %lu w14 %lu upd %lu -> match %ld", st, w10, w14, ul, LastMatch);
         if (LastMatch >= 0 && ul && ul <= TEMPL_MAX) {
             WCHAR name[32];

@@ -1,0 +1,84 @@
+{
+ "tas": [
+  {
+   "file": "securefp.lnx",
+   "sha256": "5A79FD362DADECE4915AD2F4176EADB2B72294933DE369DB897403BC9CB68740"
+  },
+  {
+   "file": "hwvault.lnx",
+   "sha256": "4107203C2A36A35CD2EE5461DD3DFC07FC2929BA932957B8A9E71C36A9D3CEC4"
+  },
+  {
+   "file": "authhat.lnx",
+   "sha256": "522A764DB71289D12082A6E3A290E6DB55B02E7E7D36EA8529821148523592F0"
+  },
+  {
+   "file": "skeymast.lnx",
+   "sha256": "C6827CD462B9EC901932940D6241AF79834AD824015B55DA8613231F1571F14E"
+  },
+  {
+   "file": "keymaster64.lookup-only",
+   "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+  }
+ ],
+ "qctree": {
+  "sha256_before": "B7375DF9F6A42B6653643C80359EF5E4B5C334184846D983E06461199FD5BC09",
+  "sha256_after": "A2269E6560DF963F57E3F8B6F5189929CB7173F25907A64E0BCD10BD1555D19F"
+ },
+ "os_dependencies": [
+  "{27447C21-BCC3-4D07-A05B-A3395BB4EEE7}",
+  "{1CFE8948-E8FE-43b4-A5C5-DB9802278947}"
+ ],
+ "services": [
+  {
+   "guid": "{9F09DA80-D70D-439C-AE8B-FAB382562CB9}",
+   "AppName": "securefp",
+   "FileName": "%windir%\\System32\\Q2qFp\\securefp.lnx",
+   "Enabled": 1,
+   "SecureApp": 1,
+   "LoadApp": 1,
+   "MajorVersion": 1,
+   "MinorVersion": 0
+  },
+  {
+   "guid": "{3C8E1F2B-6D4A-4B7E-8E19-2A5F7C0D9B63}",
+   "AppName": "hwvault",
+   "FileName": "%windir%\\System32\\Q2qFp\\hwvault.lnx",
+   "Enabled": 1,
+   "SecureApp": 1,
+   "LoadApp": 1,
+   "MajorVersion": 1,
+   "MinorVersion": 0
+  },
+  {
+   "guid": "{5D1C2E3A-8B47-4F6E-9A21-6C0B3D7E8F41}",
+   "AppName": "authhat",
+   "FileName": "%windir%\\System32\\Q2qFp\\authhat.lnx",
+   "Enabled": 1,
+   "SecureApp": 1,
+   "LoadApp": 1,
+   "MajorVersion": 1,
+   "MinorVersion": 0
+  },
+  {
+   "guid": "{7E2B4C1D-3A58-4D9F-B6E2-0F1A2C3B4D52}",
+   "AppName": "skeymast",
+   "FileName": "%windir%\\System32\\Q2qFp\\skeymast.lnx",
+   "Enabled": 1,
+   "SecureApp": 1,
+   "LoadApp": 1,
+   "MajorVersion": 1,
+   "MinorVersion": 0
+  },
+  {
+   "guid": "{A71C3E52-9B04-4E1D-8C6F-2D5B7E9A1F30}",
+   "AppName": "keymaster64",
+   "FileName": "%windir%\\System32\\Q2qFp\\keymaster64.lookup-only",
+   "Enabled": 1,
+   "SecureApp": 1,
+   "LoadApp": 0,
+   "MajorVersion": 1,
+   "MinorVersion": 0
+  }
+ ]
+}

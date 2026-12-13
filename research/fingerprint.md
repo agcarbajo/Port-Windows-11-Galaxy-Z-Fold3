@@ -172,3 +172,16 @@ Galaxy Tab S9 Ultra:
 Results: without the SPU, credential 11 fails with `strongbox_unwrap -10007`; with the keymaster start-up but no listener,
 `-2`; with all of it, `set_cached_cred id=11 ret=0`, about 28 listener requests answered with real interrupts, and the
 `securefp` probe passes the key derivation that used to stop at 0x48. Next: enrollment and identification with a finger.
+
+## 2026-12-13: the daily boot (tested on the phone, no finger)
+
+- The secure start-up must not run inside the Windows Biometric service: run from the sensor adapter's attach, `wbiosrvc.dll`
+  failed (0xC0000409) 0.7 s after the keymaster buffer bind, 26 times in a row. The same code in its own process works.
+- Daily design: `q2qspss` as `Root\Q2qSpss` publishes a volatile `NvmReady` value when the SPU reaches NVM ready; the boot
+  task `\q2q\FpSecure` (`q2q_fptest secure`) waits for it, runs the start-up once and sets a volatile `SecureReady` marker;
+  the adapter only reads that marker.
+- On two boots in a row with nothing installed: credential 11 restored by the task, the biometric service stable, the reader
+  in the system pool; mobile data, sensors and modem unchanged.
+- Windows Hello: Settings shows the fingerprint entry, but fingerprint, face and PIN all say "This option is currently
+  unavailable". There is no TPM; the biometric service cannot start its Enhanced Sign-in Security component (event 1600, as
+  expected without VBS) and keeps the reader in Basic mode. Next: find why the PIN is unavailable.

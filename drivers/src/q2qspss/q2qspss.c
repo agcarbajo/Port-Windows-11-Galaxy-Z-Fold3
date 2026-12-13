@@ -18,7 +18,7 @@
  *     (lcid = rcid) and two RX intents, RX_INTENT_REQ is granted, CLOSE is acknowledged, every received message is logged and
  *     released with RX_DONE_W_REUSE;
  *   - sp6: serves the secure-NVM protocol of the SPU on every channel named 'sec_nvm_*' (clean-room reimplementation of the
- *     behaviour of Android's sec_nvm daemon as documented in research/fingerprint.md): IsCommit,
+ *     behaviour of Android's sec_nvm daemon as documented in docs/fingerprint-feasibility.md, 2026-12-09 ): IsCommit,
  *     Create/Open partition (A/B segment files + the segments in shared memory), Commit, AsyncCommit, Abort, ScratchBuffer
  *     (database + per-app buffers) and InitDone. The NVM lives ONLY in this driver's own files under
  *     C:\ProgramData\Q2qSecNvm\ (starts empty); Android's spunvm/persist is never read or written. A request it cannot
@@ -38,7 +38,7 @@
 NTSYSAPI NTSTATUS NTAPI ZwFlushBuffersFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock);
 NTSYSAPI NTSTATUS NTAPI ZwDeleteFile(POBJECT_ATTRIBUTES ObjectAttributes);
 
-#define Q2Q_RUN_SECONDS     1500    // sp10: the GLINK/sec_nvm pump must outlive the keymaster/HwVault steps of the kit
+#define Q2Q_RUN_SECONDS     0       // sp13: 0 = until the reboot (PnP root device started at every boot)
 #define SMEM_LO             0x80900000ULL
 #define SMEM_HI             0x80B00000ULL
 #define FIFO                2048
@@ -125,7 +125,12 @@ static const char *Hex(const UCHAR *d, ULONG n)
     return hex;
 }
 
-#ifndef Q2Q_HOST_TEST   // host test (hosttest/): only the pool allocator and the sec_nvm server
+#ifndef Q2Q_HOST_TEST
+static void ArmSpssOnce(void);
+static void PublishNvmReady(void);
+#endif
+
+#ifndef Q2Q_HOST_TEST   // host test (build/q2q-secnvm-re-20261209/hosttest): only the pool allocator and the sec_nvm server
 /* =============================== GLINK =============================== */
 
 static EDGE_CFG *Cfg(void) { return (EDGE_CFG *)Edge; }
@@ -336,7 +341,7 @@ static void PoolInit(void)
     if (!PoolShared) Log("pool: NOT shared with the SPU: no buffer address will be handed out (requests get 'no memory')");
 }
 
-/* sp11 (2026-12-10: the 20 KiB control buffer keymaster64 binds with its command 0x20d (Ubuntu port: a buffer of the
+/* sp11 (2026-12-10): the 20 KiB control buffer keymaster64 binds with its command 0x20d (Ubuntu port: a buffer of the
  * qcom,secure-sp-tz carveout, assigned from HLOS to CP_SPSS_SP_SHARED 0x22 only, kept until the reboot; on LAHAINA Android takes
  * it from ION heap 13 = sp_region HYP_CMA). Here: 20 KiB of physically contiguous pages below 4 GiB obtained WITHOUT a kernel
  * mapping (MmAllocatePagesForMdlEx, non-cached, zeroed), assigned by SCM from {HLOS} to {CP_SPSS_SP_SHARED RW}; HLOS never
@@ -928,6 +933,9 @@ static void SnState2(UCHAR id)
     default: break;
     }
     if (SnState != old) Log("  nvm state %lu -> %lu%s", old, SnState, SnState == 4 ? ": SKP segment opened/created, NVM READY" : "");
+#ifndef Q2Q_HOST_TEST
+    if (SnState == 4 && old != 4) { ArmSpssOnce(); PublishNvmReady(); }
+#endif
 }
 
 // One sec_nvm request (payload after the spcom header) on channel lcid.
@@ -1022,7 +1030,7 @@ static void SecNvm(ULONG lcid, ULONG txn, const UCHAR *q, ULONG qlen)
 
 /* ============================ SPL listener (sp10) ============================ */
 /*
- * sp10 (2026-12-10. LAHAINA needs no SP app load: spdaemon's table (asym 0x1040007, crypt/keym 0x60004) never
+ * sp10 (2026-12-10). LAHAINA needs no SP app load: spdaemon's table (asym 0x1040007, crypt/keym 0x60004) never
  * matches the SoC mask 0x100000 of LAHAINA, so Android loads nothing (cryptoapp and sp_keymaster are part of spss1p and the SPU
  * opens their channels by itself); the sp7-sp9 loader is gone (LOAD_APP answered -8).
  *
@@ -1078,8 +1086,9 @@ static KDPC            SplDpc;
 static PDEVICE_OBJECT  SplPdo, SplFdo, SplLower;
 static UNICODE_STRING  SplLink;
 static BOOLEAN         SplLinkOn;
+static KEVENT          SplStarted;      // sp13: set by START_DEVICE
 
-/* sp10: ESP breadcrumbs before each risky step, so a crash still leaves the last step on the ESP (FAT, read from
+/* sp10 (coordinator): ESP breadcrumbs before each risky step, so a crash still leaves the last step on the ESP (FAT, read from
  * TWRP). The kit writes the ESP volume (\\?\Volume{...}\ of partition 37, identified by the hook) to
  * Services\Q2qSpss\Parameters\EspCrumbDir before 'sc start'; only a path "\??\Volume{...}\" is accepted, the file is
  * <volume>\q2q\sp1x-drv.txt, opened, appended (write-through), flushed and closed for every crumb. */
@@ -1135,6 +1144,64 @@ static void Crumb(const char *step)
     ZwWriteFile(h, NULL, NULL, NULL, &io, line, (ULONG)n, &end, NULL);
     ZwFlushBuffersFile(h, &io);
     ZwClose(h);
+}
+
+/* sp13: the daily SPU path. Q2qSpssPilDxe is one-shot (\q2q\spss-pil.once on the ESP, consumed before it touches anything);
+ * once the SPU has reached NVM READY in this boot, the marker is written again so that the next boot also starts the SPU.
+ * A boot that dies before that leaves no marker: the next one runs without the SPU (safe fallback, as the IPA marker). */
+static void ArmSpssOnce(void)
+{
+    static WCHAR path[180];
+    static const char text[] = "q2qspss: re-armed after NVM READY\r\n";
+    UNICODE_STRING u;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    HANDLE h;
+    NTSTATUS st;
+    size_t n = 0;
+    if (!CrumbPath[0]) { Log("spss-pil.once: no ESP path: not re-armed"); return; }
+    RtlStringCbCopyW(path, sizeof(path), CrumbPath);
+    RtlStringCbLengthW(path, sizeof(path), &n);
+    n /= sizeof(WCHAR);
+    while (n && path[n - 1] != L'\\') n--;          // keep "<volume>\q2q\"
+    path[n] = 0;
+    RtlStringCbCatW(path, sizeof(path), L"spss-pil.once");
+    RtlInitUnicodeString(&u, path);
+    InitializeObjectAttributes(&oa, &u, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = ZwCreateFile(&h, GENERIC_WRITE | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, 0, FILE_OVERWRITE_IF,
+                      FILE_SYNCHRONOUS_IO_NONALERT | FILE_WRITE_THROUGH | FILE_NON_DIRECTORY_FILE, NULL, 0);
+    if (NT_SUCCESS(st)) {
+        st = ZwWriteFile(h, NULL, NULL, NULL, &io, (PVOID)text, (ULONG)sizeof(text) - 1, NULL, NULL);
+        ZwFlushBuffersFile(h, &io);
+        ZwClose(h);
+    }
+    Log("spss-pil.once %ws re-armed 0x%08lx", path, st);
+}
+
+/* sp14 (2026-12-13): NVM READY of this boot for user mode. The WinBio adapter (q2qfp_secure.c) waits for it before
+ * the secure start-up: the SPL interface is enabled before GLINK even starts, and the HwVault credential 11 needs the SPU apps
+ * (after NVM READY); a failed attempt would spend the one CORE_OPEN of the K250A power cycle. Volatile key
+ * Services\Q2qSpss\Boot (gone at the next boot), value NvmReady = 1. */
+static WCHAR RegPathBuf[260];
+static void PublishNvmReady(void)
+{
+    static WCHAR keyPath[300];
+    UNICODE_STRING k, v;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE h;
+    ULONG one = 1;
+    NTSTATUS st = STATUS_INVALID_PARAMETER;
+    if (RegPathBuf[0] && NT_SUCCESS(RtlStringCbPrintfW(keyPath, sizeof(keyPath), L"%ws\\Boot", RegPathBuf))) {
+        RtlInitUnicodeString(&k, keyPath);
+        InitializeObjectAttributes(&oa, &k, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+        st = ZwCreateKey(&h, KEY_SET_VALUE, &oa, 0, NULL, REG_OPTION_VOLATILE, NULL);
+        if (NT_SUCCESS(st)) {
+            RtlInitUnicodeString(&v, L"NvmReady");
+            st = ZwSetValueKey(h, &v, 0, REG_DWORD, &one, sizeof(one));
+            ZwClose(h);
+        }
+    }
+    Log("nvm ready: published (Boot\\NvmReady) 0x%08lx", st);
 }
 
 static const char *SplHex(const UCHAR *d, ULONG n)      // own buffer: called from the IRP path, not from the pump
@@ -1357,7 +1424,7 @@ static NTSTATUS SplPnp(PDEVICE_OBJECT dev, PIRP irp)
         Crumb("pre os service START_DEVICE");
         st = IoForwardIrpSynchronously(SplLower, irp) ? irp->IoStatus.Status : STATUS_UNSUCCESSFUL;
         Log("spl os service: START_DEVICE lower 0x%08lx", st);
-        if (NT_SUCCESS(st)) SplLinkEnable("start");
+        if (NT_SUCCESS(st)) KeSetEvent(&SplStarted, 0, FALSE);     // sp13: the bring-up thread enables the interface
         return SplComplete(irp, st, irp->IoStatus.Information);
     case IRP_MN_QUERY_STOP_DEVICE:
     case IRP_MN_QUERY_REMOVE_DEVICE:
@@ -1395,11 +1462,11 @@ static NTSTATUS SplPassDown(PDEVICE_OBJECT dev, PIRP irp)
     return IoCallDriver(SplLower, irp);
 }
 
-// DriverEntry: the TrEE OS service device. TRUE if the device exists (the driver must then stay loaded).
-static BOOLEAN SplInit(PDRIVER_OBJECT drv)
+// sp13: dispatch table of the PnP root device (Root\Q2qSpss, installed by q2qspss.inf).
+static void SplSetup(PDRIVER_OBJECT drv)
 {
-    NTSTATUS st;
     KeInitializeEvent(&SplEvent, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&SplStarted, NotificationEvent, FALSE);
     KeInitializeSpinLock(&SplLock);
     KeInitializeDpc(&SplDpc, SplDpcRoutine, NULL);
     drv->MajorFunction[IRP_MJ_CREATE] = SplCreateClose;
@@ -1410,23 +1477,27 @@ static BOOLEAN SplInit(PDRIVER_OBJECT drv)
     drv->MajorFunction[IRP_MJ_PNP] = SplPnp;
     drv->MajorFunction[IRP_MJ_POWER] = SplPower;
     drv->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = SplPassDown;
-    SplIpccInit();
-    Crumb("pre os service IoReportDetectedDevice");
-    st = IoReportDetectedDevice(drv, InterfaceTypeUndefined, (ULONG)-1, (ULONG)-1, NULL, NULL, FALSE, &SplPdo);
-    Log("spl os service: IoReportDetectedDevice 0x%08lx pdo %p", st, SplPdo);
-    if (!NT_SUCCESS(st) || !SplPdo) return FALSE;
+}
+
+static VOID Bringup(PVOID ctx);
+
+static NTSTATUS SplAddDevice(PDRIVER_OBJECT drv, PDEVICE_OBJECT pdo)
+{
+    NTSTATUS st;
+    HANDLE th;
+    if (SplFdo) { Log("spl os service: second AddDevice refused"); return STATUS_DEVICE_ALREADY_ATTACHED; }
     st = IoCreateDevice(drv, 0, NULL, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &SplFdo);
-    if (!NT_SUCCESS(st)) { Log("spl os service: IoCreateDevice 0x%08lx", st); return TRUE; }   // the PDO exists: stay loaded
-    SplLower = IoAttachDeviceToDeviceStack(SplFdo, SplPdo);
-    if (!SplLower) { Log("spl os service: attach failed"); IoDeleteDevice(SplFdo); SplFdo = NULL; return TRUE; }
+    if (!NT_SUCCESS(st)) { Log("spl os service: IoCreateDevice 0x%08lx", st); SplFdo = NULL; return st; }
+    SplLower = IoAttachDeviceToDeviceStack(SplFdo, pdo);
+    if (!SplLower) { Log("spl os service: attach failed"); IoDeleteDevice(SplFdo); SplFdo = NULL; return STATUS_NO_SUCH_DEVICE; }
+    SplPdo = pdo;
     SplFdo->Flags |= DO_POWER_PAGABLE;
     SplFdo->Flags &= ~DO_DEVICE_INITIALIZING;
-    Crumb("pre os service IoRegisterDeviceInterface + enable");
-    st = IoRegisterDeviceInterface(SplPdo, &SplServiceGuid, NULL, &SplLink);
-    Log("spl os service: IoRegisterDeviceInterface 0x%08lx %wZ", st, &SplLink);
-    if (NT_SUCCESS(st)) SplLinkEnable("driver entry");
-    Crumb("os service set up");
-    return TRUE;
+    st = IoRegisterDeviceInterface(pdo, &SplServiceGuid, NULL, &SplLink);
+    Log("spl os service: AddDevice, IoRegisterDeviceInterface 0x%08lx %wZ (enabled only with the SPU up)", st, &SplLink);
+    st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, Bringup, NULL);
+    if (NT_SUCCESS(st)) Thread = th; else Log("bring-up thread failed 0x%08lx", st);
+    return STATUS_SUCCESS;
 }
 
 /* ============================ RX dispatch ============================ */
@@ -1580,7 +1651,7 @@ static VOID Pump(PVOID ctx)
     SendCmd(CMD_VERSION, 1, 1);
     Kick();
     Log("tx VERSION v1 features 0x1 + IPCC 16:0");
-    for (ms = 0; ms < Q2Q_RUN_SECONDS * 1000 && !stopped; ) {
+    for (ms = 0; (Q2Q_RUN_SECONDS == 0 || ms < Q2Q_RUN_SECONDS * 1000) && !stopped; ) {
         LARGE_INTEGER t;
         head = RdU32(&Cfg()->RxHead);
         tail = RdU32(&Cfg()->RxTail);
@@ -1636,41 +1707,46 @@ static VOID Unload(PDRIVER_OBJECT obj)
 }
 
 DRIVER_INITIALIZE DriverEntry;
-NTSTATUS DriverEntry(PDRIVER_OBJECT obj, PUNICODE_STRING path)
+static UNICODE_STRING RegPath;
+
+/* sp13: everything that used to run in DriverEntry, in a system thread started by AddDevice (boot order: qcipcc and the file
+ * systems may come later than this root device). Without a valid Q2qSpssProbe (the UEFI did not boot the SPU this boot) it
+ * does nothing: no buffer, no IPCC registration, no listener interface. */
+static VOID Bringup(PVOID ctx)
 {
-    UNICODE_STRING name, var;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK io;
-    ULONG len = sizeof(probe), attr = 0;
+    ULONG len = sizeof(probe), attr = 0, i, size;
     ULONG64 addr;
-    ULONG size;
+    UNICODE_STRING var;
     NTSTATUS st;
     PHYSICAL_ADDRESS pa;
-    obj->DriverUnload = Unload;
-    KeInitializeEvent(&StopEvent, NotificationEvent, FALSE);
-    KeInitializeMutex(&LogLock, 0);
-    RtlInitUnicodeString(&name, L"\\??\\C:\\data\\q2qspss.log");
-    InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
-    st = ZwCreateFile(&LogFile, FILE_APPEND_DATA | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
-                      FILE_OPEN_IF, FILE_SYNCHRONOUS_IO_NONALERT | FILE_WRITE_THROUGH, NULL, 0);
-    if (!NT_SUCCESS(st)) LogFile = NULL;
-    Log("q2qspss sp11 start (GLINK + sec_nvm server, NVM in %ws; SPL listener 0xB000 OS service + IPCC 16:1; keymaster 0x20d buffer)", SN_DIR);
-    CrumbInit(path);
-    Crumb("driver entry: sp11 start; pre kmdma SCM assign");
-    KmDmaInit(path);
-    if (SplInit(obj)) obj->DriverUnload = NULL;     // a PnP device exists: no unload until the reboot
-    Bounce = (UCHAR *)ExAllocatePool2(POOL_FLAG_NON_PAGED, BOUNCE, TAG);
-    if (!Bounce) { Log("no bounce buffer"); return STATUS_SUCCESS; }
+    LARGE_INTEGER t;
+    UNREFERENCED_PARAMETER(ctx);
+    Crumb("bring-up: start");
     RtlInitUnicodeString(&var, L"Q2qSpssProbe");
     st = ExGetFirmwareEnvironmentVariable(&var, &ProbeGuid, probe, &len, &attr);
-    if (!NT_SUCCESS(st) || len < 148) { Log("Q2qSpssProbe unreadable: 0x%08lx len %lu", st, len); return STATUS_SUCCESS; }
+    if (!NT_SUCCESS(st) || len < 148) { Log("Q2qSpssProbe unreadable: 0x%08lx len %lu: no SPU this boot, nothing done", st, len); PsTerminateSystemThread(STATUS_SUCCESS); }
     addr = *(ULONG64 *)(probe + 132);
     size = *(ULONG *)(probe + 140);
     Log("probe: stage %lu pil 0x%llx smem 0x%llx size %lu", *(ULONG *)(probe + 4), *(ULONG64 *)(probe + 80), addr, size);
     if (addr < SMEM_LO || addr + EDGE_SIZE > SMEM_HI || size != EDGE_SIZE || (addr & 7)) {
-        Log("smem 478 address/size not valid: nothing done");
-        return STATUS_SUCCESS;
+        Log("smem 478 address/size not valid: no SPU this boot, nothing done");
+        PsTerminateSystemThread(STATUS_SUCCESS);
     }
+    Bounce = (UCHAR *)ExAllocatePool2(POOL_FLAG_NON_PAGED, BOUNCE, TAG);
+    if (!Bounce) { Log("no bounce buffer"); PsTerminateSystemThread(STATUS_SUCCESS); }
+    Crumb("bring-up: SPU present; pre kmdma SCM assign");
+    KmDmaInit(&RegPath);
+    for (i = 0; i < 120 && !SplIrqOk; i++) {                  // qcipcc may start after this device
+        SplIpccInit();
+        if (SplIrqOk) break;
+        t.QuadPart = -10LL * 1000 * 1000;
+        KeDelayExecutionThread(KernelMode, FALSE, &t);
+    }
+    t.QuadPart = -10LL * 1000 * 1000 * 60;
+    st = KeWaitForSingleObject(&SplStarted, Executive, KernelMode, FALSE, &t);
+    Log("spl os service: device %s", st == STATUS_SUCCESS ? "started" : "NOT started in 60 s");
+    if (st == STATUS_SUCCESS && SplIrqOk) SplLinkEnable("bring-up");
+    else Log("spl os service: interface left disabled (irq %u)", SplIrqOk);
     EdgePa = addr;
     pa.QuadPart = (LONGLONG)addr;
     Edge = (volatile UCHAR *)MmMapIoSpaceEx(pa, EDGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
@@ -1678,12 +1754,34 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT obj, PUNICODE_STRING path)
     Adv = (volatile UCHAR *)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     pa.QuadPart = IPCC_PAGE;
     Ipcc = (volatile UCHAR *)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-    if (!Edge || !Adv || !Ipcc) { Log("mapping failed: edge %p adv %p ipcc %p", Edge, Adv, Ipcc); return STATUS_SUCCESS; }
+    if (!Edge || !Adv || !Ipcc) { Log("mapping failed: edge %p adv %p ipcc %p", Edge, Adv, Ipcc); PsTerminateSystemThread(STATUS_SUCCESS); }
     Log("cfg: tx tail %lu head %lu size %lu, rx tail %lu head %lu size %lu", RdU32(&Cfg()->TxTail), RdU32(&Cfg()->TxHead),
         RdU32(&Cfg()->TxFifoSize), RdU32(&Cfg()->RxTail), RdU32(&Cfg()->RxHead), RdU32(&Cfg()->RxFifoSize));
-    Crumb("pre glink pump thread");
-    st = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, Pump, NULL);
-    if (!NT_SUCCESS(st)) { Log("thread failed 0x%08lx", st); Thread = NULL; }
+    Crumb("bring-up: glink pump");
+    Pump(NULL);                                               // runs until the reboot; ends the thread
+}
+
+NTSTATUS DriverEntry(PDRIVER_OBJECT obj, PUNICODE_STRING path)
+{
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    NTSTATUS st;
+    obj->DriverUnload = NULL;                                 // PnP root device with a live SPU link: stays until the reboot
+    obj->DriverExtension->AddDevice = SplAddDevice;
+    KeInitializeEvent(&StopEvent, NotificationEvent, FALSE);
+    KeInitializeMutex(&LogLock, 0);
+    RtlInitUnicodeString(&name, L"\\??\\C:\\data\\q2qspss.log");
+    InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = ZwCreateFile(&LogFile, FILE_APPEND_DATA | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
+                      FILE_OPEN_IF, FILE_SYNCHRONOUS_IO_NONALERT | FILE_WRITE_THROUGH, NULL, 0);
+    if (!NT_SUCCESS(st)) LogFile = NULL;
+    Log("q2qspss sp14 start (PnP root device; NVM READY published to Services\\Q2qSpss\\Boot; GLINK + sec_nvm server, NVM in %ws; SPL listener 0xB000 + IPCC 16:1; keymaster 0x20d buffer)", SN_DIR);
+    RtlStringCbCopyUnicodeString(RegPathBuf, sizeof(RegPathBuf), path);
+    RtlInitUnicodeString(&RegPath, RegPathBuf);
+    CrumbInit(&RegPath);
+    Crumb("driver entry: sp13");
+    SplSetup(obj);
     return STATUS_SUCCESS;
 }
 

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * q2qfp_ese (2026-12-09, fingerprint front: user-mode client of the K250A embedded secure element through the own
+ * q2qfp_ese (2026-12-09, fingerprint front): user-mode client of the K250A embedded secure element through the own
  * raw-I2C driver q2qese.sys (device interface GUID_Q2QESE). Own implementation of ISO/IEC 7816-3 T=1 block framing as the
  * K250A uses it on I2C (observed contract, Samsung GPL driver read for the parameters only, no code copied):
  *   NAD host->SE 0x12, SE->host 0x21; prologue NAD PCB LEN, epilogue LRC (XOR of all previous bytes); INF <= 254;
@@ -83,7 +83,7 @@ static BOOL RawWrite(const BYTE *p, DWORD n)
     DWORD r = 0;
     BOOL ok;
     Crumb("i2c-write", n);
-    ok = DeviceIoControl(Ese, IOCTL_Q2QESE_WRITE, (LPVOID)p, n, NULL, 0, &r, NULL);
+    ok = DeviceIoControl(Ese, (DWORD)IOCTL_Q2QESE_WRITE, (LPVOID)p, n, NULL, 0, &r, NULL);
     if (!ok) printf("ese: i2c write %lu bytes failed, err %lu\n", n, GetLastError());
     return ok;
 }
@@ -93,7 +93,7 @@ static BOOL RawRead(BYTE *p, DWORD n)
     DWORD r = 0;
     BOOL ok;
     Crumb("i2c-read", n);
-    ok = DeviceIoControl(Ese, IOCTL_Q2QESE_READ, &n, sizeof(n), p, n, &r, NULL);
+    ok = DeviceIoControl(Ese, (DWORD)IOCTL_Q2QESE_READ, &n, sizeof(n), p, n, &r, NULL);
     if (!ok || r != n) { printf("ese: i2c read %lu bytes failed, ok %d got %lu err %lu\n", n, ok, r, ok ? 0 : GetLastError()); return FALSE; }
     return TRUE;
 }

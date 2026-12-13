@@ -1,0 +1,61 @@
+; q2qspss.inf (2026-12-12, sp13; 2026-12-13 sp14: NVM READY marker) - SPU link (GLINK + secure NVM), SPL listener 0xB000 (TrEE OS service) and the keymaster
+; DMA buffer, for the fingerprint path of SM-F926B (q2q). Root-enumerated device Root\Q2qSpss (created by
+; q2q_fptest spssinst). Does nothing in a boot where the UEFI did not start the SPU (no Q2qSpssProbe variable).
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = q2qspss.cat
+DriverVer   = 12/12/2026,0.14.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+q2qspss.sys = 1
+
+[Manufacturer]
+%ProviderName% = Q2Q, NTARM64.10.0...16299
+
+[Q2Q.NTARM64.10.0...16299]
+%DeviceDesc% = Q2qSpss_Inst, Root\Q2qSpss
+
+[Q2qSpss_Inst.NT]
+CopyFiles = Q2qSpss_Files
+AddReg    = Q2qSpss_TrEE_AddReg
+
+[Q2qSpss_Files]
+q2qspss.sys
+
+; QcTrEE turns the OS service {9B73E85E-...} into its external listener 0xB000 (read at QcTrEE start).
+[Q2qSpss_TrEE_AddReg]
+HKLM, SYSTEM\CurrentControlSet\Services\QcTrEE\Parameters\OsServices\{9B73E85E-CA62-4CCE-A9BB-016E362D7F18}, ListenerId, 0x00010001, 0xB000
+HKLM, SYSTEM\CurrentControlSet\Services\QcTrEE\Parameters\OsServices\{9B73E85E-CA62-4CCE-A9BB-016E362D7F18}, BufferSize, 0x00010001, 0x1000
+
+[Q2qSpss_Inst.NT.HW]
+AddReg = Q2qSpss_HW_AddReg
+
+[Q2qSpss_HW_AddReg]
+HKR,, Security,, "D:P(A;;GA;;;BA)(A;;GA;;;SY)"
+
+[Q2qSpss_Inst.NT.Services]
+AddService = Q2qSpss, 0x00000002, Q2qSpss_Service
+
+[Q2qSpss_Service]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\q2qspss.sys
+
+[Strings]
+ProviderName = "q2q WOA project"
+DiskName     = "q2q SPU driver"
+DeviceDesc   = "q2q Secure Processing Unit link (fingerprint)"
+ServiceDesc  = "q2q SPU link and SPL listener"

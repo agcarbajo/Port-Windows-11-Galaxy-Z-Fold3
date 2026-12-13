@@ -135,6 +135,13 @@ if (Test-Path $kk) {
 } else { Problem 'Q2qA660Pnp service not present after the driver install (GPU node ACPI\QCOM1A36 missing?)' }
 # 5f. per-unit data that no pack can carry.
 foreach ($p in $meta.per_unit_paths) { $q = [Environment]::ExpandEnvironmentVariables($p.path); if (-not (Test-Path -LiteralPath $q)) { Note "PER-UNIT DATA MISSING: $q ($($p.what)). $($p.effect)" } }
+# 5g. fingerprint / Windows Hello (2026-12-13): TrustZone apps, QcTrEE_mdtlen + secure services, q2qese, q2qfp, q2qspss and the
+#     boot task q2q\FpSecure (fingerprint\Install-Q2qFingerprint.ps1; its own lines in this log). Active after the next restart.
+$fps = Join-Path $Pack 'fingerprint\Install-Q2qFingerprint.ps1'
+if (Test-Path -LiteralPath $fps) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $fps -Dir (Join-Path $Pack 'fingerprint') -Log $log
+    if ($LASTEXITCODE -ne 0) { Problem "fingerprint step: $LASTEXITCODE problem(s), see the 'fingerprint:' lines" } else { Note 'fingerprint step done' }
+} else { Note 'fingerprint step: not in this pack' }
 
 # ---- 6. tasks ----
 foreach ($t in $meta.tasks) {
@@ -161,8 +168,8 @@ exit $(if ($script:problems) { 1 } else { 0 })
 # SIG # Begin signature block
 # MIIHVwYJKoZIhvcNAQcCoIIHSDCCB0QCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBNvhKjEMdgj8Hw
-# dXSq5dnVEBN3UbRH+ZPT5YFWwAnvmKCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBva40OLbOCT79N
+# V0OIQ+xeVSyVYuygPJFGrl5AU/FrCKCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
 # rUbzsct30wuEMA0GCSqGSIb3DQEBCwUAMDExLzAtBgNVBAMMJlEycVNpZ25pbmdQ
 # cm9iZS0yMDI2MTAxM1QxNzM3NDkwMDIzOTFaMB4XDTI2MTAxMjE0MzAwMloXDTI3
 # MTAxMzE1NDE1MVowMTEvMC0GA1UEAwwmUTJxU2lnbmluZ1Byb2JlLTIwMjYxMDEz
@@ -189,14 +196,14 @@ exit $(if ($script:problems) { 1 } else { 0 })
 # MTNUMTczNzQ5MDAyMzkxWgIQF6pvE2l13q1G87HLd9MLhDANBglghkgBZQMEAgEF
 # AKCBhDAYBgorBgEEAYI3AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgor
 # BgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3
-# DQEJBDEiBCCXP52bmgeWjrPyZqoKCq6nMtzrWyz8jmaaZ6vcE9TTAjANBgkqhkiG
-# 9w0BAQEFAASCAYAiikdOE7meqI9+7sfxY2M4iiaIXsOQLdJBNItY/ERNHxyPAZ3M
-# AsE982leKADb7GhoSlgdESpJP0OthAhSqZ+E7vBk38CCjes4IprWcZBjrxcziCPA
-# rYoJNhBamedg6ckrJIU2+VfKON01WtFoSMZ9fwdzxEqCPgwESARMyVZEl0w+Um80
-# oP9r0V9ufuk4fHHMwORiP/6naXHYRyHcEIrwT/NjRlJQaHrB0M7+w5cQsWJlsh02
-# Zh1IkrnguPe+u92HDGsdVM4y3yzOwhTzvvxkoRJKpa06S2WO84RV1Kh8FkwG+vdG
-# 9G38nIy4bcqfWX4NQKECIt+xMEOVG2O+6kGeuHFr4ILoccDPvFsxbrEjFhWInY/5
-# QXXd7iF+1KD8pVaYUOePQagCI2ElvA02nhH6vg1Ku8PwNT/cMkN0ZYJFC06VnxY8
-# sF+8DHxr6ThEWhwD13td8T/kUBPLRczHB4XCTftr+E5NLUot0Ulx7ulJLuKqSZJ5
-# Q4VVw3k5JFoF/Ms=
+# DQEJBDEiBCDlKf0tGx0jhZ3g1MVFC9bxe611ejSWdR23oK3bdj8/aDANBgkqhkiG
+# 9w0BAQEFAASCAYCGhnLLMT8W/ULtmmri1ZSwPd+wWZru0VTidr0xqwy+K2UHBPVc
+# XdVqBu6C0PohPFfIPYQ4pzbLHrUHaKIOZYeIz9Yo2rdnuym3cqBV1oRR0m8nMFJT
+# Z9YuUc30Za8pq81UYVZiPeS3sKh2IhL5ggtM8+41n0fNHD+BYG07rLRJAKDLFR1k
+# 4j1IjDkvRGoTyHKZkNXr+ApZU/xVQhPRrQo1vJs5CoD1h6I5skKH/Alc65AniXaZ
+# 0cxj96qrsLnvEAuPpH0troNyBCx8hi9OIoJlzaIk6P9pcvmO5/7P40LZtHtljf/K
+# yHA9dhW8cHm81pc2Y1vXpYhJCpWJ4TULXaMrkTlWdSjIDyJhObnYzYBA/SiopzE+
+# eVdJp6Zq4wFy4HLdqveBUjuv8HdNYW3JUZLagm8sVfA9mTAL3fFVFQFIVSNg5k0D
+# xAI57yMIDMJseSczfamS1iRCiR7ozjajvukeEomREKdqnjGd/TvHVhv+zXSCHwxZ
+# SlmML7kxwLohtQw=
 # SIG # End signature block

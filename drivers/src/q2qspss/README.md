@@ -1,6 +1,6 @@
 # q2qspss (SPU link, secure NVM and SPL listener, GPL-2.0-only)
 
-Work in progress, trial driver (legacy service, started by the trial scripts). It replaces, for Windows, what Android does with
+Work in progress. Since 2026-12-13 a Plug and Play root device (`Root\Q2qSpss`, `q2qspss.inf`, created with `q2q_fptest spssinst install` or the clean-install fingerprint step) that starts at every boot and does nothing if the UEFI did not boot the SPU. At NVM ready it re-arms `\q2q\spss-pil.once` on the ESP (`Parameters\EspCrumbDir`) and sets the volatile `Services\Q2qSpss\Boot\NvmReady`. It replaces, for Windows, what Android does with
 the kernel GLINK/SPCOM drivers and the `sec_nvm` and `spdaemon` daemons for the Secure Processing Unit (SPU). It reimplements
 the Linux `qcom_glink_spss.c`/`qcom_glink_native.c` transport and the SPCOM framing (GPL-2.0), so it is GPL-2.0-only.
 

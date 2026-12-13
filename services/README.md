@@ -11,6 +11,7 @@ scheduled task (`install/firstboot/task-*.xml`; Q2qDpxDaily and Q2qDwmPin regist
 | `Q2qSensUp` | `C:\Windows\Q2qSensUp` | Starts the sensor DSP (SLPI): accelerometer, gyroscope, magnetometer, light, proximity |
 | `Q2qDpxDaily` | `C:\Windows\Q2qDpxDaily` | USB-C display: checks the PHY rails (L1 / L6) and tells the GPU driver it may use them; tracks the inner panel rotation for duplicate mode; logs USB-C changes to `log\pdlog.log` |
 | `Q2qDwmPin` | `C:\Windows\Q2qDwmPin` | Keeps DWM's composition thread on the X1 core (smoother scrolling, less DWM CPU) |
+| `Q2qFpSecure` | `C:\Windows\Q2qFpSecure` | Fingerprint: keymaster start-up and the encryption credentials 0/1/11 from the secure element, once per boot, after the SPU is ready (`q2q_fptest secure`, built from `drivers/src/q2qfpadapter`); no `disabled` switch, remove the task to stop it |
 | `dualboot` | `C:\q2q-dualboot` | `rearm-data-marker.ps1`: re-arms mobile data after a modem failure |
 
 The dual boot agent and the "Switch to Android" tool are in [`apps/woa-helper-q2q/windows`](../apps/woa-helper-q2q/windows).

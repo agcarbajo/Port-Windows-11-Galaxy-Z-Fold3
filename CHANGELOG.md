@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-13
+
+- Daily UEFI dsp1 (865857e7) = pc2 plus the fingerprint secure path: `SSDT-Q2QSECA`, `SSDT-Q2QESE`, `Q2qL3cVoteDxe` and
+  `Q2qSpssPilDxe`. Checked on the phone over four boots, two of them in a row with nothing installed:
+  - mobile data, sensors and modem unchanged, no unexpected restarts;
+  - the SPU starts and the encryption credential of the fingerprint app is restored at every boot.
+  - WOA Helper 0.6.0 writes this image for "Quickboot to Windows".
+- `q2qspss` is now a Plug and Play device (`Root\Q2qSpss`, `q2qspss.inf`). It starts at every boot and re-arms the SPU boot
+  marker after the SPU reaches its NVM-ready state.
+- The secure start-up (keymaster, then credentials 0/1/11) runs at boot as the scheduled task `\q2q\FpSecure`
+  (`services/Q2qFpSecure`). Run inside the Windows Biometric service, the same code made that service fail; the WinBio adapter
+  now only checks that the start-up has been done.
+- Clean install: `install/fingerprint/Install-Q2qFingerprint.ps1` (first-boot step 5g) sets up the fingerprint stack. The
+  trusted apps come from the user's own firmware.
+- Windows lists the fingerprint reader and Settings shows the Windows Hello fingerprint entry. Like the PIN entry, it reports
+  "This option is currently unavailable" on this phone, which has no TPM. Being investigated.
+
 ## 2026-12-12
 
 - Fingerprint: the encryption credential the trusted app needs is now restored under Windows (tested on the phone without a

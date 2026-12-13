@@ -13,6 +13,7 @@ yet with a finger in this version: enrollment to 100 % with a template, identifi
   - every `*_do` returns an opcode, which is passed back on the next call;
   - 4 = wait for the interrupt.
   - Every step is logged to `C:\ProgramData\q2qfp\adapter.log`.
+- `q2qfp_secure.c`: the secure start-up (keymaster64 start-up, credentials 0/1/11 from the K250A) used by `q2q_fptest secure`, which the boot task `services/Q2qFpSecure` runs once per boot. The adapter does not run it (inside the biometric service it made `wbiosrvc.dll` fail); it only reads the volatile marker `HKLM\SOFTWARE\q2qfp\Boot\SecureReady`.
 - `q2qfp_ta.c`: TA client through the Qualcomm TrEE driver. The app is registered as a QcTrEE `AdditionalSecureServices` entry
   and opened through the device interface of its TrEE child (interface class = service GUID); see `research/fingerprint.md`. Requests go through `IOCTL_TR_EXECUTE_FUNCTION` (`trustedrt.h`);
   `FunctionCode` 0 is "send".
