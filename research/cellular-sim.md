@@ -157,3 +157,40 @@ RIL in this firmware:
   - a daily UEFI with only this change;
   - letting Windows choose between the physical SIM and the eSIM, instead of switching at every boot;
   - profile management from Settings, through the driver's UICC low-level access.
+
+## SIM choice from Settings and the eSIM profiles page (2026-12-13)
+
+Windows has one cellular executor (the modem's logical slot 1). Choosing "SIM 1"/"SIM 2" in Settings sends MBIM slot mapping,
+which the Qualcomm filter (QBI) turns into UIM `SWITCH_SLOT` (0x46) {logical 1, physical = index + 1}.
+
+- **The bug in the stock path.** Before switching, QBI sends Windows ReadyState 0 (shown as the stack being off) and writes the
+  next state into its cache without telling Windows. Only the card indications that follow a real switch bring Windows back.
+  - With slot 2 empty, "SIM 2" maps line 1 to the empty contact.
+  - "SIM 1" then finds no active physical slot, takes the "mapping is already in effect" shortcut, and switches nothing back.
+  - Windows stays without mobile service until a reboot. The modem does not keep the mapping across reboots.
+- **Daily fix (prov13g, `tools/cellular/mbbfilter/build_q2qmbbfilter_setguard.py`).** A switch to slot 2 is refused when the
+  modem's own slot status (UIM 0x47) shows no card there. Windows keeps SIM 1.
+- **Trial filter (prov22d, `tools/cellular/mbbfilter/build_q2qmbbfilter_prov22.py`):** "SIM 2" with slot 2 empty selects the
+  eUICC.
+  - Moving the eUICC onto line 1 directly (0x46 {1, 3}) does nothing: it shares the second contact through a mux.
+  - The filter runs Android's sequence on line 2 inside Windows' own request: `POWER_DOWN(2)` -> 0x46 {2, 3} -> `POWER_UP(2)`.
+    Only then does it answer, and line 2 is presented to Windows as slot 1.
+  - "SIM 1" runs the same chain back to {2, 2}.
+  - The chain never sends the "off" state nor writes the cache. Windows only follows the card indications of the real switch,
+    so a chain that fails leaves Windows as it was.
+- **ReadyState ordering.** Windows probes the eUICC (ATR, terminal capability, logical channel, APDUs) when ReadyState changes
+  to 7 (NoEsimProfile).
+  - Reporting 7 before the eUICC answers its ATR makes Windows try once, get an error and give up.
+  - A repeated 7 is ignored.
+  - The filter reports 0 until the ATR confirms an eUICC, then 7.
+  - SimClass `Logical | Removable` is needed as well.
+- **Result in trials.**
+  - "SIM 2" -> NoEsimProfile in under 10 s and Windows probes the eUICC on its own (all APDUs `90 00`), with no service restart.
+  - "SIM 1" -> registered with mobile data again.
+  - With the earlier variant, Settings showed "Connect with eSIM" and the eSIM profiles page (add profile, profile list, EID,
+    SM-DP address).
+  - Android afterwards is unchanged: SIM 1 with data, the eSIM profile disabled.
+  - The Settings page with this filter and data on an eSIM profile are still to be checked; the daily filter does not include it
+    yet.
+- The builders patch the Qualcomm filter binary from the user's own BSP. They need the private helper module
+  `build_q2qmbbfilter_prov.py` (assembler, disassembler and the earlier patch offsets), which is not published.

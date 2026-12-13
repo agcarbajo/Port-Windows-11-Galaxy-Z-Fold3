@@ -13,6 +13,10 @@
 
 ## 2026-12-13
 
+- eSIM: real slot switch working in trials (not in the daily filter yet). Choosing "SIM 2" in Settings with slot 2 empty moves the
+  eUICC onto the second line with Android's power-down / switch / power-up sequence. Windows then reports "no eSIM profile" and
+  probes the eUICC by itself; "SIM 1" brings mobile data back, with no service restart. Details in `research/cellular-sim.md`;
+  builders in `tools/cellular/mbbfilter`.
 - Daily UEFI dsp1 (865857e7) = pc2 plus the fingerprint secure path: `SSDT-Q2QSECA`, `SSDT-Q2QESE`, `Q2qL3cVoteDxe` and
   `Q2qSpssPilDxe`. Checked on the phone over four boots, two of them in a row with nothing installed:
   - mobile data, sensors and modem unchanged, no unexpected restarts;
