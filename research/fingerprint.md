@@ -185,3 +185,19 @@ Results: without the SPU, credential 11 fails with `strongbox_unwrap -10007`; wi
 - Windows Hello: Settings shows the fingerprint entry, but fingerprint, face and PIN all say "This option is currently
   unavailable". There is no TPM; the biometric service cannot start its Enhanced Sign-in Security component (event 1600, as
   expected without VBS) and keeps the reader in Basic mode. Next: find why the PIN is unavailable.
+
+## 2026-12-13: Windows Hello works
+
+- Windows Hello needs an account with a PIN. Without a PIN, Settings shows every Hello option as unavailable; with a PIN it
+  works without a TPM.
+- Adapter fixes:
+  - Gatekeeper: a handle enrolled in an earlier boot no longer verifies (-506), so the adapter enrolls its own password again
+    in each boot.
+  - Enrolment: Windows Hello stops after about the sample hint + 1 captures. The trusted app answers 0x27 ("capture not
+    usable", finger still resting) to about half of them, so that answer is now handled inside the same capture and the hint
+    is 40.
+  - Identification: every stored template is passed, concatenated, as the Android HAL does (`readAllTemplates` +
+    `BAuth_Identify_Init`). A match is status 0 with a matched index that is one of the templates passed.
+  - Identification: an unusable capture right after arming (the interrupt line already high) is re-armed silently instead
+    of being reported as a failed scan.
+- Tested by the user: two fingers enrolled, both unlock Windows, other fingers rejected.

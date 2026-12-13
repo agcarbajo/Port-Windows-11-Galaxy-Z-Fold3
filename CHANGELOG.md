@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-13 (later)
+
+- Fingerprint (Windows Hello) working. On the daily image, two fingers are enrolled from Settings, both unlock Windows and other
+  fingers are rejected. Windows Hello needs an account with a PIN; no TPM is needed.
+- WinBio adapter fixes, found with the adapter log on the phone:
+  - a fresh Gatekeeper enrolment in every boot (the handle from an earlier boot no longer verifies);
+  - captures the trusted app cannot use (finger still resting) no longer use up Windows Hello's enrolment captures;
+  - identification passes every stored template, as Android does, so every enrolled finger matches;
+  - no "could not scan" message before a touch.
+- Clean install: the fingerprint step also turns fast startup off, so that TWRP can mount Windows read-write after a shutdown.
+
 ## 2026-12-13
 
 - Daily UEFI dsp1 (865857e7) = pc2 plus the fingerprint secure path: `SSDT-Q2QSECA`, `SSDT-Q2QESE`, `Q2qL3cVoteDxe` and

@@ -1,5 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * q2qfp_flow 0.2.3 (2026-12-09): TA bio index 1..4 (fpg9: index 0 -> 0x33 at 100 %, no template).
+ * q2qfp_flow 0.3.7 (2026-12-13, user test with 0.3.6: finger 1 unlocks, finger 2 enrolled at index 2 never matches; lock
+ *   screen shows 'could not scan' before any touch):
+ *   - identify passes ALL stored templates, concatenated in index order as the Android HAL does (FPBAuthServiceStorage::
+ *     readAllTemplates reads every template file into one buffer; BAuth_Identify_Init copies that buffer to +0x10c with the
+ *     total length at +0x9610c). A match is status 0 AND a matched index (+0x14) that is one of the indexes passed;
+ *   - an identify capture the TA cannot use (0x27, or status 0 without a matched index: the IRQ line was already high when
+ *     the capture was armed) is not reported: re-arm and wait silently for a real lift + touch; a WinBio cancel ends the wait.
+ * q2qfp_flow 0.3.6 (2026-12-13, user enrollments 13:16/13:16:35): Windows Hello ends an enrollment after about SampleHint + 1
+ *   captures (21 with a hint of 20, both attempts), and about half of the captures were the TA's 0x27 ('capture not usable',
+ *   the finger still resting after an accepted sample), so the TA stopped at 95 % (18 samples). Now a 0x27 is absorbed inside
+ *   the same WinBio capture (re-arm, wait for the finger to lift and touch again, up to 3 times / 8 s) and the hint is 40.
+ * q2qfp_flow 0.3.5 (2026-12-13, hel2 adapter.log): the Gatekeeper handle saved in an earlier boot no longer verifies
+ *   (skeymast: 'GetSecureFailureRecord failed', 'Not found record entry', GK verify -506 -> no HAT -> enrollment refused after
+ *   the first, identify-only touch). As q2q_fptest does, a failed verify re-enrolls the adapter's own Gatekeeper password in
+ *   this boot and verifies once more.
+ * q2qfp_flow 0.3.4 (2026-12-13, hel2): a cancel during an enrollment (WinBio cancels and restarts captures) leaves the TA
+ *   without an armed enroll session; the next arm sends enroll_init again (the TA keeps the progress, as in the re-arm).
  * q2qfp_flow 0.3.3 (2026-12-13, dsi1b): type_check asked again before the first capture when the attach one answered 0.
  * q2qfp_flow 0.3.2 (2026-12-13, dsi1): the secure start-up never runs inside the WinBio service. In dsi1 the start-up run from
  * the sensor Attach (keymaster64 0x200/0x207/0x20d, then 0x215) ended every time in a fail-fast of wbiosrvc.dll (0xC0000409 /
@@ -64,12 +81,14 @@ static Q2QFP_TA Ta;
 static BOOL Open, Prepared;
 static HANDLE Device;
 static LONG Attached;
-static BOOL EnrollActive, EnrollInitDone;
+static BOOL EnrollActive, EnrollInitDone, EnrollCancelled;
 static ULONG EnrollPercent, EnrollIndex;
 static BYTE *Rsp;           /* 0xa0100 bytes */
 static BYTE *Req;           /* 0x96780 bytes */
 static LONG LastMatch = -1;
-static LONG IdentifyIndex = -1;   /* template passed to identify_init, -1 = none (touch detection only) */
+static LONG IdentifyIndex = -1;   /* first template passed to identify_init, -1 = none (touch detection only) */
+static LONG IdentifySet[TA_MAX_FINGERS + 1];   /* 0.3.7: IdentifySet[i] = 1 when index i was passed */
+static volatile LONG CancelReq;   /* 0.3.7: set by FlowCancel without the lock, ends WaitRetouch */
 static BOOL FdtOnly;          /* identify with nothing enrolled: finger detection armed through enroll (2026-12-07 fpt1) */
 static ULONG SensorType;      /* type_check result (6 on this phone): picks the authhat encapsulation target */
 static ULONG NextOp = 1;      /* bauth continuation: the opcode the TA returned is passed back in the next *_do (HAL: BAuth_*_Do(&op)) */
@@ -149,6 +168,41 @@ static DWORD Call(const char *tag, ULONG cmd, DWORD reqLen, DWORD rspLen)
     FlowLog("%s cmd %lu err %lu written %llu ms %llu", tag, cmd, e, Ta.LastWritten, GetTickCount64() - t0);
     LogWords(tag, Rsp, rspLen < 0x40 ? rspLen : 0x40);
     return e;
+}
+
+/* gpio38 level through the driver (Q2QFP_IOCTL_STATE): 1 high, 0 low, -1 unknown */
+static LONG IrqLevel(VOID)
+{
+    Q2QFP_STATE st;
+    DWORD got = 0;
+    OVERLAPPED ov;
+    LONG r = -1;
+    if (!Device) return -1;
+    ZeroMemory(&ov, sizeof(ov));
+    ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ov.hEvent) return -1;
+    ZeroMemory(&st, sizeof(st));
+    if (DeviceIoControl(Device, Q2QFP_IOCTL_STATE, NULL, 0, &st, sizeof(st), &got, &ov) ||
+        (GetLastError() == ERROR_IO_PENDING && GetOverlappedResult(Device, &ov, &got, TRUE)))
+        r = got >= sizeof(st) && st.Irq <= 1 ? (LONG)st.Irq : -1;
+    CloseHandle(ov.hEvent);
+    return r;
+}
+
+/* after a 0x27 re-arm: wait until the finger is lifted (gpio38 low once) and put down again (high), within ms */
+static BOOL WaitRetouch(DWORD ms)
+{
+    ULONGLONG end = GetTickCount64() + ms;
+    BOOL lifted = FALSE;
+    while (GetTickCount64() < end) {
+        LONG l = IrqLevel();
+        if (l < 0) return FALSE;
+        if (CancelReq) return FALSE;
+        if (!l) lifted = TRUE;
+        else if (lifted) return TRUE;
+        Sleep(15);
+    }
+    return FALSE;
 }
 
 static VOID DeviceIoctl(ULONG code, ULONG in)
@@ -266,7 +320,21 @@ static HRESULT Session(BOOL hat)
     tlen = sizeof(token);
     r = GkVerify(chal, handle, hlen, NULL, 0, token, &tlen, FlowLog);
     FlowLog("session: gatekeeper verify %lu token %lu", r, tlen);
-    if (r || tlen != 0x45) return WINBIO_E_DEVICE_FAILURE;
+    if (r || tlen != 0x45) {
+        /* the saved handle belongs to an earlier boot: its failure record is not in skeymast's memory and Windows has no
+         * persistent Gatekeeper storage. Enroll the adapter's own password again (as q2q_fptest MintHat) and verify once. */
+        hlen = sizeof(handle);
+        r = GkEnroll(NULL, 0, handle, &hlen, FlowLog);
+        FlowLog("session: gatekeeper re-enroll %lu handle %lu", r, hlen);
+        if (r || !hlen) return WINBIO_E_DEVICE_FAILURE;
+        WriteAll(L"gk_handle.bin", handle, hlen);
+        r = FpPreEnroll(&Ta, &chal, FlowLog);
+        if (r || !chal) { FlowLog("session: challenge failed %lu", r); return WINBIO_E_DEVICE_FAILURE; }
+        tlen = sizeof(token);
+        r = GkVerify(chal, handle, hlen, NULL, 0, token, &tlen, FlowLog);
+        FlowLog("session: gatekeeper verify (new handle) %lu token %lu", r, tlen);
+        if (r || tlen != 0x45) return WINBIO_E_DEVICE_FAILURE;
+    }
     r = FpHatOp(&Ta, token, tlen, FlowLog);
     FlowLog("session: hat_op %lu", r);
     SecureZeroMemory(token, sizeof(token));
@@ -284,20 +352,32 @@ static DWORD EnrollInit(const char *tag, ULONG index)
     return Call(tag, TA_ENROLL_INIT, 0x180, 0x40);
 }
 
-/* the first mapped index with a stored template; -1 if none */
+/* 0.3.7: every mapped index with a stored template, concatenated at Req+0x10c in index order (Android HAL readAllTemplates);
+ * returns the first index (-1 if none), *len = total length, IdentifySet marks the indexes passed */
 static LONG TemplateIndex(DWORD *len)
 {
     MAP_ENTRY m[MAX_FINGERS];
-    DWORD n = 0, i;
+    DWORD n = 0, i, total = 0;
+    LONG first = -1, idx;
+    ZeroMemory((void *)IdentifySet, sizeof(IdentifySet));
     ReadAll(L"map.bin", (BYTE *)m, sizeof(m), &n);
-    for (i = 0; i < n / sizeof(MAP_ENTRY); i++) {
-        WCHAR name[32];
-        _snwprintf_s(name, 32, _TRUNCATE, L"templ-%ld.bin", m[i].Index);
-        ZeroMemory(Req + 0x10c, 0x10);
-        if (ReadAll(name, Req + 0x10c, TEMPL_MAX, len) && *len) return m[i].Index;
+    for (idx = 1; idx <= TA_MAX_FINGERS; idx++) {
+        for (i = 0; i < n / sizeof(MAP_ENTRY) && m[i].Index != idx; i++) { }
+        if (i == n / sizeof(MAP_ENTRY)) continue;
+        {
+            WCHAR name[32];
+            DWORD got = 0;
+            _snwprintf_s(name, 32, _TRUNCATE, L"templ-%ld.bin", idx);
+            if (ReadAll(name, Req + 0x10c + total, TEMPL_MAX - total, &got) && got) {
+                total += got;
+                IdentifySet[idx] = 1;
+                if (first < 0) first = idx;
+                FlowLog("identify: template %ld (%lu B) at +%lu", idx, got, total - got);
+            }
+        }
     }
-    *len = 0;
-    return -1;
+    *len = total;
+    return first;
 }
 
 /* call *_do until the TA asks for the interrupt (or gives up); returns the last opcode in *op */
@@ -375,6 +455,7 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
     ULONG op = 0;
     DWORD e;
     BOOL enroll = (purpose & WINBIO_PURPOSE_ENROLL) != 0 || (EnrollActive && !(purpose & (WINBIO_PURPOSE_VERIFY | WINBIO_PURPOSE_IDENTIFY)));
+    InterlockedExchange(&CancelReq, 0);     /* 0.3.7: a new capture starts: forget an earlier cancel */
     EnterCriticalSection(&Lock);
     if (!FlowReady()) { LeaveCriticalSection(&Lock); return WINBIO_E_DEVICE_FAILURE; }
     if (enroll) {
@@ -384,6 +465,12 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
             e = EnrollInit("enroll_init", EnrollIndex);
             if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
             EnrollInitDone = TRUE;
+            EnrollCancelled = FALSE;
+            NextOp = 1;
+        } else if (EnrollCancelled) {
+            e = EnrollInit("enroll_init(after cancel)", EnrollIndex);
+            if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
+            EnrollCancelled = FALSE;
             NextOp = 1;
         }
     } else {
@@ -467,6 +554,33 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
         return S_OK;
     }
     hr = DoLoop(enroll, &op);
+    if (SUCCEEDED(hr) && enroll && op == 0 && EnrollPercent == before && EnrollPercent < 100 && *(ULONG *)(Rsp + 4) == 0x27) {
+        /* 0.3.6: a capture the TA could not use (finger still resting after the previous sample) is not reported to WinBio,
+         * which counts every capture; re-arm and wait for a new touch inside this capture, at most 3 times / 8 s. */
+        ULONG k;
+        ULONGLONG end = GetTickCount64() + 8000;
+        for (k = 0; k < 3 && GetTickCount64() < end; k++) {
+            DWORD e;
+            ZeroMemory(Req, 0x40);
+            Call("cancel(0x27)", TA_CANCEL, 0x40, 0x40);
+            e = EnrollInit("enroll_init(0x27)", EnrollIndex);
+            if (e) break;
+            NextOp = 1;
+            hr = DoLoop(TRUE, &op);
+            if (FAILED(hr) || op != OP_WAIT_IRQ) break;
+            if (!WaitRetouch((DWORD)(end - GetTickCount64()))) { FlowLog("enroll 0x27: no new touch in time"); break; }
+            hr = DoLoop(TRUE, &op);
+            FlowLog("enroll 0x27 retry %lu: hr 0x%08lx op %lu status 0x%lx percent %lu", k + 1, hr, op, *(ULONG *)(Rsp + 4), EnrollPercent);
+            if (FAILED(hr) || op != 0 || EnrollPercent != before || *(ULONG *)(Rsp + 4) != 0x27) break;
+        }
+        if (op == OP_WAIT_IRQ) {
+            /* left armed without a new touch: cancel it; the next WinBio capture sends enroll_init again (progress kept) */
+            ZeroMemory(Req, 0x40);
+            Call("cancel(0x27 end)", TA_CANCEL, 0x40, 0x40);
+            EnrollCancelled = TRUE;
+            hr = S_OK;
+        }
+    }
     if (SUCCEEDED(hr) && !enroll) {
         /* 2026-12-12 (RE of libbauthtzcommon BAuth_Identify_Do + libbauthserver FPBAuthService::identify, sp12b on the phone):
          * response +0 opcode, +4 status (the TA's decision: 0 = identified, 0x20 = no match, 0x27 = unusable capture),
@@ -474,7 +588,38 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
          * it), updated template at +0x38 (len +0x96038). A match is status 0 AND matched index == the TA index of the template
          * passed to identify_init; anything else is a reject (security rule: never accept a finger the TA did not match). */
         ULONG st = *(ULONG *)(Rsp + 4), w10 = *(ULONG *)(Rsp + 0x10), w14 = *(ULONG *)(Rsp + 0x14), ul = *(ULONG *)(Rsp + 0x96038);
-        LastMatch = (op == 0 && st == 0 && IdentifyIndex >= 1 && w14 == (ULONG)IdentifyIndex) ? IdentifyIndex : -1;
+        if (op == 0 && IdentifyIndex >= 1 && (st == 0x27 || (st == 0 && (w14 < 1 || w14 > TA_MAX_FINGERS)))) {
+            /* 0.3.7: not a usable capture (the line was already high at arm time, or the finger is still resting): no result
+             * to WinBio; re-arm identify (same templates) and wait silently for a real lift + touch, until WinBio cancels */
+            DWORD tl2 = 0;
+            ULONG k;
+            for (k = 0; k < 20 && !CancelReq; k++) {
+                DWORD e;
+                FlowLog("identify: unusable capture (status 0x%lx index %lu): re-arm and wait for a new touch", st, w14);
+                ZeroMemory(Req, 0x40);
+                Call("cancel(id-rearm)", TA_CANCEL, 0x40, 0x40);
+                FpKeyChain(&Ta, SensorType, FlowLog);
+                ZeroMemory(Req, 0x965c0);
+                if (TemplateIndex(&tl2) < 0) break;
+                ZeroMemory(Req, 0x10c);
+                *(ULONG *)(Req + 8) = 1;
+                memcpy(Req + 0xc, USERID, sizeof(USERID) - 1);
+                *(ULONG *)(Req + 0x9610c) = tl2;
+                memcpy(Req + 0x96559, STOREPATH, sizeof(STOREPATH) - 1);
+                e = Call("identify_init(rearm)", TA_IDENTIFY_INIT, 0x965c0, 0x1c0);
+                if (e) break;
+                NextOp = 1;
+                hr = DoLoop(FALSE, &op);
+                if (FAILED(hr) || op != OP_WAIT_IRQ) break;
+                if (!WaitRetouch(60000)) { FlowLog("identify: no new touch (cancel or 60 s)"); hr = WINBIO_E_CANCELED; break; }
+                hr = DoLoop(FALSE, &op);
+                if (FAILED(hr)) break;
+                st = *(ULONG *)(Rsp + 4); w10 = *(ULONG *)(Rsp + 0x10); w14 = *(ULONG *)(Rsp + 0x14); ul = *(ULONG *)(Rsp + 0x96038);
+                if (!(op == 0 && (st == 0x27 || (st == 0 && (w14 < 1 || w14 > TA_MAX_FINGERS))))) break;
+            }
+            if (FAILED(hr)) { IdentifyIndex = -1; LeaveCriticalSection(&Lock); return hr; }
+        }
+        LastMatch = (op == 0 && st == 0 && w14 >= 1 && w14 <= TA_MAX_FINGERS && IdentifySet[w14]) ? (LONG)w14 : -1;
         FlowLog("identify result status 0x%lx w10 %lu w14 %lu upd %lu -> match %ld", st, w10, w14, ul, LastMatch);
         if (LastMatch >= 0 && ul && ul <= TEMPL_MAX) {
             WCHAR name[32];
@@ -490,10 +635,12 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
 
 VOID FlowCancel(VOID)
 {
+    InterlockedExchange(&CancelReq, 1);
     EnterCriticalSection(&Lock);
     if (Open) {
         ZeroMemory(Req, 0x40);
         Call("cancel", TA_CANCEL, 0x40, 0x40);
+        if (EnrollActive && EnrollInitDone) { EnrollCancelled = TRUE; FlowLog("cancel during enrollment at %lu %%: enroll_init again at the next arm", EnrollPercent); }
     }
     LeaveCriticalSection(&Lock);
 }
@@ -504,7 +651,7 @@ HRESULT FlowEnrollStatus(PWINBIO_REJECT_DETAIL reject)
     return EnrollPercent >= 100 ? S_OK : WINBIO_I_MORE_DATA;
 }
 
-SIZE_T FlowEnrollSamplesHint(VOID) { return 20; }   /* 5 % per accepted touch (fpt1) */
+SIZE_T FlowEnrollSamplesHint(VOID) { return 40; }   /* 5 % per accepted touch (fpt1); 0.3.6: 40, Hello stops after about hint + 1 captures */
 
 ULONG FlowEnrollPercent(VOID) { return EnrollPercent > 100 ? 100 : EnrollPercent; }
 

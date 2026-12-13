@@ -1,8 +1,7 @@
 # q2qfpadapter (WinBio adapters for the side fingerprint sensor, GPL-2.0-only)
 
-Work in progress. Tested on the phone without a finger: the app loads, the sensor answers and Windows lists the reader. The
-key chain, a pre-enroll challenge, a Gatekeeper auth token bound to it and the app's `hat_op` all succeed (status 0). Not tested
-yet with a finger in this version: enrollment to 100 % with a template, identification and Windows Hello (see
+Works with Windows Hello (tested by the user, 2026-12-13): enrollment from Settings, unlock with every enrolled finger, other
+fingers rejected. Needs a Windows account with a PIN, the boot task `services/Q2qFpSecure` and `drivers/src/q2qspss` (see
 `research/fingerprint.md`).
 
 - `q2qfpadapter.c`: WinBio sensor and engine adapter, interface version 3.0. Capture, templates and matching happen inside the

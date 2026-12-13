@@ -42,7 +42,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Storage (UFS) | ✅ | |
 | Audio | ❔ | |
 | Cameras | ❔ | |
-| Fingerprint | 🟡 | Enrollment and matching work through Samsung's TrustZone app (test tool). Windows lists the reader, but Windows Hello (PIN included) reports it is unavailable |
+| Fingerprint | ✅ | Windows Hello: enrollment from Settings and unlock, on Samsung's TrustZone app; needs an account with a PIN |
 | S Pen | ❔ | |
 | Sleep / resume | ❔ | Hibernation disabled |
 

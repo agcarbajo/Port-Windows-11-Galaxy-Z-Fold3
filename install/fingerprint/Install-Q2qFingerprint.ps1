@@ -123,6 +123,21 @@ foreach ($r in @(@{ hwid = 'Root\Q2QFP'; cls = '53D29EF7-377C-4D14-864B-EB3A8576
     if ($res -notlike 'ok*') { Problem "$($r.hwid) not installed" }
 }
 
+# 4b. (2026-12-13, only when fingerprint.json says ess_off = true) security change: Enhanced Sign-in Security off, so that
+#     Windows Hello can work without VBS isolation on this phone (no TPM, no VBS). Revert: delete the key and restart.
+if ($meta.ess_off) {
+    $ek = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\SecureBiometrics'
+    $null = New-Item -Path $ek -Force
+    Set-ItemProperty -Path $ek -Name Enabled -Value 0 -Type DWord
+    Note 'SECURITY CHANGE: DeviceGuard\Scenarios\SecureBiometrics Enabled = 0 (Enhanced Sign-in Security off; revert: delete the key)'
+} else { Note 'Enhanced Sign-in Security left at the Windows default' }
+
+# 4c. (2026-12-13) fast startup off: a Windows shut down with fast startup leaves NTFS 'metadata kept in Windows cache', and
+#     TWRP (dual boot, WOA Helper) can then only mount Windows read-only. Revert: HiberbootEnabled = 1.
+$pw = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
+Set-ItemProperty -Path $pw -Name HiberbootEnabled -Value 0 -Type DWord
+Note 'fast startup off (Session Manager\Power HiberbootEnabled = 0)'
+
 # 5. boot task \q2q\FpSecure
 $fd = Join-Path $env:windir 'Q2qFpSecure'
 $null = New-Item -ItemType Directory -Force -Path $fd
