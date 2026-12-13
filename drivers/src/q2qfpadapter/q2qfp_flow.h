@@ -12,6 +12,8 @@ BOOL FlowReady(VOID);
 HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose);
 HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject);
 VOID FlowCancel(VOID);
+VOID FlowAbort(VOID);
+BOOL FlowStopping(VOID);           /* 0.3.9: abort requested or WbioSrvc STOP_PENDING */              /* 0.3.8: end any silent wait now (no lock) */
 HRESULT FlowEnrollBegin(VOID);
 HRESULT FlowEnrollStatus(PWINBIO_REJECT_DETAIL reject);
 HRESULT FlowEnrollCommit(PWINBIO_IDENTITY id, WINBIO_BIOMETRIC_SUBTYPE sub, LONG *index);

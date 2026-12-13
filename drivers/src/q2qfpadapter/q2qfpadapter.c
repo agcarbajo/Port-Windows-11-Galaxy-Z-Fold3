@@ -45,6 +45,7 @@ static HRESULT WINAPI SensorAttach(PWINBIO_PIPELINE p)
 static HRESULT WINAPI SensorDetach(PWINBIO_PIPELINE p)
 {
     SENSOR_CTX *c = p->SensorContext;
+    FlowAbort();
     FlowLog("sensor detach");
     if (c) {
         if (c->Overlapped.hEvent) CloseHandle(c->Overlapped.hEvent);
@@ -58,6 +59,7 @@ static HRESULT WINAPI SensorDetach(PWINBIO_PIPELINE p)
 static HRESULT WINAPI SensorClearContext(PWINBIO_PIPELINE p)
 {
     SENSOR_CTX *c = p->SensorContext;
+    FlowAbort();
     if (c) { c->Armed = FALSE; c->LastResult = S_OK; }
     return S_OK;
 }
@@ -109,8 +111,21 @@ static HRESULT WINAPI SensorFinishCapture(PWINBIO_PIPELINE p, PWINBIO_REJECT_DET
     HRESULT hr;
     *reject = 0;
     if (!c || !c->Armed) return WINBIO_E_INVALID_DEVICE_STATE;
-    if (!GetOverlappedResult(p->SensorHandle, &c->Overlapped, &got, TRUE)) {
+    /* 0.3.9: never block without limit: wait in 200 ms steps and give up the capture when WinBio cancels / detaches or the
+     * service is stopping (dst1: a stop with a pending capture never reached SensorCancel) */
+    while (!GetOverlappedResultEx(p->SensorHandle, &c->Overlapped, &got, 200, FALSE)) {
         DWORD e = GetLastError();
+        if (e == WAIT_TIMEOUT || e == ERROR_IO_INCOMPLETE) {
+            if (FlowStopping()) {
+                FlowLog("capture wait: service stopping or cancel: capture cancelled");
+                CancelIoEx(p->SensorHandle, &c->Overlapped);
+                GetOverlappedResult(p->SensorHandle, &c->Overlapped, &got, TRUE);
+                c->Armed = FALSE;
+                FlowCancel();
+                return WINBIO_E_CANCELED;
+            }
+            continue;
+        }
         FlowLog("capture wait error %lu", e);
         c->Armed = FALSE;
         FlowCancel();
@@ -132,6 +147,7 @@ static HRESULT WINAPI SensorExportData(PWINBIO_PIPELINE p, PWINBIO_BIR *buf, PSI
 
 static HRESULT WINAPI SensorCancel(PWINBIO_PIPELINE p)
 {
+    FlowAbort();
     FlowLog("sensor cancel");
     if (p->SensorHandle && p->SensorHandle != INVALID_HANDLE_VALUE) CancelIoEx(p->SensorHandle, NULL);
     FlowCancel();
@@ -165,7 +181,7 @@ static HRESULT WINAPI SensorPower(PWINBIO_PIPELINE p, ULONG ev) { UNREFERENCED_P
 
 static HRESULT WINAPI SensorPipeline(PWINBIO_PIPELINE p) { UNREFERENCED_PARAMETER(p); return S_OK; }
 static HRESULT WINAPI SensorActivate(PWINBIO_PIPELINE p) { UNREFERENCED_PARAMETER(p); FlowLog("sensor activate"); return S_OK; }
-static HRESULT WINAPI SensorDeactivate(PWINBIO_PIPELINE p) { UNREFERENCED_PARAMETER(p); FlowLog("sensor deactivate"); return S_OK; }
+static HRESULT WINAPI SensorDeactivate(PWINBIO_PIPELINE p) { UNREFERENCED_PARAMETER(p); FlowAbort(); FlowLog("sensor deactivate"); return S_OK; }
 static HRESULT WINAPI SensorExtendedInfo(PWINBIO_PIPELINE p, PWINBIO_EXTENDED_SENSOR_INFO info, SIZE_T size)
 {
     UNREFERENCED_PARAMETER(p);
@@ -220,6 +236,7 @@ static HRESULT WINAPI EngineAttach(PWINBIO_PIPELINE p)
 
 static HRESULT WINAPI EngineDetach(PWINBIO_PIPELINE p)
 {
+    FlowAbort();
     if (p->EngineContext) HeapFree(GetProcessHeap(), 0, p->EngineContext);
     p->EngineContext = NULL;
     return S_OK;

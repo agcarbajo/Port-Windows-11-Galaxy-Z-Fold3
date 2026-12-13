@@ -201,3 +201,11 @@ Results: without the SPU, credential 11 fails with `strongbox_unwrap -10007`; wi
   - Identification: an unusable capture right after arming (the interrupt line already high) is re-armed silently instead
     of being reported as a failed scan.
 - Tested by the user: two fingers enrolled, both unlock Windows, other fingers rejected.
+
+## 2026-12-13 (night): service stop and screen-off unlock
+
+- With the lock screen waiting for a finger, WinBio waits on the pending capture without calling the adapter, so stopping or
+  restarting the service stayed in "stop pending". Adapter 0.3.9 watches the service state and cancels the pending sensor
+  I/O when it stops: a restart with the lock screen open now takes under 1 s.
+- The sensor also unlocks with the screen off. An option like Android's ("only with the screen on") would need a small
+  settings app that the adapter reads before arming a capture; not planned yet.

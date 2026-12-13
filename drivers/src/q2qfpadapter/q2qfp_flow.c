@@ -1,5 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * q2qfp_flow 0.2.3 (2026-12-09): TA bio index 1..4 (fpg9: index 0 -> 0x33 at 100 %, no template).
+ * q2qfp_flow 0.3.9 (2026-12-13, dst1: Stop-Service WbioSrvc with the lock-screen identify pending stayed in STOP_PENDING > 40 s
+ *   and the adapter received no cancel at all: WinBio waits for the pending capture before it cancels anything). FlowStopping():
+ *   abort flag OR the WbioSrvc service itself in STOP_PENDING (QueryServiceStatus, at most every 250 ms). The capture wait in
+ *   SensorFinishCapture and the silent waits here poll it, cancel their own I/O and return WINBIO_E_CANCELED. WinBio may also
+ *   wait on the capture's OVERLAPPED itself (no adapter code running): a watcher thread (own DLL reference) polls the same
+ *   state every 250 ms and cancels the pending sensor I/O (CancelIoEx) once the service is stopping.
+ * q2qfp_flow 0.3.8 (2026-12-13, dsv1: a WbioSrvc restart with an identify pending hung the test hook): no wait inside a WinBio
+ *   callback outlives a cancel, a detach or a service stop. FlowAbort() (no lock) ends any silent wait at once and is called
+ *   first by every teardown callback; each wait polls the abort flag every 15 ms. The silent identify wait has no limit of
+ *   its own (re-armed every 60 s without a touch, never reported as an error); the enrollment 0x27 retry stays at 8 s.
  * q2qfp_flow 0.3.7 (2026-12-13, user test with 0.3.6: finger 1 unlocks, finger 2 enrolled at index 2 never matches; lock
  *   screen shows 'could not scan' before any touch):
  *   - identify passes ALL stored templates, concatenated in index order as the Android HAL does (FPBAuthServiceStorage::
@@ -197,7 +207,7 @@ static BOOL WaitRetouch(DWORD ms)
     while (GetTickCount64() < end) {
         LONG l = IrqLevel();
         if (l < 0) return FALSE;
-        if (CancelReq) return FALSE;
+        if (FlowStopping()) return FALSE;
         if (!l) lifted = TRUE;
         else if (lifted) return TRUE;
         Sleep(15);
@@ -235,12 +245,40 @@ static HRESULT Prepare(VOID)
     return S_OK;
 }
 
+/* 0.3.9: stop watcher, one per process: cancels the pending sensor I/O when the service is stopping */
+static LONG WatcherStarted;
+static DWORD WINAPI StopWatcher(LPVOID mod)
+{
+    for (;;) {
+        Sleep(250);
+        if (FlowStopping()) {
+            HANDLE d = Device;
+            FlowLog("stop watcher: service stopping or cancel: pending sensor I/O cancelled (%p)", d);
+            if (d) CancelIoEx(d, NULL);
+            break;
+        }
+    }
+    InterlockedExchange(&WatcherStarted, 0);
+    FreeLibraryAndExitThread((HMODULE)mod, 0);
+}
+
+static VOID StartStopWatcher(VOID)
+{
+    HMODULE self = NULL;
+    HANDLE t;
+    if (InterlockedExchange(&WatcherStarted, 1)) return;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void *)StopWatcher, &self)) { InterlockedExchange(&WatcherStarted, 0); return; }
+    t = CreateThread(NULL, 0, StopWatcher, self, 0, NULL);
+    if (t) CloseHandle(t); else { FreeLibrary(self); InterlockedExchange(&WatcherStarted, 0); }
+}
+
 HRESULT FlowAttach(HANDLE device)
 {
     HRESULT hr = S_OK;
     EnterCriticalSection(&Lock);
     Device = device;
     Attached++;
+    StartStopWatcher();
     if (!Rsp) Rsp = (BYTE *)VirtualAlloc(NULL, 0xa0100, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!Req) Req = (BYTE *)VirtualAlloc(NULL, 0x96780, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!Rsp || !Req) { hr = E_OUTOFMEMORY; goto out; }
@@ -593,7 +631,9 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
              * to WinBio; re-arm identify (same templates) and wait silently for a real lift + touch, until WinBio cancels */
             DWORD tl2 = 0;
             ULONG k;
-            for (k = 0; k < 20 && !CancelReq; k++) {
+            /* 0.3.8: no count or time limit (the lock screen waits for a touch as long as it is shown): every 60 s without a
+             * touch the identify is simply re-armed, silently; only WinBio's cancel / detach / stop (FlowAbort) ends it */
+            for (k = 0; !CancelReq; k++) {
                 DWORD e;
                 FlowLog("identify: unusable capture (status 0x%lx index %lu): re-arm and wait for a new touch", st, w14);
                 ZeroMemory(Req, 0x40);
@@ -611,12 +651,18 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
                 NextOp = 1;
                 hr = DoLoop(FALSE, &op);
                 if (FAILED(hr) || op != OP_WAIT_IRQ) break;
-                if (!WaitRetouch(60000)) { FlowLog("identify: no new touch (cancel or 60 s)"); hr = WINBIO_E_CANCELED; break; }
+                if (!WaitRetouch(60000)) {
+                    if (CancelReq) { FlowLog("identify: wait ended by WinBio (cancel, detach or stop)"); hr = WINBIO_E_CANCELED; break; }
+                    FlowLog("identify: no touch in 60 s: re-arm silently");
+                    st = 0x27; w14 = 0;
+                    continue;
+                }
                 hr = DoLoop(FALSE, &op);
                 if (FAILED(hr)) break;
                 st = *(ULONG *)(Rsp + 4); w10 = *(ULONG *)(Rsp + 0x10); w14 = *(ULONG *)(Rsp + 0x14); ul = *(ULONG *)(Rsp + 0x96038);
                 if (!(op == 0 && (st == 0x27 || (st == 0 && (w14 < 1 || w14 > TA_MAX_FINGERS))))) break;
             }
+            if (SUCCEEDED(hr) && CancelReq) hr = WINBIO_E_CANCELED;   /* 0.3.8: ended by WinBio between two waits: a cancel, not a result */
             if (FAILED(hr)) { IdentifyIndex = -1; LeaveCriticalSection(&Lock); return hr; }
         }
         LastMatch = (op == 0 && st == 0 && w14 >= 1 && w14 <= TA_MAX_FINGERS && IdentifySet[w14]) ? (LONG)w14 : -1;
@@ -631,6 +677,33 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
     if (SUCCEEDED(hr) && enroll && EnrollPercent == before && EnrollPercent < 100) *reject = WINBIO_FP_POOR_QUALITY;
     LeaveCriticalSection(&Lock);
     return hr;
+}
+
+/* 0.3.8: called first by every WinBio teardown callback (cancel, detach, clear context, deactivate): ends a silent wait inside
+ * FlowFinish within 15 ms, without taking the lock that FlowFinish holds */
+VOID FlowAbort(VOID)
+{
+    InterlockedExchange(&CancelReq, 1);
+}
+
+/* 0.3.9: TRUE when WinBio asked for a cancel/detach (FlowAbort) or the biometric service is stopping (service stop, restart,
+ * Windows shutdown); the service state is read at most every 250 ms */
+BOOL FlowStopping(VOID)
+{
+    static SC_HANDLE scm, svc;
+    static ULONGLONG next;
+    static BOOL stopping;
+    SERVICE_STATUS ss;
+    if (CancelReq) return TRUE;
+    if (GetTickCount64() < next) return stopping;
+    next = GetTickCount64() + 250;
+    if (!svc) {
+        if (!scm) scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+        if (scm) svc = OpenServiceW(scm, L"WbioSrvc", SERVICE_QUERY_STATUS);
+    }
+    stopping = svc && QueryServiceStatus(svc, &ss) && ss.dwCurrentState == SERVICE_STOP_PENDING;
+    if (stopping) FlowAbort();
+    return stopping;
 }
 
 VOID FlowCancel(VOID)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-13 (night)
+
+- Fingerprint: service stop/restart no longer hangs. With the lock screen waiting for a finger, stopping or restarting the
+  Windows Biometric service used to stay in "stop pending"; the adapter (0.3.9) now cancels the pending sensor capture when
+  the service stops. Restart with the lock screen open: under 1 s. Enrolment and unlock are unchanged (confirmed by the user).
+- `q2qese` 0.2.0: the secure element goes to D3 when no handle is open (on the daily image its supply stays on).
+
 ## 2026-12-13 (later)
 
 - Fingerprint (Windows Hello) working. On the daily image, two fingers are enrolled from Settings, both unlock Windows and other
