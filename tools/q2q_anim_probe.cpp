@@ -4,6 +4,11 @@
 //
 // usage: q2q_anim_probe.exe ops <journal.jsonl> <label> <op> [<op> ...]     (interactive user session)
 //        q2q_anim_probe.exe counters <journal.jsonl> <seconds> [interval ms] (any session; SYSTEM in the hook)
+//        q2q_anim_probe.exe canary <journal.jsonl> <seconds> [interval ms]   (2026-12-13 stress: throttle canary; any session)
+//        q2q_anim_probe.exe spin <journal.jsonl> <cpu mask hex> <seconds>     (2026-12-14: one busy thread pinned per mask bit)
+// canary: every interval, on CPU 0 / 4 / 7 (one per cluster), a fixed dependent integer loop at TIME_CRITICAL priority:
+//   cold = first run (the governor's clock for a short burst), warm = best of 3 after 50 ms of spinning (what the cluster can
+//   deliver now; thermal / power limits). The loop length does not change; preemption only adds time.
 // ops:
 //   wait:<ms>          sample only
 //   watch:<ms>         a 40x40 topmost "heartbeat" window repainted every frame, so DWM composes every vsync: any gap is
@@ -722,11 +727,79 @@ static int run_counters(DWORD secs, DWORD interval)
     return 0;
 }
 
+static volatile unsigned long long CanarySink;
+static double canary_once(unsigned long long n)
+{
+    unsigned long long x = 0x9E3779B97F4A7C15ull;
+    LONGLONG a = qpc();
+    for (unsigned long long i = 0; i < n; ++i) x = x * 6364136223846793005ull + 1442695040888963407ull;
+    LONGLONG b = qpc();
+    CanarySink = x;
+    return qms(b - a);
+}
+
+static int run_canary(DWORD secs, DWORD interval)
+{
+    /* one CPU per cluster of the SM8350 (0 = A55, 4 = A78, 7 = X1; the clusters share their clock): "cold" = the first loop
+       on an idle-ish core (the clock the governor had: what a short UI burst gets), "warm" = best of 3 after 50 ms of spinning
+       on that core (the clock the cluster can deliver now: thermal / power limits) */
+    static const DWORD cpus[3] = {0, 4, 7};
+    const unsigned long long n = 2000000ull;
+    HANDLE th = GetCurrentThread();
+    jrow("{\"op\":\"canary-start\",\"up_ms\":%llu,\"interval_ms\":%lu,\"cpus\":[0,4,7],\"iters\":%llu,\"version\":2}", GetTickCount64(), interval, n);
+    ULONGLONG end = GetTickCount64() + (ULONGLONG)secs * 1000;
+    while (GetTickCount64() < end) {
+        std::string cold = "[", warm = "[";
+        for (int i = 0; i < 3; ++i) {
+            SetThreadAffinityMask(th, (DWORD_PTR)1 << cpus[i]);
+            SetThreadPriority(th, THREAD_PRIORITY_TIME_CRITICAL);
+            Sleep(0);
+            double c = canary_once(n);
+            LONGLONG spin = qpc() + Freq.QuadPart / 20;
+            while (qpc() < spin) canary_once(20000);
+            double best = 1e9;
+            for (int r = 0; r < 3; ++r) { double t = canary_once(n); if (t < best) best = t; }
+            SetThreadPriority(th, THREAD_PRIORITY_NORMAL);
+            char num[32];
+            snprintf(num, sizeof(num), "%s%.3f", i ? "," : "", c); cold += num;
+            snprintf(num, sizeof(num), "%s%.3f", i ? "," : "", best); warm += num;
+            Sleep(2);
+        }
+        jrow("{\"up_ms\":%llu,\"cold_ms\":%s],\"warm_ms\":%s]}", GetTickCount64(), cold.c_str(), warm.c_str());
+        Sleep(interval);
+    }
+    jrow("{\"op\":\"canary-end\",\"up_ms\":%llu}", GetTickCount64());
+    return 0;
+}
+
+static volatile LONG SpinStop;
+static DWORD WINAPI spin_thread(LPVOID p)
+{
+    SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)p);
+    unsigned long long x = 1;
+    while (!SpinStop) for (int i = 0; i < 100000; ++i) x = x * 6364136223846793005ull + 1442695040888963407ull;
+    CanarySink = x;
+    return 0;
+}
+
+static int run_spin(unsigned long long mask, DWORD secs)
+{
+    std::vector<HANDLE> th;
+    for (int c = 0; c < 64; ++c)
+        if (mask & (1ull << c)) th.push_back(CreateThread(nullptr, 0, spin_thread, (LPVOID)(DWORD_PTR)(1ull << c), 0, nullptr));
+    jrow("{\"op\":\"spin-start\",\"up_ms\":%llu,\"mask\":\"0x%llx\",\"threads\":%zu,\"secs\":%lu}", GetTickCount64(), mask, th.size(), secs);
+    Sleep(secs * 1000);
+    SpinStop = 1;
+    for (HANDLE h : th) { WaitForSingleObject(h, 5000); CloseHandle(h); }
+    jrow("{\"op\":\"spin-end\",\"up_ms\":%llu,\"mask\":\"0x%llx\"}", GetTickCount64(), mask);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     QueryPerformanceFrequency(&Freq);
     if (argc < 4) {
-        fprintf(stderr, "usage: q2q_anim_probe ops <journal> <label> <op>... | counters <journal> <seconds> [interval_ms]\n");
+        fprintf(stderr, "usage: q2q_anim_probe ops <journal> <label> <op>... | counters|canary <journal> <seconds> [interval_ms]\n");
         return 2;
     }
     J = fopen(argv[2], "a");
@@ -735,6 +808,8 @@ int main(int argc, char **argv)
         SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
         return run_counters((DWORD)atoi(argv[3]), argc > 4 ? (DWORD)atoi(argv[4]) : 1000);
     }
+    if (!strcmp(argv[1], "spin")) return run_spin(strtoull(argv[3], nullptr, 16), argc > 4 ? (DWORD)atoi(argv[4]) : 30);
+    if (!strcmp(argv[1], "canary")) return run_canary((DWORD)atoi(argv[3]), argc > 4 ? (DWORD)atoi(argv[4]) : 5000);
     if (!strcmp(argv[1], "ops") && argc >= 5) {
         strncpy_s(Label, argv[3], _TRUNCATE);
         return run_ops(argc - 4, argv + 4);

@@ -9,3 +9,4 @@ Technical summaries of the port. They describe the design and results; they are 
 | [fingerprint.md](fingerprint.md) | Side fingerprint sensor: TrustZone-only bus, the Samsung trusted app path, WinBio driver stack (in progress) |
 | [benchmarks.md](benchmarks.md) | Geekbench 7: why it found no GPU, 8-bit storage and int8 for turnip on a6xx; CPU core placement |
 | [cellular-sim.md](cellular-sim.md) | Second SIM slot and eSIM: dual SIM layout of the modem, why Windows only uses slot 1 |
+| [sustained-load.md](sustained-load.md) | CPU throttling under load, native ARM64 JDK for Android builds, GPU thermal cap |

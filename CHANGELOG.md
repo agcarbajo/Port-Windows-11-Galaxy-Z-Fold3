@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-14 (night)
+
+- Sustained load measured with no desktop session (`research/sustained-load.md`). Under load the A78/X1 clusters throttle to
+  as low as 30 % of their clock with the hottest CPU sensor at ~85 C; the GPU settles at ~70 % of its start rate under the
+  miniport's thermal cap. No TDRs or crashes in the GPU and build runs.
+- Android development: with a native ARM64 JDK in `%USERPROFILE%\.jdks` (Gradle finds it by itself), a full Android build
+  takes 1 min 44 s instead of not finishing in 8 min on the x64 JDK Gradle would download. Excluding the build folders from
+  Defender cuts another 20-25 %.
+- `tools/q2q_anim_probe.cpp`: `canary` (per-cluster delivered clock) and `spin` (pinned busy threads) modes.
+
 ## 2026-12-13 (night)
 
 - Fingerprint: service stop/restart no longer hangs. With the lock screen waiting for a finger, stopping or restarting the
