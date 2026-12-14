@@ -56,3 +56,16 @@ detects that folder by itself, and with Studio's x64 runtime as the launcher, th
 An off-screen Direct3D 11 load (a full-screen pixel shader) starts at 30 fps and settles at 21.5 fps after about 20 s. At
 88 C the miniport's thermal cap keeps the GPU at its 443 MHz level most of the time. It stays the same with all 8 CPU
 cores busy. There were no TDRs and no crashes.
+
+## CPU idle states (not adopted)
+
+Moving the eight processors under processor containers (`ACPI0010`) and adding `_LPI` states from this phone's device tree
+(core WFI / rail power collapse, L3 power collapse) was tried on 2026-12-14:
+
+- With the containers, Windows reports "ACPI LPI" idle states and "Power Engine Plugin" performance states: the Qualcomm PEP
+  takes over CPU frequency, but its table has max = min (300 / 710 MHz), so every core stays at its lowest clock. Cool, but a
+  build is 1.8x slower.
+- With the PEP's processor management off (`qcpep\Parameters\EnableProcessorManagement = 0`) the idle states work at full clocks
+  (the A55 cores power-collapse 75-90 % of the time at idle), but the idle temperature does not change measurably with the lock
+  screen on.
+
