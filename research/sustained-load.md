@@ -69,3 +69,23 @@ Moving the eight processors under processor containers (`ACPI0010`) and adding `
   (the A55 cores power-collapse 75-90 % of the time at idle), but the idle temperature does not change measurably with the lock
   screen on.
 
+
+## Interrupts at idle (lock screen on)
+
+`tools/analyze_q2q_isr.py` reads a kernel trace (interrupt, DPC and sampled-stack events) taken at idle with the lock screen
+on. For each interrupt vector it gives the rate, the burst shape, and the drivers seen in the sampled stacks during its
+bursts. On 2026-12-14, two of our own drivers were about half of the ~500 interrupts/s:
+
+- **Inner touch (~130/s).** The panel is polled over SPI on every tick of an 8 ms timer, whether or not it is touched.
+  The global timer resolution is now 15.6 ms, so that timer really fires at ~64 Hz, also while a finger is down.
+- **Battery driver, USB-C/charger poll (~114/s).** Every 500 ms it reads about 14 registers over I2C, even with nothing
+  plugged in.
+
+Two changes are being tested; they are not adopted yet:
+
+- the touch controller's attention line (an MMIO read) decides whether the FIFO is read, and a 1 ms timer resolution is
+  requested only while a finger is down;
+- the battery driver reads only the CC status while the port is quiet.
+
+Together these vectors went from ~240 to ~85 interrupts/s with no regressions in five boots. The touch feel still has to
+be checked by hand.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-14 (morning)
+
+- Idle interrupts traced to their drivers (`research/sustained-load.md`, `tools/analyze_q2q_isr.py`): the inner touch poll
+  (~130/s) and the battery driver's USB-C poll (~114/s) were about half of the total with the lock screen on. Lighter
+  versions of both are being tested; they bring those two vectors to ~85/s and are not adopted yet.
+
 ## 2026-12-14 (night)
 
 - Sustained load measured with no desktop session (`research/sustained-load.md`). Under load the A78/X1 clusters throttle to
