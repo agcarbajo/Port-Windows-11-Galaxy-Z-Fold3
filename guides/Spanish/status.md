@@ -3,7 +3,7 @@
 [Inicio](../../README.md) | [English](../English/status.md) | **Español**
 
 - Dispositivo: **Samsung Galaxy Z Fold3 — SM-F926B / q2q**
-- Última actualización: **2026-12-09**
+- Última actualización: **2026-12-16**
 - Releases: todavía ninguna
 
 ✅ Funciona · ⚠️ Parcial · ❌ No funciona · ❔ Sin probar
@@ -16,7 +16,7 @@
 | Pantalla exterior | ✅ | 120 Hz, 60/120 Hz seleccionable, brillo; EDID propio (tamaño físico), escala 100–125 %; plegado funcionan el control de brillo y el bloqueo de rotación de Windows |
 | Extender / una sola pantalla | ✅ | Solo interior, solo exterior o las dos, desde Configuración |
 | Detección de plegado | ✅ | Windows cambia entre la pantalla interior y la exterior al plegar y desplegar (a la exterior en unos 0,3 s) |
-| Pantalla externa (USB-C) | ✅ | DisplayPort alt mode nativo (asignación D, 2 carriles) como tercera pantalla, 1080p; extender y duplicar; desenchufar y volver a enchufar funciona |
+| Pantalla externa (USB-C) | ✅ | DisplayPort alt mode nativo (asignación D, 2 carriles) como tercera pantalla; modos EDID completos hasta 120 Hz con vsync sincronizado por hardware, resolución y frecuencia seleccionables desde Configuración; extender, duplicar y reconexión en caliente |
 | Pantalla externa con el móvil cerrado | ✅ | Siguen encendidas la exterior y la externa; con la funda cerrada sobre la exterior, solo la externa |
 
 ## GPU (Adreno 660)
@@ -47,7 +47,7 @@ enlaza un búfer de almacenamiento de 547 MiB y los descriptores de la A660 lleg
 | Proximidad | ✅ | |
 | Ángulo de bisagra | ❌ | El concentrador de sensores no lo publica |
 | Barómetro | ❌ | |
-| Huella | 🟡 | La app de TrustZone de Samsung carga y lee el sensor; Windows muestra el lector. La app acepta el token de autenticación de Gatekeeper desde Windows (probado sin dedo); la inscripción, la identificación y Windows Hello con el dedo aún no están probados |
+| Huella | ✅ | Inscripción y desbloqueo de Windows Hello mediante la app TrustZone de Samsung (`q2qfpadapter` 0.4.0, identificación multibloque para varias plantillas y guardado atómico); requiere cuenta de Windows con PIN |
 
 ## Conectividad
 

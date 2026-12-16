@@ -3,7 +3,7 @@
 [Home](../../README.md) | **English** | [Español](../Spanish/status.md)
 
 - Device: **Samsung Galaxy Z Fold3 — SM-F926B / q2q**
-- Last updated: **2026-12-09**
+- Last updated: **2026-12-16**
 - Releases: none yet
 
 ✅ Working · ⚠️ Partial · ❌ Not working · ❔ Not tested
@@ -16,7 +16,7 @@
 | Cover panel | ✅ | 120 Hz, 60/120 Hz selectable, brightness; own EDID (physical size), 100–125 % scaling; folded, the Windows brightness slider and rotation lock work |
 | Extend / single screen | ✅ | Inner only, cover only and both, from Settings |
 | Fold detection | ✅ | Windows switches between the inner and cover panels when folding / unfolding (cover in about 0.3 s) |
-| External display (USB-C) | ✅ | Native DisplayPort alt mode (pin assignment D, 2 lanes) as a third screen, 1080p; extend and duplicate; unplug / replug works |
+| External display (USB-C) | ✅ | Native DisplayPort alt mode (pin assignment D, 2 lanes) as a third screen; full EDID modes up to 120 Hz with hardware-locked vsync, resolution and refresh rate selectable in Settings; extend, duplicate, hot-plug |
 | External display while folded | ✅ | The cover and external screens stay on; with the case closed over the cover, the external only |
 
 ## GPU (Adreno 660)
@@ -47,7 +47,7 @@ validation: it binds a 547 MiB storage buffer, and the A660 descriptors reach 25
 | Proximity | ✅ | |
 | Hinge angle | ❌ | Not published by the sensor hub |
 | Barometer | ❌ | |
-| Fingerprint | 🟡 | Samsung's TrustZone app loads and reads the sensor; Windows lists the reader. The app accepts the Gatekeeper auth token from Windows (tested without a finger); enrollment, identification and Windows Hello with a finger are not tested yet |
+| Fingerprint | ✅ | Windows Hello enrollment and unlock through Samsung's TrustZone app (`q2qfpadapter` 0.4.0, multi-template chunked identify and atomic template persistence); needs a Windows account with a PIN |
 
 ## Connectivity
 

@@ -34,3 +34,5 @@ fingers rejected. Needs a Windows account with a PIN, the boot task `services/Q2
 - `q2q_fptest kminit`: keymaster64 start-up (0x200, 0x207, 0x20d DMA bind, 0x215, 0x3121, 0x2116 CONFIGURE), needed before
   credential 11 can be unwrapped through the SPU.
 - The TA image is OEM firmware. It is not part of this repository; take it from your own device's firmware.
+
+Since `0.4.0` (2026-12-16): `q2qfp_flow.c` sends `TA_IDENTIFY_INIT` in up to 4 chunks (`0x258000` bytes total, matching the Android HAL) so multiple templates exceeding `0x96000` bytes do not truncate, validates the 12-byte template header on load and update, and writes updated templates atomically (`.new` + readback + `.prev` backup/recovery).

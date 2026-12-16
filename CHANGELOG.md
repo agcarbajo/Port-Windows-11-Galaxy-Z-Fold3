@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026-12-16
+
+- Display / KMD (`h4r6e10`, `drivers/src/q2qa660`, `services/Q2qDpxDaily` `ev12`):
+  - External DisplayPort (target 2) now exposes co-functional non-identity scaled modes (`source <= target`) when Settings requests `AspectRatioCenteredMax`, matching Windows 11 `Display.dll`'s `SetDisplayConfig` validation path.
+  - Deduplicated synthetic VIC 63 `1080p120` when the monitor EDID already provides a `1920x1080` ~120 Hz timing, added nearest-Hz (`+-1 Hz`) fallback on commit, and tracked `ModeIdx` in the DP link state so same-pixel-clock rate changes (`1080p60 <-> 1080p50`, `720p60 <-> 720p50`) retrain cleanly.
+  - Verified on device with Windows 11 Settings UI Automation (`120 <-> 60 Hz` in Advanced display and resolution switching on the inner panel, fold/rotation unchanged, zero crashes/TDRs).
+- Fingerprint (`q2qfpadapter` `0.4.0`, `drivers/src/q2qfpadapter`):
+  - Multi-chunk `TA_IDENTIFY_INIT` up to `4 * 0x96000` (`0x258000` bytes), matching the Android HAL (`libbauthserver.so`). Previously, two enrolled templates growing past `0x96000` bytes (614 400 B) after a template update were truncated in memory and caused instant `op 0` / biometric event 1005.
+  - Added 12-byte Samsung template header validation on read and before persistence, atomic `.new` write with readback + `FlushFileBuffers` + `.prev` backup/recovery, and a `sawCapture` resting-finger guard.
+  - Verified on device: both existing enrolled templates (`616 988 B` total) load intact across two chunks and `securefp` confirms both active slots (`1:2:`) reaching `op 4` (waiting for finger) with no re-enrollment required.
+
+## 2026-12-15
+
+- External display at 120 Hz (`h4r6e1..e8`, `q2qfold` `1.5.6`, `q2qbatt` `0.3.25`):
+  - Direct DMA0 scanout adoption of external primaries, full EDID (block 0 + CEA extension) mode parsing up to 120 Hz, hardware-locked vsync pacing, fast present path without holding the engine lock, and external display thread priority boost. Confirmed fluid 120 fps output on a 1080p 120 Hz monitor over USB-C HDMI.
+  - `q2qbatt` `0.3.25`: idle USB-C poll reduction ("lite" mode), USB-PD 9 V negotiation and powered hub hot-plug handling.
+  - `q2qfold` `1.5.6`: updated external display policy and diagnostic controls (`ExtModeProbe=0` default).
+- UEFI `rr4` (`uefi/drivers/Q2qRebootRecovery`):
+  - Adds a `"Reboot to recovery (TWRP)"` entry to the Volume+ UEFI boot menu using the `misc` BCB (`boot-recovery`), and snapshots/restores consumed `\q2q\*.once` markers (`ipa-pil.once`, `spss-pil.once`) before rebooting so mobile data and Windows Hello remain ready on the next Windows boot. Confirmed on device.
+- Cellular (`tools/cellular/mbbfilter/build_q2qmbbfilter_prov24c.py`):
+  - Shutdown safety fix preventing a bugcheck when powering down after a modem RF failure.
+
 ## 2026-12-14 (morning)
 
 - Idle interrupts traced to their drivers (`research/sustained-load.md`, `tools/analyze_q2q_isr.py`): the inner touch poll

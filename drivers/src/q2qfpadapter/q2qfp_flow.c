@@ -1,4 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * q2qfp_flow 0.4.0 (2026-12-16): multi-chunk identify_init + validated atomic template storage + resting-finger arm guard.
+ *   - Samsung HAL (FPBAuthService::identify) sends concatenated templates up to 4 * 0x96000 bytes (0x258000 B) in 0x96000-byte
+ *     chunks via TA_IDENTIFY_INIT with Req+4 = chunk index (0..3), ending on the first chunk < 0x96000 (or an explicit 0-byte
+ *     chunk when total is an exact multiple of 0x96000). Earlier versions truncated at 0x96000, corrupting multi-finger identify
+ *     once 2+ updated templates exceeded 614,400 bytes.
+ *   - Every template read/write validates Samsung's 12-byte header size (be32[0]+0x74 == len || be32[2]+0x0a == len), writes
+ *     atomically via .new with readback verification, preserves the previous valid file as .prev, and auto-recovers from .prev
+ *     if the primary file is ever damaged.
+ *   - If identify_do completes an immediate capture inside FlowArm (finger still resting after unlock), any valid template update
+ *     is persisted and identify is re-armed instead of falling through to FdtOnly ("nothing enrolled").
  * q2qfp_flow 0.2.3 (2026-12-09): TA bio index 1..4 (fpg9: index 0 -> 0x33 at 100 %, no template).
  * q2qfp_flow 0.3.9 (2026-12-13, dst1: Stop-Service WbioSrvc with the lock-screen identify pending stayed in STOP_PENDING > 40 s
  *   and the adapter received no cancel at all: WinBio waits for the pending capture before it cancels anything). FlowStopping():
@@ -82,7 +92,10 @@
 #define TA_MAX_FINGERS 4      /* securefp keeps bio indexes 1..4 */
 #define USERID "0"
 #define STOREPATH "/data/vendor/biometrics/fp/User_0"
-#define TEMPL_MAX 0x96000
+#define TEMPL_CHUNK_MAX 0x96000U
+#define TEMPL_MAX_CHUNKS 4U
+#define TEMPL_SINGLE_MAX TEMPL_CHUNK_MAX
+#define TEMPL_ALL_MAX (TEMPL_CHUNK_MAX * TEMPL_MAX_CHUNKS)
 
 typedef struct { LONG Index; ULONG SubFactor; WINBIO_IDENTITY Identity; } MAP_ENTRY;
 
@@ -95,6 +108,8 @@ static BOOL EnrollActive, EnrollInitDone, EnrollCancelled;
 static ULONG EnrollPercent, EnrollIndex;
 static BYTE *Rsp;           /* 0xa0100 bytes */
 static BYTE *Req;           /* 0x96780 bytes */
+static BYTE *AllTempl;      /* 0.4.0: 4 * 0x96000 = 0x258000 bytes (multi-chunk identify_init) */
+static BYTE *VerifyBuf;     /* 0.4.0: 0x96000 bytes for WriteTemplate readback verification */
 static LONG LastMatch = -1;
 static LONG IdentifyIndex = -1;   /* first template passed to identify_init, -1 = none (touch detection only) */
 static LONG IdentifySet[TA_MAX_FINGERS + 1];   /* 0.3.7: IdentifySet[i] = 1 when index i was passed */
@@ -159,6 +174,114 @@ static BOOL WriteAll(const WCHAR *name, const BYTE *buf, DWORD len)
     ok = WriteFile(f, buf, len, &w, NULL) && w == len && FlushFileBuffers(f);
     CloseHandle(f);
     return ok && MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
+static ULONG ReadBe32(const BYTE *p)
+{
+    return ((ULONG)p[0] << 24) | ((ULONG)p[1] << 16) | ((ULONG)p[2] << 8) | (ULONG)p[3];
+}
+
+/* 0.4.0: Samsung FPBAuthServiceStorage::isValidTemplFormat */
+static BOOL IsValidTemplate(const BYTE *buf, DWORD len)
+{
+    ULONG h0, h8;
+    if (!buf || len < 12 || len > TEMPL_SINGLE_MAX) return FALSE;
+    h0 = ReadBe32(buf);
+    h8 = ReadBe32(buf + 8);
+    return (h0 + 0x74U == len) || (h8 + 0x0aU == len);
+}
+
+/* Read an entire file without silent truncation; returns FALSE if size > max or read fails */
+static BOOL ReadExactFile(const WCHAR *name, BYTE *buf, DWORD max, DWORD *len)
+{
+    WCHAR path[MAX_PATH];
+    HANDLE f;
+    LARGE_INTEGER sz;
+    DWORD got = 0;
+    BOOL ok;
+    *len = 0;
+    _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\%s", DIR, name);
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (LONGLONG)max) {
+        FlowLog("template file %ls invalid size %lld (max %lu)", name, sz.QuadPart, max);
+        CloseHandle(f);
+        return FALSE;
+    }
+    ok = ReadFile(f, buf, (DWORD)sz.QuadPart, &got, NULL) && got == (DWORD)sz.QuadPart;
+    CloseHandle(f);
+    if (!ok) return FALSE;
+    *len = got;
+    return TRUE;
+}
+
+/* Atomic validated template save: verify header before write, write .new + flush + full readback verify, keep old valid as .prev */
+static BOOL WriteTemplate(ULONG idx, const BYTE *buf, DWORD len)
+{
+    WCHAR name[32], prevName[40], tmpName[40], path[MAX_PATH], prevPath[MAX_PATH], tmpPath[MAX_PATH];
+    HANDLE f;
+    DWORD w = 0, got = 0, oldLen = 0;
+    BOOL ok;
+    if (!IsValidTemplate(buf, len)) {
+        FlowLog("template %lu rejected before write: invalid header/length (%lu B)", idx, len);
+        return FALSE;
+    }
+    _snwprintf_s(name, 32, _TRUNCATE, L"templ-%lu.bin", idx);
+    _snwprintf_s(prevName, 40, _TRUNCATE, L"templ-%lu.bin.prev", idx);
+    _snwprintf_s(tmpName, 40, _TRUNCATE, L"templ-%lu.bin.new", idx);
+    _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\%s", DIR, name);
+    _snwprintf_s(prevPath, MAX_PATH, _TRUNCATE, L"%s\\%s", DIR, prevName);
+    _snwprintf_s(tmpPath, MAX_PATH, _TRUNCATE, L"%s\\%s", DIR, tmpName);
+    f = CreateFileW(tmpPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        FlowLog("template %lu write open failed err %lu", idx, GetLastError());
+        return FALSE;
+    }
+    ok = WriteFile(f, buf, len, &w, NULL) && w == len && FlushFileBuffers(f);
+    CloseHandle(f);
+    if (!ok) {
+        DeleteFileW(tmpPath);
+        FlowLog("template %lu write/flush failed (%lu/%lu B)", idx, w, len);
+        return FALSE;
+    }
+    if (!VerifyBuf || !ReadExactFile(tmpName, VerifyBuf, TEMPL_SINGLE_MAX, &got) || got != len || memcmp(VerifyBuf, buf, len) != 0) {
+        DeleteFileW(tmpPath);
+        FlowLog("template %lu readback verify failed (got %lu want %lu): keeping previous", idx, got, len);
+        return FALSE;
+    }
+    /* Backup current valid template to .prev before atomic swap */
+    if (ReadExactFile(name, VerifyBuf, TEMPL_SINGLE_MAX, &oldLen) && IsValidTemplate(VerifyBuf, oldLen)) {
+        WriteAll(prevName, VerifyBuf, oldLen);
+    }
+    if (!MoveFileExW(tmpPath, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmpPath);
+        FlowLog("template %lu atomic rename failed err %lu", idx, GetLastError());
+        return FALSE;
+    }
+    FlowLog("template %lu saved atomically (%lu B, verified; prev %lu B)", idx, len, oldLen);
+    return TRUE;
+}
+
+/* Read & validate a template, automatically recovering from .prev if the primary file is missing or invalid */
+static BOOL ReadTemplate(LONG idx, BYTE *dst, DWORD maxLen, DWORD *outLen)
+{
+    WCHAR name[32], prevName[40];
+    DWORD got = 0;
+    *outLen = 0;
+    _snwprintf_s(name, 32, _TRUNCATE, L"templ-%ld.bin", idx);
+    _snwprintf_s(prevName, 40, _TRUNCATE, L"templ-%ld.bin.prev", idx);
+    if (ReadExactFile(name, dst, maxLen, &got) && IsValidTemplate(dst, got)) {
+        *outLen = got;
+        return TRUE;
+    }
+    if (got) FlowLog("template %ld primary invalid (%lu B): checking .prev backup", idx, got);
+    if (ReadExactFile(prevName, dst, maxLen, &got) && IsValidTemplate(dst, got)) {
+        FlowLog("template %ld recovered from .prev (%lu B)", idx, got);
+        WriteAll(name, dst, got);
+        *outLen = got;
+        return TRUE;
+    }
+    return FALSE;
 }
 
 VOID FlowInit(VOID)
@@ -281,7 +404,9 @@ HRESULT FlowAttach(HANDLE device)
     StartStopWatcher();
     if (!Rsp) Rsp = (BYTE *)VirtualAlloc(NULL, 0xa0100, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!Req) Req = (BYTE *)VirtualAlloc(NULL, 0x96780, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!Rsp || !Req) { hr = E_OUTOFMEMORY; goto out; }
+    if (!AllTempl) AllTempl = (BYTE *)VirtualAlloc(NULL, TEMPL_ALL_MAX, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!VerifyBuf) VerifyBuf = (BYTE *)VirtualAlloc(NULL, TEMPL_SINGLE_MAX, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!Rsp || !Req || !AllTempl || !VerifyBuf) { hr = E_OUTOFMEMORY; goto out; }
     if (!Open) {
         DWORD e = TaOpen(&Ta);
         FlowLog("ta open err %lu if %lu ver %lu.%lu", e, Ta.InterfaceVersion, Ta.Major, Ta.Minor);
@@ -390,27 +515,29 @@ static DWORD EnrollInit(const char *tag, ULONG index)
     return Call(tag, TA_ENROLL_INIT, 0x180, 0x40);
 }
 
-/* 0.3.7: every mapped index with a stored template, concatenated at Req+0x10c in index order (Android HAL readAllTemplates);
- * returns the first index (-1 if none), *len = total length, IdentifySet marks the indexes passed */
-static LONG TemplateIndex(DWORD *len)
+/* 0.4.0: load every valid mapped template into AllTempl (up to 4 * 0x96000 B, never truncating) */
+static LONG LoadAllTemplates(DWORD *len)
 {
     MAP_ENTRY m[MAX_FINGERS];
     DWORD n = 0, i, total = 0;
     LONG first = -1, idx;
     ZeroMemory((void *)IdentifySet, sizeof(IdentifySet));
+    *len = 0;
+    if (!AllTempl) return -1;
     ReadAll(L"map.bin", (BYTE *)m, sizeof(m), &n);
     for (idx = 1; idx <= TA_MAX_FINGERS; idx++) {
         for (i = 0; i < n / sizeof(MAP_ENTRY) && m[i].Index != idx; i++) { }
         if (i == n / sizeof(MAP_ENTRY)) continue;
         {
-            WCHAR name[32];
-            DWORD got = 0;
-            _snwprintf_s(name, 32, _TRUNCATE, L"templ-%ld.bin", idx);
-            if (ReadAll(name, Req + 0x10c + total, TEMPL_MAX - total, &got) && got) {
+            DWORD got = 0, avail = TEMPL_ALL_MAX - total;
+            if (avail > TEMPL_SINGLE_MAX) avail = TEMPL_SINGLE_MAX;
+            if (ReadTemplate(idx, AllTempl + total, avail, &got) && got) {
                 total += got;
                 IdentifySet[idx] = 1;
                 if (first < 0) first = idx;
-                FlowLog("identify: template %ld (%lu B) at +%lu", idx, got, total - got);
+                FlowLog("identify: template %ld (%lu B, valid) at +%lu (total %lu)", idx, got, total - got, total);
+            } else {
+                FlowLog("identify: template %ld skipped (missing or invalid)", idx);
             }
         }
     }
@@ -418,10 +545,40 @@ static LONG TemplateIndex(DWORD *len)
     return first;
 }
 
+/* 0.4.0: send AllTempl[0..total) via TA_IDENTIFY_INIT in 0x96000-byte chunks (FPBAuthService::identify loop) */
+static DWORD SendIdentifyInit(const char *tag, DWORD total)
+{
+    ULONG chunk;
+    DWORD e = 0;
+    for (chunk = 0; chunk < TEMPL_MAX_CHUNKS; chunk++) {
+        DWORD off = chunk * TEMPL_CHUNK_MAX;
+        DWORD rem = total > off ? total - off : 0;
+        DWORD clen = rem > TEMPL_CHUNK_MAX ? TEMPL_CHUNK_MAX : rem;
+        char ctag[48];
+        ZeroMemory(Req, 0x965c0);
+        *(ULONG *)(Req + 4) = chunk;
+        *(ULONG *)(Req + 8) = 1;
+        memcpy(Req + 0xc, USERID, sizeof(USERID) - 1);
+        if (clen) memcpy(Req + 0x10c, AllTempl + off, clen);
+        *(ULONG *)(Req + 0x9610c) = clen;
+        memcpy(Req + 0x96559, STOREPATH, sizeof(STOREPATH) - 1);
+        _snprintf_s(ctag, sizeof(ctag), _TRUNCATE, "%s[%lu/%luB]", tag, chunk, clen);
+        e = Call(ctag, TA_IDENTIFY_INIT, 0x965c0, 0x1c0);
+        if (e) return e;
+        if (*(ULONG *)(Rsp + 4) != 0) {
+            FlowLog("%s: TA status 0x%lx at chunk %lu", tag, *(ULONG *)(Rsp + 4), chunk);
+            return ERROR_GEN_FAILURE;
+        }
+        if (clen < TEMPL_CHUNK_MAX) break;
+    }
+    return 0;
+}
+
 /* call *_do until the TA asks for the interrupt (or gives up); returns the last opcode in *op */
-static HRESULT DoLoop(BOOL enroll, ULONG *op)
+static HRESULT DoLoop(BOOL enroll, ULONG *op, BOOL *sawCapture)
 {
     ULONG k;
+    if (sawCapture) *sawCapture = FALSE;
     for (k = 0; k < 40; k++) {
         DWORD e;
         ZeroMemory(Req, 0x40);
@@ -440,14 +597,13 @@ static HRESULT DoLoop(BOOL enroll, ULONG *op)
             if (EnrollPercent >= 100) {
                 DWORD tl = *(ULONG *)(Rsp + 0x9601c);
                 if (*(ULONG *)(Rsp + 4)) FlowLog("enroll: 100 %% with status 0x%lx (no template)", *(ULONG *)(Rsp + 4));
-                if (tl && tl <= TEMPL_MAX) {
-                    WCHAR name[32];
-                    _snwprintf_s(name, 32, _TRUNCATE, L"templ-%lu.bin", EnrollIndex);
-                    WriteAll(name, Rsp + 0x1c, tl);
+                if (tl && tl <= TEMPL_SINGLE_MAX) {
+                    WriteTemplate(EnrollIndex, Rsp + 0x1c, tl);
                 }
                 return S_OK;
             }
         } else {
+            if (*op == 5 || *op == 6) { if (sawCapture) *sawCapture = TRUE; }
             FlowLog("identify op %lu status 0x%lx w10 %lu w14 %ld upd %lu", *op, *(ULONG *)(Rsp + 4), *(ULONG *)(Rsp + 0x10), *(LONG *)(Rsp + 0x14),
                     *(ULONG *)(Rsp + 0x96038));
         }
@@ -516,16 +672,9 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
         LONG ti;
         LastMatch = -1;
         IdentifyIndex = -1;
-        ZeroMemory(Req, 0x965c0);
-        ti = TemplateIndex(&tl);
+        ti = LoadAllTemplates(&tl);
         if (ti >= 0 && SUCCEEDED(Session(FALSE))) {
-            ZeroMemory(Req, 0x10c);
-            ZeroMemory(Req + 0x10c + tl, 0x965c0 - 0x10c - tl);
-            *(ULONG *)(Req + 8) = 1;
-            memcpy(Req + 0xc, USERID, sizeof(USERID) - 1);
-            *(ULONG *)(Req + 0x9610c) = tl;
-            memcpy(Req + 0x96559, STOREPATH, sizeof(STOREPATH) - 1);
-            e = Call("identify_init", TA_IDENTIFY_INIT, 0x965c0, 0x1c0);
+            e = SendIdentifyInit("identify_init", tl);
             if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
             IdentifyIndex = ti;
             NextOp = 1;
@@ -534,8 +683,34 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
         }
     }
     FdtOnly = FALSE;
-    if (!enroll && IdentifyIndex < 0) { hr = S_OK; op = 0; }
-    else hr = DoLoop(enroll, &op);
+    {
+        BOOL sawCap = FALSE;
+        if (!enroll && IdentifyIndex < 0) { hr = S_OK; op = 0; }
+        else hr = DoLoop(enroll, &op, &sawCap);
+        /* 0.4.0: if finger was still resting at FlowArm time, identify_do ran op 5/6 -> op 0 immediately; persist any valid
+         * template update and re-arm identify (up to 3 times) instead of dropping into FdtOnly ("nothing enrolled"). */
+        if (SUCCEEDED(hr) && !enroll && IdentifyIndex >= 0 && op == 0 && sawCap) {
+            ULONG retry;
+            for (retry = 0; retry < 3 && SUCCEEDED(hr) && op == 0 && sawCap && !FlowStopping(); retry++) {
+                ULONG st = *(ULONG *)(Rsp + 4), w14 = *(ULONG *)(Rsp + 0x14), ul = *(ULONG *)(Rsp + 0x96038);
+                DWORD tl2 = 0;
+                if (st == 0 && w14 >= 1 && w14 <= TA_MAX_FINGERS && IdentifySet[w14] && ul && ul <= TEMPL_SINGLE_MAX) {
+                    WriteTemplate(w14, Rsp + 0x38, ul);
+                }
+                FlowLog("identify: immediate capture during arm (st 0x%lx idx %lu upd %lu): re-arming (%lu/3)", st, w14, ul, retry + 1);
+                ZeroMemory(Req, 0x40);
+                Call("cancel(arm-rearm)", TA_CANCEL, 0x40, 0x40);
+                if (IrqLevel() == 1) Sleep(200);
+                FpKeyChain(&Ta, SensorType, FlowLog);
+                if (LoadAllTemplates(&tl2) < 0) { IdentifyIndex = -1; break; }
+                e = SendIdentifyInit("identify_init(arm-rearm)", tl2);
+                if (e) { hr = HRESULT_FROM_WIN32(e); break; }
+                NextOp = 1;
+                sawCap = FALSE;
+                hr = DoLoop(FALSE, &op, &sawCap);
+            }
+        }
+    }
     if (SUCCEEDED(hr) && enroll && op == 0 && EnrollPercent < 100) {
         /* 2026-12-07 user test 2 (adapter.log 14:19-14:21): after a sample closes (op 0, 5 %), enroll_do 1 only repeats that
          * op 0 response and finger detection is not re-armed, so the second capture waited for an interrupt that never came.
@@ -546,7 +721,7 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
         e = EnrollInit("enroll_init(rearm)", EnrollIndex);
         if (e) { LeaveCriticalSection(&Lock); return HRESULT_FROM_WIN32(e); }
         NextOp = 1;
-        hr = DoLoop(TRUE, &op);
+        hr = DoLoop(TRUE, &op, NULL);
         FlowLog("enroll re-arm: hr 0x%08lx op %lu", hr, op);
     }
     if (SUCCEEDED(hr) && !enroll && op == 0) {
@@ -554,7 +729,7 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
          * so Hello's 'touch the sensor' step waited forever. Arm detection through enroll (enroll_do 1 -> op 4), report the
          * touch as an identify capture without match, and cancel the enroll afterwards (nothing is finalised). */
         if (IdentifyIndex >= 0) {
-            /* identify_do with a template answered op 0 at once: nothing to wait for; treat as no match (never seen yet) */
+            /* identify_do with a template answered op 0 at once: nothing to wait for; treat as no match */
             FlowLog("identify: op 0 right after identify_init with a template");
         }
         ZeroMemory(Req, 0x40);
@@ -564,7 +739,7 @@ HRESULT FlowArm(WINBIO_BIR_PURPOSE purpose)
         e = Call("enroll_init(fdt)", TA_ENROLL_INIT, 0x180, 0x40);
         if (!e) {
             NextOp = 1;
-            hr = DoLoop(TRUE, &op);
+            hr = DoLoop(TRUE, &op, NULL);
             FdtOnly = SUCCEEDED(hr) && op == OP_WAIT_IRQ;
         } else hr = HRESULT_FROM_WIN32(e);
         FlowLog("identify with nothing enrolled: finger detection through enroll hr 0x%08lx op %lu fdt %d", hr, op, FdtOnly);
@@ -591,7 +766,7 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
         LeaveCriticalSection(&Lock);
         return S_OK;
     }
-    hr = DoLoop(enroll, &op);
+    hr = DoLoop(enroll, &op, NULL);
     if (SUCCEEDED(hr) && enroll && op == 0 && EnrollPercent == before && EnrollPercent < 100 && *(ULONG *)(Rsp + 4) == 0x27) {
         /* 0.3.6: a capture the TA could not use (finger still resting after the previous sample) is not reported to WinBio,
          * which counts every capture; re-arm and wait for a new touch inside this capture, at most 3 times / 8 s. */
@@ -604,10 +779,10 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
             e = EnrollInit("enroll_init(0x27)", EnrollIndex);
             if (e) break;
             NextOp = 1;
-            hr = DoLoop(TRUE, &op);
+            hr = DoLoop(TRUE, &op, NULL);
             if (FAILED(hr) || op != OP_WAIT_IRQ) break;
             if (!WaitRetouch((DWORD)(end - GetTickCount64()))) { FlowLog("enroll 0x27: no new touch in time"); break; }
-            hr = DoLoop(TRUE, &op);
+            hr = DoLoop(TRUE, &op, NULL);
             FlowLog("enroll 0x27 retry %lu: hr 0x%08lx op %lu status 0x%lx percent %lu", k + 1, hr, op, *(ULONG *)(Rsp + 4), EnrollPercent);
             if (FAILED(hr) || op != 0 || EnrollPercent != before || *(ULONG *)(Rsp + 4) != 0x27) break;
         }
@@ -639,17 +814,11 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
                 ZeroMemory(Req, 0x40);
                 Call("cancel(id-rearm)", TA_CANCEL, 0x40, 0x40);
                 FpKeyChain(&Ta, SensorType, FlowLog);
-                ZeroMemory(Req, 0x965c0);
-                if (TemplateIndex(&tl2) < 0) break;
-                ZeroMemory(Req, 0x10c);
-                *(ULONG *)(Req + 8) = 1;
-                memcpy(Req + 0xc, USERID, sizeof(USERID) - 1);
-                *(ULONG *)(Req + 0x9610c) = tl2;
-                memcpy(Req + 0x96559, STOREPATH, sizeof(STOREPATH) - 1);
-                e = Call("identify_init(rearm)", TA_IDENTIFY_INIT, 0x965c0, 0x1c0);
+                if (LoadAllTemplates(&tl2) < 0) break;
+                e = SendIdentifyInit("identify_init(rearm)", tl2);
                 if (e) break;
                 NextOp = 1;
-                hr = DoLoop(FALSE, &op);
+                hr = DoLoop(FALSE, &op, NULL);
                 if (FAILED(hr) || op != OP_WAIT_IRQ) break;
                 if (!WaitRetouch(60000)) {
                     if (CancelReq) { FlowLog("identify: wait ended by WinBio (cancel, detach or stop)"); hr = WINBIO_E_CANCELED; break; }
@@ -657,7 +826,7 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
                     st = 0x27; w14 = 0;
                     continue;
                 }
-                hr = DoLoop(FALSE, &op);
+                hr = DoLoop(FALSE, &op, NULL);
                 if (FAILED(hr)) break;
                 st = *(ULONG *)(Rsp + 4); w10 = *(ULONG *)(Rsp + 0x10); w14 = *(ULONG *)(Rsp + 0x14); ul = *(ULONG *)(Rsp + 0x96038);
                 if (!(op == 0 && (st == 0x27 || (st == 0 && (w14 < 1 || w14 > TA_MAX_FINGERS))))) break;
@@ -667,10 +836,8 @@ HRESULT FlowFinish(WINBIO_BIR_PURPOSE purpose, PWINBIO_REJECT_DETAIL reject)
         }
         LastMatch = (op == 0 && st == 0 && w14 >= 1 && w14 <= TA_MAX_FINGERS && IdentifySet[w14]) ? (LONG)w14 : -1;
         FlowLog("identify result status 0x%lx w10 %lu w14 %lu upd %lu -> match %ld", st, w10, w14, ul, LastMatch);
-        if (LastMatch >= 0 && ul && ul <= TEMPL_MAX) {
-            WCHAR name[32];
-            _snwprintf_s(name, 32, _TRUNCATE, L"templ-%ld.bin", LastMatch);
-            WriteAll(name, Rsp + 0x38, ul);
+        if (LastMatch >= 0 && ul && ul <= TEMPL_SINGLE_MAX) {
+            WriteTemplate((ULONG)LastMatch, Rsp + 0x38, ul);
         }
         IdentifyIndex = -1;
     }

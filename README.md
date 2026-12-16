@@ -19,10 +19,10 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 
 | Hardware | Status | Notes |
 | --- | :---: | --- |
-| Boot / UEFI | ✅ | Mu-Silicium UEFI in `boot`, TWRP kept in `recovery` |
+| Boot / UEFI | ✅ | Mu-Silicium UEFI in `boot`, TWRP kept in `recovery`, Volume+ boot menu includes `Reboot to recovery (TWRP)` |
 | Inner display | ✅ | 120 Hz (60/120 Hz selectable), brightness |
 | Cover display | ✅ | 120 Hz (60/120 Hz selectable), brightness; folded, the Windows brightness slider and rotation lock work |
-| External display (USB-C) | ✅ | Native DisplayPort alt mode as a third screen; extend, duplicate, hot-plug. Folded: cover and external screens, or the external only with the case closed |
+| External display (USB-C) | ✅ | Native DisplayPort alt mode as a third screen (up to 120 Hz, full EDID modes, resolution and refresh rate selectable in Settings); extend, duplicate, hot-plug. Folded: cover and external, or external only with the case closed |
 | GPU (Adreno 660) | ✅ | Own WDDM driver; Direct3D 9–12, Vulkan and OpenGL |
 | Inner touch | ✅ | |
 | Cover touch | ✅ | |

@@ -209,3 +209,9 @@ Results: without the SPU, credential 11 fails with `strongbox_unwrap -10007`; wi
   I/O when it stops: a restart with the lock screen open now takes under 1 s.
 - The sensor also unlocks with the screen off. An option like Android's ("only with the screen on") would need a small
   settings app that the adapter reads before arming a capture; not planned yet.
+
+## 2026-12-16: multi-template chunking and atomic persistence (adapter 0.4.0)
+
+- After a legitimate match-time template update grew two stored templates to `616 988 B` (`302 086 B` + `314 902 B`), adapter `0.3.9` truncated the concatenated buffer at `0x96000` (`614 400 B`), causing `securefp` to return `op 0` immediately on `identify_do`.
+- Disassembly of the Android HAL (`libbauthserver.so`) showed that `TA_IDENTIFY_INIT` accepts up to 4 chunks of `0x96000` bytes (`0x258000` bytes total, chunk index at request `+4`, terminated by a chunk `< 0x96000`) and checks the 12-byte template header (`be32(0)+0x74 == len || be32(8)+0x0a == len`).
+- Adapter `0.4.0` implements multi-chunk `identify_init`, 12-byte header validation, atomic `.new` + readback + `.prev` backup/recovery on template updates, and a `sawCapture` resting-finger guard. Verified on device: both existing templates load across two chunks, `securefp` echoes `1:2:`, and `identify_do` reaches `op 4` with no re-enrollment needed.
