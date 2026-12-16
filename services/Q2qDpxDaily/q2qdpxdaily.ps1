@@ -17,7 +17,7 @@
 # Q2qAltMode and the volatile Q2qAltTrial of the hooks are no longer read), DpxChild (persistent, set offline), any watchdog,
 # TWRP staging or restart. Kill switch: C:\Windows\Q2qDpxDaily\disabled (the revert writes it).
 # Log: C:\Windows\Q2qDpxDaily\log\dpxdaily.log, state changes only, rotated at 128 KiB (dpxdaily.1.log).
-# 2026-12-16 ev12 (scripts/derive/make_dpxdaily_ev12.py): the candidate KMD h4r6e10 684860D4 is a known DpxIn reader.
+# 2026-12-16 ev13 (scripts/derive/make_dpxdaily_ev13.py): the candidate KMDs h4r6e10 684860D4 and h4r6e11 EA9925F1 are known DpxIn readers.
 # 2026-12-15 ev10 (scripts/derive/make_dpxdaily_ev10.py): the candidate KMD h4r6e8 F3031B31 is a known DpxIn reader.
 # 2026-12-15 ev9 (scripts/derive/make_dpxdaily_ev9.py): the candidate KMD h4r6e7 D09CF176 is a known DpxIn reader.
 # 2026-12-15 ev8 (scripts/derive/make_dpxdaily_ev8.py): the candidate KMD h4r6e6 D1AF1E68 is a known DpxIn reader.
@@ -56,7 +56,8 @@ $KmdOk = @('F1077F64F37AEA3D23A92D1E1C5F775A0FA08B74B7F7CDB43DDC742132226601',  
            'D1AF1E68FFA326F81252FFFDAD230C5A324A21E726F68E0A2A824B38B3745F54',   # h4r6e6 (2026-12-15): h4r6e5 + highest rate by default, vsync lock, latch hold, same DpxIn contract
            'D09CF1766BAE614DF8005BE0463C933A3FE318DAD193E1049879EB517F245630',   # h4r6e7 (2026-12-15): h4r6e6 + vsync lock fix, fast present path, priority 20, same DpxIn contract
            'F3031B31221F245AA7C60FE71B39435755F7249357F96E11FEA065C679529770',   # h4r6e8 (2026-12-15): h4r6e7 + every mode with the highest rate preferred, scaling on target 2, same DpxIn contract
-           '684860D488CFB355CDB7D9061C8FE7230A5ACDFB11DA3C0435DE440A6FDD4E37')   # h4r6e10 (2026-12-16): h4r6e8 + non-identity scaling cofunc modes, deduplicated 1080p120, nearest-Hz commit fallback, ModeIdx link retrain, same DpxIn contract
+           '684860D488CFB355CDB7D9061C8FE7230A5ACDFB11DA3C0435DE440A6FDD4E37',   # h4r6e10 (2026-12-16): h4r6e8 + non-identity scaling cofunc modes, deduplicated 1080p120, nearest-Hz commit fallback, ModeIdx link retrain, same DpxIn contract
+           'EA9925F1F5FCFED86FD78C53B9BF009C28C261E8CF5DE74B61F000D06BFA971B')   # h4r6e11 (2026-12-16): h4r6e10 + decoupled VidPnSourceId->VidPnTargetId routing, 1:1 DMA0 geometry, CEA SVD dedup, opt-in Q2qExtSim, same DpxIn contract
 $ProbeSha = 'CC1848F7B26980EA2277E62E9F7A434147937B91FCC89191A06B02EC13D38361'
 $AuditedSpmi = '214F60FB300BE751F708A11A954248680B1CA5A644D449648A29568BF521D888'
 $RailsUntil = 600
@@ -225,7 +226,7 @@ Note "start: DpxChild=[$child] DpxTrial=[$trial] kmd=$(if ($kmd.Length -ge 8) { 
 PdLog
 if ($child -ne 2) { PdOnly 'DpxChild is not 2: the KMD has no external child in this boot; nothing done' }
 if ($null -ne $trial -and $trial -ne 0) { PdOnly 'DpxTrial is set: a DP trial thread owns the DP in this boot; nothing done' }
-if ($KmdOk -notcontains $kmd) { PdOnly 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2 / h4r6cv / h4r6cv2 / h4r6cv2bo / h4r6e1 / h4r6e2 / h4r6e3 / h4r6e4 / h4r6e5 / h4r6e6 / h4r6e7 / h4r6e8 / h4r6e10): nothing done' }
+if ($KmdOk -notcontains $kmd) { PdOnly 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2 / h4r6cv / h4r6cv2 / h4r6cv2bo / h4r6e1 / h4r6e2 / h4r6e3 / h4r6e4 / h4r6e5 / h4r6e6 / h4r6e7 / h4r6e8 / h4r6e10 / h4r6e11): nothing done' }
 
 # ---- the volatile DpxIn key. A DpxIn that is persistent (left by an old trial) is refused: DpxRails must never survive a boot ----
 function DpxInSet($name, [int]$value) {
@@ -400,8 +401,8 @@ while ($true) {
 # SIG # Begin signature block
 # MIIHVwYJKoZIhvcNAQcCoIIHSDCCB0QCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCehjSNO7+fYdsY
-# ArlVv1ooN5WrWLK+HwOMo5FNWrrB16CCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDRpexiE8NnQdgd
+# jYkrAkWO8yItMKwpi2c39NO4uGAQiaCCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
 # rUbzsct30wuEMA0GCSqGSIb3DQEBCwUAMDExLzAtBgNVBAMMJlEycVNpZ25pbmdQ
 # cm9iZS0yMDI2MTAxM1QxNzM3NDkwMDIzOTFaMB4XDTI2MTAxMjE0MzAwMloXDTI3
 # MTAxMzE1NDE1MVowMTEvMC0GA1UEAwwmUTJxU2lnbmluZ1Byb2JlLTIwMjYxMDEz
@@ -428,14 +429,14 @@ while ($true) {
 # MTNUMTczNzQ5MDAyMzkxWgIQF6pvE2l13q1G87HLd9MLhDANBglghkgBZQMEAgEF
 # AKCBhDAYBgorBgEEAYI3AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgor
 # BgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3
-# DQEJBDEiBCD0+BLOLF58mZi5/vhpLEhpd0lF0neXrd1azw18VQ7v7TANBgkqhkiG
-# 9w0BAQEFAASCAYCir/9HejyV4vpLIFqiZtv7LN82YxyWKaWpP6X1oQI4u0BaQFQT
-# I6zyKEIejghSjyJYtqy9+iobB9uOq16JVb+4fToaOFY+jYvJdso7EnzNCir5t7wg
-# vRSbmw88xeadM5ND0MnNMwCOGCTb9H8wQY2avRo/VlIRjG+UfeZaxe3meCNfsNSq
-# I/Lt8oEROpYNTZqW7WsUlqWXS/9uCIErH5wCXgiMnfliT4V/Mf5gK+Wa+V1M+jQY
-# 9Beqx4LeEXl3yX0CEf01A+4MukfeFAaSN0wJLNCMK3fEFlWy28ADAU0pkvYS9j53
-# IZB4l1O1Qr5XEV9KbEZUrLILuPHv7DSvUm+YOyyxWvkavsplReGlkPVCocK3xcM6
-# AZCr6zhDMiFTOwEXAzp5PShk899+k+JffXPiyRCU8vVjb/Jsrb20HJq6vxgH6XLx
-# fMEycdnAt6eG9aj1m/XJjoaVVPD/wYRdbHg0Qkm8NQLlnFv3+8Lt9NdY+fO9gVwO
-# IiKVwnF380xdB10=
+# DQEJBDEiBCBLu5bdRufQVc/wzV5JE0mIaPPLqgcEXcDXXOY7y2Bx0TANBgkqhkiG
+# 9w0BAQEFAASCAYB3uedFeFVnbCbk2xslYuTTKMUD7KUacauKmdHaBH7Es4PodFfn
+# w/8d95/iwriXydk75mSDLdMhBjTch5HnglyVP0vnqRGp5vANk/N+ebtRCMPs068v
+# kN0NI0Uj5F5vgOZEiSgsZjZNFEPhhX4qExX7Fvdm6Y2kP0oe7i3Wt0eZRLl2qDMq
+# 6Y1BTSikuoGdozH1E77OUAhC/4liNYBcxFwo3FosWleCGop3p471i3YIiaptQ3s1
+# bcjSp63xiHDWOgtudjJTl2fpg0utv+CyAq1vDnhPDpGs6RkE+fAAnr07sljNQFdl
+# ddGMuB/ALPrUdE6uZnU14xhGpawFWEUVodpbvz3M3l9E6Trp1+QKtTfGkbWB+BWw
+# JN4eYxJ8uFLJld8ETiYWdhLXwG0ifwZhoUGK0nQ5Du1xEbFEU0hrK8BwqovnECor
+# 8AJmf/uJ1JJ8QUZo3Xjhe48CrlP3NUHcPtiDhg8VafWhZA7mHK1PgjOGqkwkkiKb
+# Wz6NlR7m6FgImlE=
 # SIG # End signature block

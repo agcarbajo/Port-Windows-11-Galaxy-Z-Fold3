@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * wddm136port_h4r6e11 (2026-12-16): h4r6e10 + decoupled VidPnSourceId -> VidPnTargetId routing (Display.dll source compaction),
+ * 1:1 DMA0 geometry restored with matching-size preference, CEA SVD VIC dedup against EDID DTDs, opt-in Q2qExtSim (scripts/derive/make_wddm136port_h4r6e11.py)
  * wddm136port_h4r6e10 (2026-12-16): h4r6e8 + non-identity scaling cofunc modes on target 2, deduplicated 1080p120 EDID mode,
  * nearest-Hz commit fallback, and ModeIdx link retrain for same-Khz rate changes (scripts/derive/make_wddm136port_h4r6e10.py)
  * wddm136port_h4r6e8 (2026-12-15): h4r6e7 + every external mode offered with the highest rate preferred (Q2qExtForceHz = the
@@ -208,16 +210,17 @@ static volatile LONG Q2qExtClone, Q2qExtCloneRows5;
 static BOOLEAN q2q_ext_topology_clone(const DXGK_VIDPNTOPOLOGY_INTERFACE *ti, D3DKMDT_HVIDPNTOPOLOGY topology)
 {
     const D3DKMDT_VIDPN_PRESENT_PATH *path = NULL, *next = NULL;
-    BOOLEAN clone = FALSE;
+    BOOLEAN has00 = FALSE, has02 = FALSE; /* h4r6e11: standalone 0->2 is external-only, not clone */
     NTSTATUS st = ti->pfnAcquireFirstPathInfo(topology, &path);
     while (st == STATUS_SUCCESS && path) {
-        if (path->VidPnSourceId == 0 && path->VidPnTargetId == 2) clone = TRUE;
+        if (path->VidPnSourceId == 0 && path->VidPnTargetId == 0) has00 = TRUE;
+        if (path->VidPnSourceId == 0 && path->VidPnTargetId == 2) has02 = TRUE;
         st = ti->pfnAcquireNextPathInfo(topology, path, &next);
         ti->pfnReleasePathInfo(topology, path);
         path = st == STATUS_SUCCESS ? next : NULL;
     }
     if (path) ti->pfnReleasePathInfo(topology, path);
-    return clone;
+    return (BOOLEAN)(has00 && has02);
 }
 /* h4 rev 6: path list of a topology (byte n = source << 4 | target of path n, at most 7) and whether target 2 is in it. */
 static ULONGLONG q2q_ext_topology_list(const DXGK_VIDPNTOPOLOGY_INTERFACE *ti, D3DKMDT_HVIDPNTOPOLOGY topology, ULONG *n, BOOLEAN *t2)
@@ -238,6 +241,7 @@ static ULONGLONG q2q_ext_topology_list(const DXGK_VIDPNTOPOLOGY_INTERFACE *ti, D
     return list;
 }
 static volatile LONG Q2qHpdOff[3]; /* wddm131: child reported disconnected; h4: 3 children */
+static volatile LONG Q2qSrcTarget[3] = { 0, 1, 2 }; /* h4r6e11: active VidPnSourceId -> VidPnTargetId (-1 = unmapped) */
 /* h4r6e2: source / target 2 modes = the sink's EDID DTDs the link carries (+ 640x480 fail-safe); default = the h4 modes */
 typedef struct _Q2Q_EXT_MODE { Q2Q_DPX_MODE M; ULONG Khz, Ht, Vt; } Q2Q_EXT_MODE;
 #define Q2Q_EXT_MODES_MAX 16 /* h4r6e3: was 6 */
@@ -1185,6 +1189,7 @@ static NTSTATUS q2q_disp_start(PULONG sources, PULONG children)
     q2q_scan_setup(); /* wddm69: direct scanout */
     if (q2q_cov_start()) InterlockedExchange(&Q2qCovOn, 1); /* wddm74: the cover as source/target 1 */
     if (Q2qCovOn) InterlockedOr(&Q2qPanelWantOff[1], 2); /* gate3: the cover has no path until a CommitVidPn gives it one (touch gate; panel power acts at the next reason change) */
+    if (Q2qCovOn) { Q2qSrcTarget[1] = -1; Q2qSrcTarget[2] = -1; } /* h4r6e11: only source 0 -> target 0 exists at POST */
     if (Q2qCovOn) { /* h4: the external DisplayPort child 2 (persistent Parameters\DpxChild, read once) */
         ULONG child = q2q_dpx_param(L"DpxChild");
         if (child == 1 || child == 2) {
@@ -1502,7 +1507,7 @@ static VOID q2q_ext_pinned(const DXGK_VIDPN_INTERFACE *vidpn, D3DKMDT_HVIDPN h, 
 }
 
 static NTSTATUS q2q_ext_add_source_modes(const DXGK_VIDPN_INTERFACE *vidpn, D3DKMDT_HVIDPN h,
-    const DXGK_VIDPNSOURCEMODESET_INTERFACE *interface, D3DKMDT_HVIDPNSOURCEMODESET set, BOOLEAN scaled) /* h4r6e10 */
+    const DXGK_VIDPNSOURCEMODESET_INTERFACE *interface, D3DKMDT_HVIDPNSOURCEMODESET set) /* h4r6e11: 1:1 DMA0 geometry */
 {
     static const D3DDDIFORMAT formats[3] = { D3DDDIFMT_X8R8G8B8, D3DDDIFMT_A8R8G8B8, D3DDDIFMT_A8B8G8R8 };
     Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
@@ -1511,7 +1516,7 @@ static NTSTATUS q2q_ext_add_source_modes(const DXGK_VIDPN_INTERFACE *vidpn, D3DK
     for (i = 0; i < n; ++i) {
         for (seen = 0, j = 0; j < i; ++j) if (t[j].M.Width == t[i].M.Width && t[j].M.Height == t[i].M.Height) seen = 1;
         if (seen) continue; /* h4r6e2: one source mode per size */
-        if (pw && (scaled ? (t[i].M.Width > pw || t[i].M.Height > ph) : (pw != t[i].M.Width || ph != t[i].M.Height))) continue;
+        if (pw && (pw != t[i].M.Width || ph != t[i].M.Height)) continue;
         for (f = 0; f < 3; ++f) {
             D3DKMDT_VIDPN_SOURCE_MODE *mode = NULL;
             NTSTATUS status = interface->pfnCreateNewModeInfo(set, &mode);
@@ -1535,17 +1540,17 @@ static NTSTATUS q2q_ext_add_source_modes(const DXGK_VIDPN_INTERFACE *vidpn, D3DK
 }
 
 static NTSTATUS q2q_ext_add_target_modes(const DXGK_VIDPN_INTERFACE *vidpn, D3DKMDT_HVIDPN h,
-    const DXGK_VIDPNTARGETMODESET_INTERFACE *interface, D3DKMDT_HVIDPNTARGETMODESET set, ULONG source, BOOLEAN scaled) /* h4 rev 5; h4r6e10: scaled */
+    const DXGK_VIDPNTARGETMODESET_INTERFACE *interface, D3DKMDT_HVIDPNTARGETMODESET set, ULONG source) /* h4r6e11: 1:1 DMA0 geometry, 0x100 = clone */
 {
     Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
     ULONG i, pw, ph, n = q2q_ext_tab(t); /* h4r6e2 */
-    BOOLEAN prefSet = FALSE; /* h4r6e10 */
-    q2q_ext_pinned(vidpn, h, FALSE, source, &pw, &ph);
+    BOOLEAN prefSet = FALSE; /* h4r6e10: first matching mode of (pw, ph) preferred */
+    q2q_ext_pinned(vidpn, h, FALSE, source & 0xffU, &pw, &ph);
     for (i = 0; i < n; ++i) {
         D3DKMDT_VIDPN_TARGET_MODE *mode = NULL;
         NTSTATUS status;
-        if (pw && (scaled ? (t[i].M.Width < pw || t[i].M.Height < ph) : (pw != t[i].M.Width || ph != t[i].M.Height))) continue;
-        if ((source & 0xffU) == 0 && q2q_ext_hz100(&t[i]) != 6000U) continue; /* h4r6e2: the clone keeps target 0 and 2 at 60 Hz */
+        if (pw && (pw != t[i].M.Width || ph != t[i].M.Height)) continue;
+        if ((source & 0x100U) && q2q_ext_hz100(&t[i]) != 6000U) continue; /* h4r6e11: 60 Hz clamp applies to clone only, not standalone 0->2 */
         status = interface->pfnCreateNewModeInfo(set, &mode);
         if (!NT_SUCCESS(status)) return status;
         q2q_ext_signal(&mode->VideoSignalInfo, &t[i]);
@@ -1642,7 +1647,6 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
         const D3DKMDT_VIDPN_TARGET_MODE *targetPinned = NULL;
         D3DKMDT_VIDPN_PRESENT_PATH local;
         BOOLEAN modified = FALSE;
-        BOOLEAN extScaled = (BOOLEAN)(path->VidPnSourceId == 2 && path->VidPnTargetId == 2 && path->ContentTransformation.Scaling != D3DKMDT_VPPS_IDENTITY && !(Q2qE6Off & 16)); /* h4r6e10 */
         if (npaths < 7) plist |= (ULONGLONG)(((path->VidPnSourceId & 0xfU) << 4) | (path->VidPnTargetId & 0xfU)) << (8 * npaths); /* h4 rev 3 */
         ++npaths;
         curPath = ((path->VidPnSourceId & 0xfU) << 4) | (path->VidPnTargetId & 0xfU); /* h4 rev 4 */
@@ -1661,9 +1665,9 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
                 status = vidpn->pfnCreateNewSourceModeSet(arguments->hConstrainingVidPn, path->VidPnSourceId,
                     &sourceSet, &sourceInterface);
                 if (NT_SUCCESS(status)) step = 4; /* h4 rev 4 */
-                if (NT_SUCCESS(status)) status = (path->VidPnSourceId == 2 || (path->VidPnSourceId == 0 && clone)) && Q2qExtOn ? /* h4; h4 rev 5: clone */
-                    q2q_ext_add_source_modes(vidpn, arguments->hConstrainingVidPn, sourceInterface, sourceSet, extScaled) :
-                    q2q_disp_add_source_mode(sourceInterface, sourceSet, path->VidPnSourceId);
+                if (NT_SUCCESS(status)) status = (path->VidPnTargetId == 2 || (path->VidPnSourceId == 0 && clone)) && Q2qExtOn ? /* h4r6e11: match by target id */
+                    q2q_ext_add_source_modes(vidpn, arguments->hConstrainingVidPn, sourceInterface, sourceSet) :
+                    q2q_disp_add_source_mode(sourceInterface, sourceSet, path->VidPnTargetId);
                 if (NT_SUCCESS(status)) {
                     step = 5; /* h4 rev 4 */
                     status = vidpn->pfnAssignSourceModeSet(arguments->hConstrainingVidPn, path->VidPnSourceId, sourceSet);
@@ -1688,8 +1692,8 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
                 status = vidpn->pfnCreateNewTargetModeSet(arguments->hConstrainingVidPn, path->VidPnTargetId,
                     &targetSet, &targetInterface);
                 if (NT_SUCCESS(status)) step = 9; /* h4 rev 4 */
-                if (NT_SUCCESS(status)) status = path->VidPnTargetId == 2 && Q2qExtOn ? /* h4 */
-                    q2q_ext_add_target_modes(vidpn, arguments->hConstrainingVidPn, targetInterface, targetSet, path->VidPnSourceId, extScaled) :
+                if (NT_SUCCESS(status)) status = path->VidPnTargetId == 2 && Q2qExtOn ? /* h4r6e11: 0x100 marks clone only */
+                    q2q_ext_add_target_modes(vidpn, arguments->hConstrainingVidPn, targetInterface, targetSet, path->VidPnSourceId | (clone ? 0x100U : 0U)) :
                     q2q_disp_add_target_mode(targetInterface, targetSet, path->VidPnTargetId | (clone && path->VidPnTargetId == 0 ? 0x100U : 0U)); /* h4 rev 5 */
                 if (NT_SUCCESS(status)) {
                     step = 10; /* h4 rev 4 */
@@ -1720,7 +1724,7 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
                 path->ContentTransformation.Scaling == D3DKMDT_VPPS_UNPINNED) {
             RtlZeroMemory(&local.ContentTransformation.ScalingSupport, sizeof(local.ContentTransformation.ScalingSupport));
             local.ContentTransformation.ScalingSupport.Identity = 1;
-            if (path->VidPnSourceId == 0 && path->VidPnTargetId == 0) local.ContentTransformation.ScalingSupport.Centered = 1; /* wddm122; h4 rev 5: not 0->2 */
+            if (path->VidPnTargetId == 0 && !clone) local.ContentTransformation.ScalingSupport.Centered = 1; /* wddm122; h4r6e11: any source -> target 0 (not clone) */
             if (path->VidPnTargetId == 2 && Q2qExtOn && !(Q2qE6Off & 16)) { /* h4r6e8: what Windows' CCD database pins (aspect-ratio-centred-max) */
                 local.ContentTransformation.ScalingSupport.Centered = 1;
                 local.ContentTransformation.ScalingSupport.Stretched = 1;
@@ -2021,11 +2025,15 @@ static ULONG q2q_ext_dtd(const UCHAR *d, Q2Q_DPX_MODE *m)   /* an 18-byte detail
 
 static VOID q2q_ext_vic(UCHAR code, Q2Q_EXT_MODE *t, ULONG *n, Q2Q_EXT_LIM *l)
 {
-    ULONG v = (code >= 129 && code <= 192) ? code - 128U : code, i;
+    ULONG v = (code >= 129 && code <= 192) ? code - 128U : code, i, j;
     for (i = 0; i < sizeof(Q2qCeaVics) / sizeof(Q2qCeaVics[0]); ++i)
         if (Q2qCeaVics[i].Vic == v) {
             const Q2Q_CEA_VIC *c = &Q2qCeaVics[i];
             Q2Q_DPX_MODE m;
+            ULONG ht = c->W + c->Hf + c->Hs + c->Hb, vt = c->H + c->Vf + c->Vs + c->Vb;
+            ULONG vhz = (ULONG)((((ULONGLONG)c->Khz * 100000ULL + (ULONGLONG)ht * vt / 2) / ((ULONGLONG)ht * vt) + 50U) / 100U);
+            for (j = 0; j < *n; ++j) /* h4r6e11: prefer EDID DTD over same-size same-integer-Hz CEA SVD (e.g. AOC 27G2G4 VIC 63) */
+                if (t[j].M.Width == c->W && t[j].M.Height == c->H && (q2q_ext_hz100(&t[j]) + 50U) / 100U == vhz) return;
             m.Width = c->W; m.Height = c->H; m.HFront = c->Hf; m.HSync = c->Hs; m.HBack = c->Hb; m.VFront = c->Vf; m.VSync = c->Vs; m.VBack = c->Vb;
             m.HSyncNeg = (c->Pos & 1) ? 0U : 1U; m.VSyncNeg = (c->Pos & 2) ? 0U : 1U;
             (VOID)q2q_ext_take(t, n, l, &m, c->Khz);
@@ -2292,7 +2300,7 @@ static VOID q2q_ext_live_publish(Q2Q_EXT_LINK *k)
     LONG64 n = InterlockedExchange64(&Q2qExtLatN, 0), sum = InterlockedExchange64(&Q2qExtLatSum, 0), mx = InterlockedExchange64(&Q2qExtLatMax, 0);
     Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
     ULONG tn = q2q_ext_tab(t), idx = (ULONG)Q2qExtModeIdx;
-    v[0] = k->Up ? 1U : 0U; v[1] = k->W; v[2] = k->H; v[3] = k->Khz; v[4] = idx < tn ? q2q_ext_hz100(&t[idx]) : 0U; v[5] = tn;
+    v[0] = k->Up ? 1U : 0U; v[1] = k->Up ? k->W : (Q2qExtPath ? Q2qExtW : 0U); v[2] = k->Up ? k->H : (Q2qExtPath ? Q2qExtH : 0U); v[3] = k->Up ? k->Khz : (Q2qExtPath ? (ULONG)Q2qExtKhzNow : 0U); v[4] = idx < tn ? q2q_ext_hz100(&t[idx]) : 0U; v[5] = tn;
     v[6] = k->L.RateIndex; v[7] = k->L.Lanes; v[8] = (ULONG)Q2qExtFlips; v[9] = (ULONG)Q2qExtEflips; v[10] = (ULONG)Q2qExtHwFrames;
     v[11] = (ULONG)Q2qExtHwNow; v[12] = (ULONG)Q2qExtPresentsDirect; v[13] = (ULONG)Q2qExtPresentsStaged; v[14] = (ULONG)Q2qExtAdopted;
     v[15] = (ULONG)Q2qExtAdoptFails; v[16] = (ULONG)Q2qExtForced; v[17] = n ? (ULONG)(sum / n / 10) : 0U; v[18] = (ULONG)(mx / 10);
@@ -2663,6 +2671,47 @@ static VOID q2q_ext_present(Q2Q_EXT_LINK *k)
     InterlockedExchange(&Q2qExtScanDone, seq);
 }
 
+/* h4r6e11: opt-in test-only EDID loader from Parameters\Q2qExtSimEdid (128 or 256 bytes, checksum-verified).
+ * Active only while Parameters\Q2qExtSim == 1 and no real DP HPD is up; never touches DP/PHY/MDP hardware. */
+static BOOLEAN q2q_ext_sim_load(UCHAR edid[256], ULONG *len)
+{
+    UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 256];
+    PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+    UNICODE_STRING path, name;
+    OBJECT_ATTRIBUTES attributes;
+    HANDLE key = NULL;
+    ULONG got = 0, i, sum0 = 0, sum1 = 0;
+    BOOLEAN ok = FALSE;
+    *len = 0;
+    RtlInitUnicodeString(&path, Q2Q_PORT_PARAMS_KEY);
+    RtlInitUnicodeString(&name, L"Q2qExtSimEdid");
+    InitializeObjectAttributes(&attributes, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &attributes))) return FALSE;
+    if (NT_SUCCESS(ZwQueryValueKey(key, &name, KeyValuePartialInformation, info, sizeof(buf), &got)) &&
+        info->Type == REG_BINARY && (info->DataLength == 128U || info->DataLength == 256U)) {
+        const UCHAR *d = info->Data;
+        if (d[0] == 0x00 && d[1] == 0xFF && d[6] == 0xFF && d[7] == 0x00) {
+            for (i = 0; i < 128U; ++i) sum0 += d[i];
+            if ((sum0 & 0xFFU) == 0) {
+                if (info->DataLength == 256U) {
+                    for (i = 128U; i < 256U; ++i) sum1 += d[i];
+                    if ((sum1 & 0xFFU) == 0) {
+                        RtlCopyMemory(edid, d, 256U);
+                        *len = 256U;
+                        ok = TRUE;
+                    }
+                } else {
+                    RtlCopyMemory(edid, d, 128U);
+                    *len = 128U;
+                    ok = TRUE;
+                }
+            }
+        }
+    }
+    ZwClose(key);
+    return ok;
+}
+
 static KSTART_ROUTINE q2q_ext_thread;
 static VOID q2q_ext_thread(PVOID context)
 {
@@ -2674,7 +2723,9 @@ static VOID q2q_ext_thread(PVOID context)
     BOOLEAN have1 = FALSE;
     ULONG values[4] = { 0, 0, 0, 0 }, waited, tries = 0, connects = 0, st8 = 0, hpd, pin = 0, ap, lanes = 0, i, upS;
     ULONG linkFails = 0, bad = 0, polls = 0, relinks = 0, statusRows = 0, rotFlips = 0; /* h4 rev 5: rotFlips */
-    BOOLEAN auxClk = FALSE, up = FALSE, last = FALSE, first = TRUE, gaveUp = FALSE, want;
+    BOOLEAN auxClk = FALSE, up = FALSE, last = FALSE, first = TRUE, gaveUp = FALSE, want, sim = FALSE, simActive = FALSE;
+    UCHAR simEdid[256];
+    ULONG simLen = 0;
     LONG64 hpdAt = 0, now, nextPoll = 0, linkRetryAt = 0, lastCommit = 0, e5Pub = 0; /* h4r6e5: e5Pub */
     LARGE_INTEGER timeout;
     NTSTATUS st;
@@ -2712,6 +2763,7 @@ static VOID q2q_ext_thread(PVOID context)
             ap = q2q_dpx_param_at(Q2Q_LIVE_KEY, L"AltPin");
             lanes = ap == 8 ? 2U : (ap == 4 || ap == 16) ? 4U : 0U;
             up = (BOOLEAN)(st8 == 8 && hpd == 1 && (pin == 1 || pin == 2) && lanes != 0);
+            sim = (BOOLEAN)(!up && q2q_dpx_param(L"Q2qExtSim") == 1U); /* h4r6e11: opt-in test EDID simulator */
             if (up != last || first) {
                 upS = (ULONG)(now / 10000000LL);
                 q2q_ext_event("h4_ext_live_state_hpd_pin_altpin_up", STATUS_SUCCESS,
@@ -2727,7 +2779,7 @@ static VOID q2q_ext_thread(PVOID context)
             }
             /* h4 rev 2 (pdl13): 15 s after the path commit with no flip beyond the mode-change one, child 2 is reported
              * disconnected until the next re-plug. */
-            if (!Q2qHpdOff[2] && Q2qExtPath && Q2qExtCommitAt && now - Q2qExtCommitAt >= 150000000LL && Q2qExtFlips - Q2qExtCommitFlips <= 1) {
+            if (!sim && !Q2qHpdOff[2] && Q2qExtPath && Q2qExtCommitAt && now - Q2qExtCommitAt >= 150000000LL && Q2qExtFlips - Q2qExtCommitFlips <= 1) {
                 InterlockedExchange64(&Q2qExtCommitAt, 0);
                 gaveUp = TRUE;
                 q2q_ext_event("h4_ext_gave_up_no_flips_since_commit", STATUS_TIMEOUT, ((ULONGLONG)(ULONG)Q2qExtCommitFlips << 32) | (ULONG)Q2qExtFlips);
@@ -2794,9 +2846,23 @@ static VOID q2q_ext_thread(PVOID context)
                     q2q_hpd_indicate(2, TRUE);
                 }
             }
-            if (!up && !Q2qHpdOff[2]) {
+            if (sim && Q2qHpdOff[2] && !k->Up) { /* h4r6e11: opt-in test EDID hot-plug without DP/PHY/MDP access */
+                static const UCHAR simDpcd[16] = { 0x14, 0x14, 0xC2, 0x01, 0x00, 0x15, 0x01, 0x81, 0, 0, 0, 0, 0, 0, 0, 0 };
+                if (q2q_ext_sim_load(simEdid, &simLen)) {
+                    RtlCopyMemory(Q2qExtEdid, simEdid, simLen);
+                    Q2qExtEdidLen = simLen;
+                    q2q_ext_modes_from_edid(simEdid, simLen == 256U ? simEdid + 128 : NULL, simDpcd, 2U);
+                    KeMemoryBarrier();
+                    InterlockedExchange(&Q2qExtEdidOk, 1);
+                    simActive = TRUE;
+                    q2q_ext_event("h4e11_sim_connected_len", STATUS_SUCCESS, simLen);
+                    q2q_hpd_indicate(2, TRUE);
+                }
+            }
+            if ((!up && !sim && !Q2qHpdOff[2]) || (up && simActive)) {
                 q2q_hpd_indicate(2, FALSE);
                 InterlockedExchange(&Q2qExtEdidOk, 0);
+                simActive = FALSE;
             }
             if (want && !k->Up && linkFails < 3 && now >= linkRetryAt) {
                 if (!q2q_ext_link_up(k, pin, lanes)) { ++linkFails; linkRetryAt = now + 30000000LL; }
@@ -2866,13 +2932,14 @@ static volatile LONG Q2qDispFormatRows; /* wddm119 */
 static volatile LONG Q2qPathPowerEvents; /* wddm132 */
 static VOID q2q_path_power(ULONG source, BOOLEAN off)
 {
-    ULONG s;
-    for (s = 0; s <= 1; ++s) {
-        if (source != s && source != D3DDDI_ID_ALL) continue;
+    LONG mapped = (source < 3U) ? Q2qSrcTarget[source] : -1; /* h4r6e11: map active VidPnSourceId -> internal target */
+    ULONG t;
+    for (t = 0; t <= 1; ++t) {
+        if (source != D3DDDI_ID_ALL && mapped != (LONG)t) continue;
         if (InterlockedIncrement(&Q2qPathPowerEvents) <= 64)
             q2q_wddm_event("wddm132_path_power_source_off", STATUS_SUCCESS,
-                ((ULONGLONG)(KeQueryInterruptTime() / 10000000ULL) << 32) | (s << 8) | (off ? 1U : 0U));
-        q2q_panel_reason(s, 16, off);
+                ((ULONGLONG)(KeQueryInterruptTime() / 10000000ULL) << 32) | (t << 8) | (off ? 1U : 0U));
+        q2q_panel_reason(t, 16, off);
     }
 }
 
@@ -2885,6 +2952,8 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
     const DXGK_VIDPNSOURCEMODESET_INTERFACE *sourceInterface = NULL;
     const D3DKMDT_VIDPN_SOURCE_MODE *pinned = NULL;
     SIZE_T paths = 0;
+    LONG topoSrcTgt[3] = { -1, -1, -1 }, topoTgtSrc[3] = { -1, -1, -1 }, affTgt = -1; /* h4r6e11 */
+    BOOLEAN has00 = FALSE, has02 = FALSE, clone = FALSE, extCommitted = FALSE, extTornDown = FALSE;
     NTSTATUS status;
     UNREFERENCED_PARAMETER(adapter);
     if (Q2qExtOn && InterlockedIncrement(&Q2qExtCommitIn) <= 200) /* h4r6e4: every entry, before any early return */
@@ -2898,12 +2967,28 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
     status = Q2qWddmDxgk.DxgkCbQueryVidPnInterface(arguments->hFunctionalVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
     if (NT_SUCCESS(status)) status = vidpn->pfnGetTopology(arguments->hFunctionalVidPn, &topology, &topologyInterface);
     if (NT_SUCCESS(status)) status = topologyInterface->pfnGetNumPaths(topology, &paths);
-    if (NT_SUCCESS(status) && paths) {
+    if (NT_SUCCESS(status) && paths) { /* h4r6e11: walk hFunctionalVidPn once to map every source <-> target */
+        const D3DKMDT_VIDPN_PRESENT_PATH *tp = NULL, *tn = NULL;
+        NTSTATUS ts = topologyInterface->pfnAcquireFirstPathInfo(topology, &tp);
+        while (ts == STATUS_SUCCESS && tp) {
+            if (tp->VidPnSourceId == 0 && tp->VidPnTargetId == 0) has00 = TRUE;
+            if (tp->VidPnSourceId == 0 && tp->VidPnTargetId == 2) has02 = TRUE;
+            if (tp->VidPnSourceId < 3U && tp->VidPnTargetId < 3U) {
+                if (topoSrcTgt[tp->VidPnSourceId] < 0 || tp->VidPnTargetId == 0) topoSrcTgt[tp->VidPnSourceId] = (LONG)tp->VidPnTargetId;
+                topoTgtSrc[tp->VidPnTargetId] = (LONG)tp->VidPnSourceId;
+            }
+            ts = topologyInterface->pfnAcquireNextPathInfo(topology, tp, &tn);
+            topologyInterface->pfnReleasePathInfo(topology, tp);
+            tp = ts == STATUS_SUCCESS ? tn : NULL;
+        }
+        if (tp) topologyInterface->pfnReleasePathInfo(topology, tp);
+        clone = (BOOLEAN)(has00 && has02 && Q2qExtOn == 2);
+        if (arguments->AffectedVidPnSourceId < 3U) affTgt = topoSrcTgt[arguments->AffectedVidPnSourceId];
         status = vidpn->pfnAcquireSourceModeSet(arguments->hFunctionalVidPn, arguments->AffectedVidPnSourceId,
             &sourceSet, &sourceInterface);
         if (NT_SUCCESS(status)) status = sourceInterface->pfnAcquirePinnedModeInfo(sourceSet, &pinned);
     }
-    if (NT_SUCCESS(status) && paths && arguments->AffectedVidPnSourceId == 0) {   /* wddm64: target 0 sets the rate */
+    if (NT_SUCCESS(status) && paths && affTgt == 0) {   /* wddm64/h4r6e11: target 0 sets inner rate */
         D3DKMDT_HVIDPNTARGETMODESET targetSet = 0;
         const DXGK_VIDPNTARGETMODESET_INTERFACE *targetInterface = NULL;
         const D3DKMDT_VIDPN_TARGET_MODE *targetPinned = NULL;
@@ -2922,7 +3007,7 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
             q2q_wddm_event("wddm64_commit_refresh_pinned_now", rateStatus,
                 ((ULONGLONG)rate << 32) | (ULONG)Q2qDispRefreshNow);
     }
-    if (NT_SUCCESS(status) && paths && arguments->AffectedVidPnSourceId == 1 && Q2qCovOn) { /* wddm88: cover rate */
+    if (NT_SUCCESS(status) && paths && affTgt == 1 && Q2qCovOn) { /* wddm88/h4r6e11: target 1 sets cover rate */
         D3DKMDT_HVIDPNTARGETMODESET targetSet = 0;
         const DXGK_VIDPNTARGETMODESET_INTERFACE *targetInterface = NULL;
         const D3DKMDT_VIDPN_TARGET_MODE *targetPinned = NULL;
@@ -2941,78 +3026,96 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
             q2q_wddm_event("wddm88_commit_cover_refresh_pinned_now", rateStatus,
                 ((ULONGLONG)rate << 32) | (ULONG)Q2qCovRefreshNow);
     }
-    if (NT_SUCCESS(status) && arguments->AffectedVidPnSourceId == 0 && Q2qExtOn == 2) { /* h4 rev 5: clone of source 0 to target 2 */
-        BOOLEAN clone = (BOOLEAN)(paths && pinned && q2q_ext_topology_clone(topologyInterface, topology)), sized = FALSE;
+    if (NT_SUCCESS(status) && Q2qExtOn == 2 && ((clone && arguments->AffectedVidPnSourceId == 0) || (!clone && Q2qExtClone))) { /* h4 rev 5 / h4r6e11 */
+        BOOLEAN doClone = (BOOLEAN)(clone && paths && pinned && arguments->AffectedVidPnSourceId == 0), sized = FALSE;
         ULONG cw = 0, ch = 0;
-        if (clone) {
+        if (doClone) {
             q2q_ext_pinned(vidpn, arguments->hFunctionalVidPn, TRUE, 0, &cw, &ch);
             sized = (BOOLEAN)(cw == (ULONG)pinned->Format.Graphics.PrimSurfSize.cx && ch == (ULONG)pinned->Format.Graphics.PrimSurfSize.cy &&
                 ((cw == 1920 && ch == 1080) || (cw == 640 && ch == 480)));
             if (sized) { Q2qExtW = cw; Q2qExtH = ch; q2q_ext_commit_mode(vidpn, arguments->hFunctionalVidPn, cw, ch); } /* h4r6e2 */
         }
-        if ((LONG)(clone && sized) != Q2qExtClone) {
-            InterlockedExchange(&Q2qExtClone, (clone && sized) ? 1 : 0);
+        if ((LONG)(doClone && sized) != Q2qExtClone) {
+            InterlockedExchange(&Q2qExtClone, (doClone && sized) ? 1 : 0);
             InterlockedIncrement(&Q2qExtScanSeq);
+            if (Q2qExtKickReady) KeSetEvent(&Q2qExtKick, IO_NO_INCREMENT, FALSE);
         }
         if (InterlockedIncrement(&Q2qExtCloneRows5) <= 64)
-            q2q_wddm_event("h4_ext_clone_commit_flag_w_h", sized || !clone ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED,
-                ((ULONGLONG)(clone ? 1U : 0U) << 60) | ((ULONGLONG)(sized ? 1U : 0U) << 56) | ((ULONGLONG)(cw & 0xfffU) << 44) | ((ULONGLONG)(ch & 0xfffU) << 32) |
+            q2q_wddm_event("h4_ext_clone_commit_flag_w_h", sized || !doClone ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED,
+                ((ULONGLONG)(doClone ? 1U : 0U) << 60) | ((ULONGLONG)(sized ? 1U : 0U) << 56) | ((ULONGLONG)(cw & 0xfffU) << 44) | ((ULONGLONG)(ch & 0xfffU) << 32) |
                 (pinned ? ((((ULONG)pinned->Format.Graphics.PrimSurfSize.cx & 0xffffU) << 16) | ((ULONG)pinned->Format.Graphics.PrimSurfSize.cy & 0xffffU)) : 0U));
     }
     if (NT_SUCCESS(status)) {
+        ULONG u;
         KeWaitForSingleObject(&Q2qDispScanLock, Executive, KernelMode, FALSE, NULL);
-        if (arguments->AffectedVidPnSourceId == 2 && Q2qExtOn) { /* h4: source 2 bookkeeping only (no scanout yet) */
-            if (pinned) {
-                Q2qExtW = (ULONG)pinned->Format.Graphics.PrimSurfSize.cx;
-                Q2qExtH = (ULONG)pinned->Format.Graphics.PrimSurfSize.cy;
-                q2q_ext_commit_mode(vidpn, arguments->hFunctionalVidPn, Q2qExtW, Q2qExtH); /* h4r6e2 */
-                if (arguments->hPrimaryAllocation) { /* h4 rev 3: a new generation and a present for q2q_ext_thread */
-                    Q2qExtScanCur = (Q2Q_WA_ALLOC *)arguments->hPrimaryAllocation;
-                    InterlockedIncrement(&Q2qExtGen);
-                    InterlockedIncrement(&Q2qExtScanSeq);
-                }
-                if (!Q2qExtPath) {
-                    Q2qExtNextVsync = (LONG64)KeQueryInterruptTime() + Q2Q_EXT_PERIOD;
-                    InterlockedExchange(&Q2qExtCommitFlips, Q2qExtFlips); /* h4 rev 2: the no-flip safety net of q2q_ext_thread */
-                    InterlockedExchange64(&Q2qExtCommitAt, (LONG64)KeQueryInterruptTime());
-                }
-                InterlockedExchange(&Q2qExtPath, 1);
-            } else {
-                Q2qExtScanCur = NULL;
-                InterlockedIncrement(&Q2qExtGen); /* h4 rev 3 */
-                InterlockedExchange(&Q2qExtPath, 0);
-                InterlockedExchange(&Q2qExtFlipPending, 0);
+        if (arguments->AffectedVidPnSourceId < 3U) { /* h4r6e11: maintain injective source -> target map across multi-call CommitVidPn */
+            if (affTgt >= 0) {
+                for (u = 0; u < 3U; ++u)
+                    if (u != arguments->AffectedVidPnSourceId && Q2qSrcTarget[u] == affTgt) Q2qSrcTarget[u] = -1;
             }
-            KeReleaseMutex(&Q2qDispScanLock, FALSE);
-            q2q_ext_event("h4_ext_commit_path_primary_w_h", STATUS_SUCCESS, ((ULONGLONG)(pinned ? 1U : 0U) << 48) |
-                ((ULONGLONG)(arguments->hPrimaryAllocation ? 1U : 0U) << 40) | ((Q2qExtW & 0xffffU) << 16) | (Q2qExtH & 0xffffU));
-        } else if (arguments->AffectedVidPnSourceId == 1 && Q2qCovOn) { /* wddm74 */
+            Q2qSrcTarget[arguments->AffectedVidPnSourceId] = pinned ? affTgt : -1;
+        }
+        if (affTgt == 2 && pinned && Q2qExtOn) { /* h4r6e11: target 2 committed on any VidPnSourceId */
+            Q2qExtW = (ULONG)pinned->Format.Graphics.PrimSurfSize.cx;
+            Q2qExtH = (ULONG)pinned->Format.Graphics.PrimSurfSize.cy;
+            q2q_ext_commit_mode(vidpn, arguments->hFunctionalVidPn, Q2qExtW, Q2qExtH); /* h4r6e2/e10 */
+            if (arguments->hPrimaryAllocation) { /* h4 rev 3: a new generation and a present for q2q_ext_thread */
+                Q2qExtScanCur = (Q2Q_WA_ALLOC *)arguments->hPrimaryAllocation;
+                InterlockedIncrement(&Q2qExtGen);
+                InterlockedIncrement(&Q2qExtScanSeq);
+            }
+            if (!Q2qExtPath) {
+                Q2qExtNextVsync = (LONG64)KeQueryInterruptTime() + Q2Q_EXT_PERIOD;
+                InterlockedExchange(&Q2qExtCommitFlips, Q2qExtFlips); /* h4 rev 2: the no-flip safety net of q2q_ext_thread */
+                InterlockedExchange64(&Q2qExtCommitAt, (LONG64)KeQueryInterruptTime());
+            }
+            InterlockedExchange(&Q2qExtPath, 1);
+            extCommitted = TRUE;
+        } else if (affTgt == 1 && Q2qCovOn) { /* wddm74/h4r6e11: target 1 committed on any VidPnSourceId */
             if (!pinned) Q2qCovScanCur = NULL;
             else if (arguments->hPrimaryAllocation) Q2qCovScanCur = (Q2Q_WA_ALLOC *)arguments->hPrimaryAllocation;
             InterlockedIncrement(&Q2qCovGen);
-            KeReleaseMutex(&Q2qDispScanLock, FALSE);
-            InterlockedIncrement(&Q2qCovScanSeq);
-        } else {
-        if (pinned && Q2qDispFb && (pinned->Format.Graphics.PrimSurfSize.cx != Q2qDispPost.Width ||
-                pinned->Format.Graphics.PrimSurfSize.cy != Q2qDispPost.Height)) { /* wddm122: centered: black borders */
-            q2q_scan_restore();
-            RtlZeroMemory(Q2qDispFb, (SIZE_T)Q2qDispPost.Pitch * Q2qDispPost.Height);
-            q2q_wddm_event("wddm122_commit_centered_source_size", STATUS_SUCCESS,
-                ((ULONGLONG)(pinned->Format.Graphics.PrimSurfSize.cx & 0xffff) << 16) |
-                (pinned->Format.Graphics.PrimSurfSize.cy & 0xffff));
+        } else if (affTgt == 0) { /* wddm16/122/h4r6e11: target 0 committed on any VidPnSourceId */
+            if (pinned && Q2qDispFb && (pinned->Format.Graphics.PrimSurfSize.cx != Q2qDispPost.Width ||
+                    pinned->Format.Graphics.PrimSurfSize.cy != Q2qDispPost.Height)) { /* wddm122: centered: black borders */
+                q2q_scan_restore();
+                RtlZeroMemory(Q2qDispFb, (SIZE_T)Q2qDispPost.Pitch * Q2qDispPost.Height);
+                q2q_wddm_event("wddm122_commit_centered_source_size", STATUS_SUCCESS,
+                    ((ULONGLONG)(pinned->Format.Graphics.PrimSurfSize.cx & 0xffff) << 16) |
+                    (pinned->Format.Graphics.PrimSurfSize.cy & 0xffff));
+            }
+            if (!pinned) Q2qDispScanCur = NULL;
+            else if (arguments->hPrimaryAllocation) Q2qDispScanCur = (Q2Q_WA_ALLOC *)arguments->hPrimaryAllocation;
         }
-        if (!pinned) Q2qDispScanCur = NULL;
-        else if (arguments->hPrimaryAllocation) Q2qDispScanCur = (Q2Q_WA_ALLOC *)arguments->hPrimaryAllocation;
+        /* h4r6e11: tear down a target ONLY when no source in hFunctionalVidPn drives it (order-independent across multi-source commits) */
+        if (topoTgtSrc[0] < 0 && Q2qDispScanCur) Q2qDispScanCur = NULL;
+        if (Q2qCovOn && topoTgtSrc[1] < 0 && Q2qCovScanCur) { Q2qCovScanCur = NULL; InterlockedIncrement(&Q2qCovGen); }
+        if (Q2qExtOn && (topoTgtSrc[2] < 0 || clone) && (Q2qExtPath || Q2qExtScanCur)) {
+            Q2qExtScanCur = NULL;
+            InterlockedIncrement(&Q2qExtGen);
+            InterlockedExchange(&Q2qExtPath, 0);
+            InterlockedExchange(&Q2qExtFlipPending, 0);
+            extTornDown = TRUE;
+        }
         KeReleaseMutex(&Q2qDispScanLock, FALSE);
-        InterlockedIncrement(&Q2qDispScanSeq);
-        if (Q2qExtClone) InterlockedIncrement(&Q2qExtScanSeq); /* h4 rev 5 */
+        if (affTgt == 0) {
+            InterlockedIncrement(&Q2qDispScanSeq);
+            if (Q2qExtClone) InterlockedIncrement(&Q2qExtScanSeq); /* h4 rev 5 */
+        } else if (affTgt == 1 && Q2qCovOn) {
+            InterlockedIncrement(&Q2qCovScanSeq);
+        }
+        if (extCommitted || extTornDown) {
+            if (Q2qExtKickReady) KeSetEvent(&Q2qExtKick, IO_NO_INCREMENT, FALSE);
+            q2q_ext_event("h4_ext_commit_path_primary_w_h", STATUS_SUCCESS, ((ULONGLONG)(extCommitted ? 1U : 0U) << 48) |
+                ((ULONGLONG)(arguments->hPrimaryAllocation ? 1U : 0U) << 40) | ((Q2qExtW & 0xffffU) << 16) | (Q2qExtH & 0xffffU));
         }
     }
     if (Q2qExtOn && !NT_SUCCESS(status) && InterlockedIncrement(&Q2qExtRefCommit) <= 64) /* h4 rev 3; h4 rev 4: own cap */
         q2q_wddm_event("h4_ext_commit_failed_source_paths", status, ((ULONGLONG)arguments->AffectedVidPnSourceId << 32) | (ULONG)paths);
-    if (Q2qExtOn && InterlockedIncrement(&Q2qExtCommitRows) <= 48) /* h4 rev 4: every commit of this plug: source, paths, pinned size */
+    if (Q2qExtOn && InterlockedIncrement(&Q2qExtCommitRows) <= 48) /* h4 rev 4/e11: source, paths, affTgt, pinned size */
         q2q_wddm_event("h4_ext_commit_source_paths_pinned_w_h", status, ((ULONGLONG)(arguments->AffectedVidPnSourceId & 0xffU) << 56) |
-            ((ULONGLONG)((ULONG)paths & 0xffU) << 48) | ((ULONGLONG)(pinned ? pinned->Format.Graphics.PrimSurfSize.cx & 0xffff : 0) << 16) |
+            ((ULONGLONG)((ULONG)paths & 0xffU) << 48) | ((ULONGLONG)((ULONG)(affTgt & 0xff)) << 40) |
+            ((ULONGLONG)(pinned ? pinned->Format.Graphics.PrimSurfSize.cx & 0xffff : 0) << 16) |
             (pinned ? pinned->Format.Graphics.PrimSurfSize.cy & 0xffff : 0));
     q2q_disp_event(9, "wddm16_commit_vidpn", status,
         ((ULONGLONG)(ULONG)paths << 48) | ((ULONGLONG)(arguments->hPrimaryAllocation ? 1 : 0) << 40) |
@@ -3021,14 +3124,15 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
     if (pinned && InterlockedIncrement(&Q2qDispFormatRows) <= 32) /* wddm119 */
         q2q_wddm_event("wddm119_commit_pinned_source_format", STATUS_SUCCESS,
             ((ULONGLONG)arguments->AffectedVidPnSourceId << 32) | (ULONG)pinned->Format.Graphics.PixelFormat);
-    if (NT_SUCCESS(status) && arguments->AffectedVidPnSourceId <= 1) { /* wddm115: no path -> that panel off */
+    if (NT_SUCCESS(status)) { /* wddm115/h4r6e11: panel reason 2 follows whether target 0/1 has any path in hFunctionalVidPn */
         static volatile LONG commitPathEvents; /* wddm133 */
-        if (InterlockedIncrement(&commitPathEvents) <= 192)
+        if ((affTgt == 0 || affTgt == 1 || !pinned) && InterlockedIncrement(&commitPathEvents) <= 192)
             q2q_wddm_event("wddm133_commit_source_path", STATUS_SUCCESS,
-                ((ULONGLONG)(KeQueryInterruptTime() / 10000000ULL) << 32) | (arguments->AffectedVidPnSourceId << 8) |
-                (pinned ? 1U : 0U));
-        q2q_panel_reason(arguments->AffectedVidPnSourceId, 2, pinned == NULL);
-        if (arguments->AffectedVidPnSourceId == 1 && pinned) { /* h4r6cv */
+                ((ULONGLONG)(KeQueryInterruptTime() / 10000000ULL) << 32) |
+                (((affTgt >= 0 ? (ULONG)affTgt : arguments->AffectedVidPnSourceId) & 0xffU) << 8) | (pinned ? 1U : 0U));
+        q2q_panel_reason(0, 2, topoTgtSrc[0] < 0);
+        if (Q2qCovOn) q2q_panel_reason(1, 2, topoTgtSrc[1] < 0);
+        if (affTgt == 1 && pinned) { /* h4r6cv */
             InterlockedExchange(&Q2qCvFlipMs, 0);
             InterlockedExchange(&Q2qCvCommitMs, (LONG)(KeQueryInterruptTime() / 10000ULL));
         }
@@ -3059,8 +3163,9 @@ static VOID q2q_e5_cadence(volatile LONG *pi, volatile LONG64 *last, LONG64 peri
 static NTSTATUS APIENTRY q2q_disp_set_source_address(IN_CONST_HANDLE adapter,
     IN_CONST_PDXGKARG_SETVIDPNSOURCEADDRESS arguments)
 {
+    LONG tgt = (arguments->VidPnSourceId < 3U) ? Q2qSrcTarget[arguments->VidPnSourceId] : -1; /* h4r6e11 */
     UNREFERENCED_PARAMETER(adapter);
-    if (arguments->VidPnSourceId == 2 && Q2qExtOn) { /* h4: recorded, completed at the source 2 vsync tick */
+    if (tgt == 2 && Q2qExtOn) { /* h4/h4r6e11: recorded, completed at the target 2 vsync tick */
         Q2qExtScanCur = (Q2Q_WA_ALLOC *)arguments->hAllocation;
         Q2qExtScanPa = arguments->PrimaryAddress;
         Q2qExtFlipAt = (LONG64)KeQueryInterruptTime(); /* h4r6e2: flip latency */
@@ -3073,7 +3178,7 @@ static NTSTATUS APIENTRY q2q_disp_set_source_address(IN_CONST_HANDLE adapter,
                 ((ULONGLONG)arguments->PrimaryAddress.QuadPart & 0xffffffffffULL));
         return STATUS_SUCCESS;
     }
-    if (arguments->VidPnSourceId == 1 && Q2qCovOn) { /* wddm74 */
+    if (tgt == 1 && Q2qCovOn) { /* wddm74/h4r6e11 */
         Q2qCovScanCur = (Q2Q_WA_ALLOC *)arguments->hAllocation;
         Q2qCovScanPa = arguments->PrimaryAddress;
         InterlockedIncrement(&Q2qCovScanSeq);
@@ -3082,6 +3187,7 @@ static NTSTATUS APIENTRY q2q_disp_set_source_address(IN_CONST_HANDLE adapter,
         if (!Q2qCvFlipMs) InterlockedCompareExchange(&Q2qCvFlipMs, (LONG)(KeQueryInterruptTime() / 10000ULL) | 1, 0); /* h4r6cv */
         return STATUS_SUCCESS;
     }
+    if (tgt != 0) return STATUS_SUCCESS; /* h4r6e11: unmapped source */
     Q2qDispScanCur = (Q2Q_WA_ALLOC *)arguments->hAllocation;
     Q2qDispScanPa = arguments->PrimaryAddress;
     InterlockedIncrement(&Q2qDispScanSeq);
@@ -3098,17 +3204,18 @@ static NTSTATUS APIENTRY q2q_disp_set_source_address(IN_CONST_HANDLE adapter,
 static NTSTATUS APIENTRY q2q_disp_set_source_visibility(IN_CONST_HANDLE adapter,
     IN_CONST_PDXGKARG_SETVIDPNSOURCEVISIBILITY arguments)
 {
+    LONG tgt = (arguments->VidPnSourceId < 3U) ? Q2qSrcTarget[arguments->VidPnSourceId] : -1; /* h4r6e11 */
     UNREFERENCED_PARAMETER(adapter);
-    if (arguments->VidPnSourceId == 2 && Q2qExtOn) { /* h4: nothing is scanned out for source 2 yet */
+    if (tgt == 2 && Q2qExtOn) { /* h4/h4r6e11 */
         InterlockedExchange(&Q2qExtVisible, arguments->Visible ? 1 : 0);
         if (arguments->Visible) InterlockedIncrement(&Q2qExtScanSeq); /* h4 rev 3 */
-    } else if (arguments->VidPnSourceId == 1 && Q2qCovOn) { /* wddm74 */
+    } else if (tgt == 1 && Q2qCovOn) { /* wddm74/h4r6e11 */
         InterlockedExchange(&Q2qCovVisible, arguments->Visible ? 1 : 0);
         if (arguments->Visible) InterlockedIncrement(&Q2qCovScanSeq);
-    } else {
-    InterlockedExchange(&Q2qDispVisible, arguments->Visible ? 1 : 0);
-    if (arguments->Visible) InterlockedIncrement(&Q2qDispScanSeq);
-    if (arguments->Visible && Q2qExtClone) InterlockedIncrement(&Q2qExtScanSeq); /* h4 rev 5 */
+    } else if (tgt == 0) {
+        InterlockedExchange(&Q2qDispVisible, arguments->Visible ? 1 : 0);
+        if (arguments->Visible) InterlockedIncrement(&Q2qDispScanSeq);
+        if (arguments->Visible && Q2qExtClone) InterlockedIncrement(&Q2qExtScanSeq); /* h4 rev 5 */
     }
     q2q_disp_event(11, "wddm16_set_vidpn_source_visibility", STATUS_SUCCESS,
         ((ULONGLONG)arguments->VidPnSourceId << 32) | (arguments->Visible ? 1 : 0));
@@ -3122,20 +3229,25 @@ static NTSTATUS APIENTRY q2q_disp_is_supported_vidpn(IN_CONST_HANDLE adapter, IN
     D3DKMDT_HVIDPNTOPOLOGY topology = 0;
     const D3DKMDT_VIDPN_PRESENT_PATH *path = NULL, *next = NULL;
     NTSTATUS status;
-    BOOLEAN supported = TRUE, has00 = FALSE, has02 = FALSE; /* h4 rev 5 */
+    BOOLEAN supported = TRUE;
+    ULONG maxId = Q2qExtOn == 2 ? 2U : Q2qCovOn ? 1U : 0U; /* h4r6e11: Display.dll compacts active VidPnSourceIds to 0..N-1 */
+    ULONG tgtMask = 0, srcTargets[3] = { 0, 0, 0 }, s;
     ULONGLONG plist = 0; /* h4 rev 3: byte n = source << 4 | target of path n */
     ULONG npaths = 0;
     UNREFERENCED_PARAMETER(adapter);
-    /* wddm74: every path must be source N -> target N (the panels have their own pipes; no clone) */
+    /* h4r6e11: any 1-to-1 bijection of sources <= maxId to targets <= maxId, plus {0->0, 0->2} clone */
     status = arguments->hDesiredVidPn ? Q2qWddmDxgk.DxgkCbQueryVidPnInterface(arguments->hDesiredVidPn,
         DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn) : STATUS_SUCCESS;
     if (NT_SUCCESS(status) && vidpn) status = vidpn->pfnGetTopology(arguments->hDesiredVidPn, &topology, &topologyInterface);
     if (NT_SUCCESS(status) && topologyInterface) {
         status = topologyInterface->pfnAcquireFirstPathInfo(topology, &path);
         while (status == STATUS_SUCCESS && path) {
-            if (path->VidPnSourceId == 0 && path->VidPnTargetId == 2 && Q2qExtOn == 2) has02 = TRUE; /* h4 rev 5: clone of the inner source */
-            else if (path->VidPnSourceId != path->VidPnTargetId || path->VidPnSourceId > (Q2qExtOn == 2 ? 2U : Q2qCovOn ? 1U : 0U)) supported = FALSE; /* h4b: 2 -> 2 */
-            if (path->VidPnSourceId == 0 && path->VidPnTargetId == 0) has00 = TRUE;
+            if (path->VidPnSourceId > maxId || path->VidPnTargetId > maxId) supported = FALSE;
+            else {
+                if (tgtMask & (1U << path->VidPnTargetId)) supported = FALSE;
+                tgtMask |= (1U << path->VidPnTargetId);
+                srcTargets[path->VidPnSourceId] |= (1U << path->VidPnTargetId);
+            }
             if (npaths < 7) plist |= (ULONGLONG)(((path->VidPnSourceId & 0xfU) << 4) | (path->VidPnTargetId & 0xfU)) << (8 * npaths); /* h4 rev 3 */
             ++npaths;
             status = topologyInterface->pfnAcquireNextPathInfo(topology, path, &next);
@@ -3144,19 +3256,26 @@ static NTSTATUS APIENTRY q2q_disp_is_supported_vidpn(IN_CONST_HANDLE adapter, IN
         }
         if (path) topologyInterface->pfnReleasePathInfo(topology, path);
     }
-    if (has02 && !has00) supported = FALSE; /* h4 rev 5: 0->2 only next to 0->0 */
+    for (s = 0; s < 3U; ++s) {
+        ULONG m = srcTargets[s];
+        if (!m || (m & (m - 1U)) == 0) continue; /* 0 or 1 target on this source: OK */
+        if (!(s == 0 && m == 5U && Q2qExtOn == 2)) supported = FALSE; /* only clone {0->0, 0->2} allowed */
+    }
     arguments->IsVidPnSupported = supported;
-    if (Q2qExtOn && vidpn && arguments->hDesiredVidPn && (plist & 0xffffffffffffffULL)) { /* h4r6e4; h4r6e5: no cap here, see below */
-        ULONG b, has22 = 0, vn = 0, vd = 0, sw = 0, sh = 0;
-        for (b = 0; b < (npaths < 7 ? npaths : 7); ++b) if (((plist >> (8 * b)) & 0xffU) == 0x22U) has22 = 1;
-        if (has22) {
+    if (Q2qExtOn && vidpn && arguments->hDesiredVidPn && (plist & 0xffffffffffffffULL)) { /* h4r6e4/e5/e11: any path -> target 2 */
+        ULONG b, hasT2 = 0, extSrc = 2, vn = 0, vd = 0, sw = 0, sh = 0;
+        for (b = 0; b < (npaths < 7 ? npaths : 7); ++b) {
+            ULONG pair = (ULONG)((plist >> (8 * b)) & 0xffU);
+            if ((pair & 0x0fU) == 2U) { hasT2 = 1; extSrc = (pair >> 4) & 0x0fU; break; }
+        }
+        if (hasT2) {
             D3DKMDT_HVIDPNTARGETMODESET ts = 0; const DXGK_VIDPNTARGETMODESET_INTERFACE *ti = NULL; const D3DKMDT_VIDPN_TARGET_MODE *tm = NULL;
             D3DKMDT_HVIDPNSOURCEMODESET ss = 0; const DXGK_VIDPNSOURCEMODESET_INTERFACE *si = NULL; const D3DKMDT_VIDPN_SOURCE_MODE *sm = NULL;
             if (NT_SUCCESS(vidpn->pfnAcquireTargetModeSet(arguments->hDesiredVidPn, 2, &ts, &ti))) {
                 if (NT_SUCCESS(ti->pfnAcquirePinnedModeInfo(ts, &tm)) && tm) { vn = tm->VideoSignalInfo.VSyncFreq.Numerator; vd = tm->VideoSignalInfo.VSyncFreq.Denominator; ti->pfnReleaseModeInfo(ts, tm); }
                 vidpn->pfnReleaseTargetModeSet(arguments->hDesiredVidPn, ts);
             }
-            if (NT_SUCCESS(vidpn->pfnAcquireSourceModeSet(arguments->hDesiredVidPn, 2, &ss, &si))) {
+            if (NT_SUCCESS(vidpn->pfnAcquireSourceModeSet(arguments->hDesiredVidPn, extSrc, &ss, &si))) {
                 if (NT_SUCCESS(si->pfnAcquirePinnedModeInfo(ss, &sm)) && sm) { sw = (ULONG)sm->Format.Graphics.PrimSurfSize.cx; sh = (ULONG)sm->Format.Graphics.PrimSurfSize.cy; si->pfnReleaseModeInfo(ss, sm); }
                 vidpn->pfnReleaseSourceModeSet(arguments->hDesiredVidPn, ss);
             }

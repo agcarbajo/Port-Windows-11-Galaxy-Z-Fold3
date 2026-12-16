@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * h4r6e11 (2026-12-16): the h4r6e10 source with q2q_wddm_alloc_w15_h4e11.inc and q2q_wddm_disp_w34_reclaim_h4r6e11.inc (scripts/derive/make_wddm136port_h4r6e11.py).
  * h4r6e10 (2026-12-16): the h4r6e8 source with the display include q2q_wddm_disp_w34_reclaim_h4r6e10.inc (scripts/derive/make_wddm136port_h4r6e10.py).
  * h4r6e8 (2026-12-15): the h4r6e7 source with the display include q2q_wddm_disp_w34_reclaim_h4r6e8.inc (scripts/derive/make_wddm136port_h4r6e8.py).
  * h4r6e7 (2026-12-15): the h4r6e6 source with the display include q2q_wddm_disp_w34_reclaim_h4r6e7.inc (scripts/derive/make_wddm136port_h4r6e7.py).
@@ -205,6 +206,6 @@ static PUCHAR RunGfx;
 #include "q2q_wddm_brightness3_covbr_own.inc"
 #define Q2Q_DISP_REFRESH 120
 #include "q2q_wddm_msm_umd.inc"
-#include "q2q_wddm_alloc_w15_h4e2.inc"
+#include "q2q_wddm_alloc_w15_h4e11.inc"
 #include "q2q_wddm_dp_trial9_dpx.inc"
-#include "q2q_wddm_disp_w34_reclaim_h4r6e10.inc"
+#include "q2q_wddm_disp_w34_reclaim_h4r6e11.inc"

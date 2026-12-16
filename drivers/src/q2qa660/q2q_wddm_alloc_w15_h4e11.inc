@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * h4r6e11 (2026-12-16): DescribeAllocation resolves primary target via Q2qSrcTarget + geometry (scripts/derive/make_wddm136port_h4r6e11.py).
  * h4r6e2 (2026-12-15): a source-2 primary is described at the committed external rate (scripts/derive/make_wddm136port_h4r6e2.py).
  * wddm135: q2q_wddm_alloc_w14.inc with the CPU view of a standard allocation removed only after the engine lock and the scan lock were held (scripts/derive/unmap_lock_135.py).
  * wddm130: q2q_wddm_alloc_w13.inc with DescribeAllocation of a cover (source 1) primary at the cover's committed rate (scripts/derive/describe_rate_130.py).
@@ -430,6 +431,8 @@ static volatile LONG Q2qCovRefreshNow;
 static volatile LONG Q2qDescribeCover;
 static volatile LONG Q2qExtRefNum, Q2qExtRefDen; /* h4r6e2: tentative definitions, the objects of the display include */
 static volatile LONG Q2qExtOn; /* h4 rev 2: defined in the display include (tentative definition here) */
+static volatile LONG Q2qSrcTarget[3]; /* h4r6e11: active VidPnSourceId -> VidPnTargetId (defined in display include) */
+static volatile LONG Q2qHpdOff[3]; /* h4r6e11: tentative definition (defined in display include) */
 
 static NTSTATUS q2q_wa_describe(DXGKARG_DESCRIBEALLOCATION *describe)
 {
@@ -444,22 +447,23 @@ static NTSTATUS q2q_wa_describe(DXGKARG_DESCRIBEALLOCATION *describe)
     describe->MultisampleMethod.NumSamples = 0;
     describe->MultisampleMethod.NumQualityLevels = 0;
     describe->RefreshRate.Numerator = (UINT)Q2qDispRefreshNow; /* wddm64: the committed mode rate */
-    if ((alloc->Desc.flags & TOPAZGPU_ALLOC_F_PRIMARY) && alloc->Desc.vidpn == 1 && Q2qCovOn &&
-        (Q2qCovRefreshNow == 60 || Q2qCovRefreshNow == 120)) { /* wddm130: the cover primary at the cover rate */
-        describe->RefreshRate.Numerator = (UINT)Q2qCovRefreshNow;
-        if (InterlockedIncrement(&Q2qDescribeCover) <= 16)
-            q2q_wddm_event("wddm130_describe_cover_primary_rate_inner", STATUS_SUCCESS,
-                ((ULONGLONG)(ULONG)Q2qCovRefreshNow << 32) | (ULONG)Q2qDispRefreshNow);
-    }
-    if ((alloc->Desc.flags & TOPAZGPU_ALLOC_F_PRIMARY) && alloc->Desc.vidpn == 2 && Q2qExtOn) { /* h4 rev 2: external modes are 60 Hz */
-        describe->RefreshRate.Numerator = 60;
-        if (InterlockedIncrement(&Q2qDescribeCover) <= 32)
-            q2q_wddm_event("h4_describe_ext_primary_w_h", STATUS_SUCCESS, ((ULONGLONG)alloc->Desc.width << 32) | alloc->Desc.height);
-    }
     describe->RefreshRate.Denominator = 1;
-    if ((alloc->Desc.flags & TOPAZGPU_ALLOC_F_PRIMARY) && alloc->Desc.vidpn == 2 && Q2qExtOn && Q2qExtRefNum && Q2qExtRefDen) {
-        describe->RefreshRate.Numerator = (UINT)Q2qExtRefNum; /* h4r6e2: the committed external rate, = its target mode VSyncFreq */
-        describe->RefreshRate.Denominator = (UINT)Q2qExtRefDen;
+    if (alloc->Desc.flags & TOPAZGPU_ALLOC_F_PRIMARY) { /* h4r6e11: resolve target via Q2qSrcTarget + pre-CommitVidPn geometry */
+        LONG ptgt = (alloc->Desc.vidpn < 3U) ? Q2qSrcTarget[alloc->Desc.vidpn] : -1;
+        if (Q2qCovOn && alloc->Desc.width == Q2qCovWidth && alloc->Desc.height == Q2qCovHeight) ptgt = 1;
+        else if (alloc->Desc.width > 1920U || alloc->Desc.height > 1080U) ptgt = 0;
+        else if (ptgt < 0 || ptgt == 1) ptgt = (Q2qExtOn && !Q2qHpdOff[2]) ? 2 : 0;
+        if (ptgt == 1 && Q2qCovOn && (Q2qCovRefreshNow == 60 || Q2qCovRefreshNow == 120)) { /* wddm130: cover primary at cover rate */
+            describe->RefreshRate.Numerator = (UINT)Q2qCovRefreshNow;
+            if (InterlockedIncrement(&Q2qDescribeCover) <= 16)
+                q2q_wddm_event("wddm130_describe_cover_primary_rate_inner", STATUS_SUCCESS,
+                    ((ULONGLONG)(ULONG)Q2qCovRefreshNow << 32) | (ULONG)Q2qDispRefreshNow);
+        } else if (ptgt == 2 && Q2qExtOn) { /* h4r6e2/e11: external primary at committed external rate */
+            describe->RefreshRate.Numerator = (Q2qExtRefNum && Q2qExtRefDen) ? (UINT)Q2qExtRefNum : 60U;
+            describe->RefreshRate.Denominator = (Q2qExtRefNum && Q2qExtRefDen) ? (UINT)Q2qExtRefDen : 1U;
+            if (InterlockedIncrement(&Q2qDescribeCover) <= 32)
+                q2q_wddm_event("h4_describe_ext_primary_w_h", STATUS_SUCCESS, ((ULONGLONG)alloc->Desc.width << 32) | alloc->Desc.height);
+        }
     }
     describe->PrivateDriverFormatAttribute = 0;
     q2q_wddm_note(Q2Q_D_DESCRIBEALLOC, STATUS_SUCCESS,

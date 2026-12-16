@@ -64,11 +64,10 @@ How GPU acceleration and the displays were brought up on the Fold3: design and m
 - The PHY rails need the L1 LDO vote added to the UEFI ACPI; a small boot task checks the rails
   before the driver touches the PHY.
 
-- Since `h4r6e1..e10` (2026-12-15/16): external DisplayPort primaries are adopted directly into the scan pool for DMA0 scanout (no per-frame CPU copy), full EDID (block 0 + CEA) modes up to 120 Hz are advertised with hardware-locked vsync pacing, and Target 2 exposes co-functional non-identity scaled modes (`source <= target`) plus nearest-Hz commit fallback and `ModeIdx` link retraining so Windows 11 Settings can switch refresh rate and resolution directly.
+- Since `h4r6e1..e11` (2026-12-15/16): external DisplayPort primaries are adopted directly into the scan pool for DMA0 scanout (no per-frame CPU copy), full EDID (block 0 + CEA) modes up to 120 Hz are advertised with hardware-locked vsync pacing, CEA SVD VIC 63 `1080p120` is deduplicated against matching ~120 Hz DTDs, and `VidPnSourceId` is decoupled from `VidPnTargetId` across `Display.dll`'s compacted multi-posture topologies (`{1->0, 0->2}`, `{0->2, 1->1}`, `{0->2}`) with 1:1 DMA0 virtual desktop scaling plus direct physical mode switching (`ChangeDisplaySettingsExW`), nearest-Hz commit fallback, and `ModeIdx` link retraining.
 
 ## Open issues
 
-- Folding with an external screen connected keeps that screen in the inner panel's mode.
 - OpenGL through zink is slower than Vulkan in small windows.
 - File Explorer and its context menu sometimes draw incorrectly.
 - Signing for clean installs (currently a development certificate with test signing).
