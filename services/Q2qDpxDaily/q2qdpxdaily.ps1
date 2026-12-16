@@ -1,4 +1,4 @@
-# q2qdpxdaily (2026-12-03, kit build/q2q-usbcvideo-kit-daily1-20261203, scripts/build_q2q_usbcvideo_kit_daily1.py): the DAILY
+﻿# q2qdpxdaily (2026-12-03, kit build/q2q-usbcvideo-kit-daily1-20261203, scripts/build_q2q_usbcvideo_kit_daily1.py): the DAILY
 # runtime half of the USB-C DisplayPort output (DP alt mode -> external monitor as VidPN child 2 of the KMD wddm136port_h4r6).
 # Runs at every boot as SYSTEM (scheduled task q2q\DpxDaily, boot trigger) from C:\Windows\Q2qDpxDaily. It replaces the runtime
 # part of the trial hooks pdl15-pdl22 (hook-pdl22/pdl22.ps1) and nothing else:
@@ -17,6 +17,19 @@
 # Q2qAltMode and the volatile Q2qAltTrial of the hooks are no longer read), DpxChild (persistent, set offline), any watchdog,
 # TWRP staging or restart. Kill switch: C:\Windows\Q2qDpxDaily\disabled (the revert writes it).
 # Log: C:\Windows\Q2qDpxDaily\log\dpxdaily.log, state changes only, rotated at 128 KiB (dpxdaily.1.log).
+# 2026-12-16 ev12 (scripts/derive/make_dpxdaily_ev12.py): the candidate KMD h4r6e10 684860D4 is a known DpxIn reader.
+# 2026-12-15 ev10 (scripts/derive/make_dpxdaily_ev10.py): the candidate KMD h4r6e8 F3031B31 is a known DpxIn reader.
+# 2026-12-15 ev9 (scripts/derive/make_dpxdaily_ev9.py): the candidate KMD h4r6e7 D09CF176 is a known DpxIn reader.
+# 2026-12-15 ev8 (scripts/derive/make_dpxdaily_ev8.py): the candidate KMD h4r6e6 D1AF1E68 is a known DpxIn reader.
+# 2026-12-15 ev7 (scripts/derive/make_dpxdaily_ev7.py): the candidate KMD h4r6e5 F4809C64 is a known DpxIn reader; extlog.log also
+#     carries the other Ext* / Int* values of the KMD's Live key and q2qbatt's Alt*Ms / AltFastTicks (hot-plug timeline).
+# 2026-12-15 ev6 (scripts/derive/make_dpxdaily_ev6.py): the candidate KMD h4r6e4 8A10D7CC is a known DpxIn reader.
+# 2026-12-15 ev5 (scripts/derive/make_dpxdaily_ev5.py): the candidate KMD h4r6e3 6B43C4F5 is a known DpxIn reader.
+# 2026-12-15 ev4 (scripts/derive/make_dpxdaily_ev4.py): the candidate KMD h4r6e2 1EF1E065 is a known DpxIn reader; while the
+#     monitor is up, the KMD's external-path values (Services\Q2qA660Pnp\Live Ext*) go to log\extlog.log every 2 s.
+# 2026-12-15 ev3 (scripts/derive/make_dpxdaily_ev3.py): the candidate KMD h4r6e1 65C55D85 is a known DpxIn reader; pdlog logs
+#     q2qbatt 0.3.23's PD source-capability / PDO request state (PdoState .. Pdo4).
+# 2026-12-15 ev2 (scripts/derive/make_dpxdaily_ev2.py): the daily KMD h4r6cv2bo 70A58031 is a known DpxIn reader.
 # 2026-12-06 ev1 (scripts/derive/make_dpxdaily_ev1.py): waits on a change notification of the Q2qLive key (q2qbatt >= 0.3.19
 #     writes it only on a change) instead of 0.5 / 1 / 2 s sleeps; idle without an external monitor: up to 30 s per wait.
 # 2026-12-04 (pdlog): 4. a persistent, READ-ONLY log of every USB-C / PD / alt-mode / charger state CHANGE seen in q2qbatt's
@@ -33,7 +46,17 @@ $KmdOk = @('F1077F64F37AEA3D23A92D1E1C5F775A0FA08B74B7F7CDB43DDC742132226601',  
            'D5F87FF029E32F18FAFF36E4E8AEF7A08CB924306D5DC242B7551D1C6620BA77',   # h4r6ab (2026-12-03): h4r6 + animation boost, same DpxIn contract
            '76724CC2EF57930CEA60D12DA76CAC71BFDCF4D77553CC10CF5D80B108989000',   # h4r6it2 (2026-12-03): h4r6ab + idle tick, same DpxIn contract
            '6C0623E6D97A2D125A484B5AE3A7DFD7E97D87186B3CED6760E9E1AA26390F25',   # h4r6cv (2026-12-06): h4r6it2 + fold poll / Live key / Q2qFoldKeep, same DpxIn contract
-           '7BBDF2C80631F7126634AFCB5F486EAA2E370B40EAAC84C9C5E35EF06C128086')   # h4r6cv2 (2026-12-06): h4r6cv + cover brightness owned by q2qfold folded, same DpxIn contract
+           '7BBDF2C80631F7126634AFCB5F486EAA2E370B40EAAC84C9C5E35EF06C128086',   # h4r6cv2 (2026-12-06): h4r6cv + cover brightness owned by q2qfold folded, same DpxIn contract
+           '70A58031D4D4973A87499C81774591A694A1ED63903491D74BD4B6D4707E6E32',   # h4r6cv2bo (2026-12-09): h4r6cv2 + 768 MiB BO limit, same DpxIn contract
+           '65C55D857234CA7F4EA4D6D06A6D3495DF00B91D35CB17890C7013C220F4C55F',   # h4r6e1 (2026-12-15): h4r6cv2bo + E1 external direct scanout, same DpxIn contract
+           '1EF1E065F46D14B6B3673BFEBB0DFD97F6C0DF1C2019C0D016CB95098C982D4F',   # h4r6e2 (2026-12-15): h4r6e1 + EDID modes, hardware vsync, stats in Services\Q2qA660Pnp\Live, same DpxIn contract
+           '6B43C4F50766503B422C47AE572A78B5866BA56EA0DDF14A56DEC64DF4B83EE6',   # h4r6e3 (2026-12-15): h4r6e2 + EDID block 0 / CEA modes in the range limits, same DpxIn contract
+           '8A10D7CCCB74C279DEECCA850704EBAF53F3AA97AC475B585BFFA18B30B37266',   # h4r6e4 (2026-12-15): h4r6e3 + source-2 period fix, mode-change rows, Q2qExtForceHz, same DpxIn contract
+           'F4809C64E1C16B91F41D07F3C268DC93B21BF156A2AE5848135219A032735289',   # h4r6e5 (2026-12-15): h4r6e4 + mode-change trace, hot-plug timeline, shorter hand-offs, cadence counters, same DpxIn contract
+           'D1AF1E68FFA326F81252FFFDAD230C5A324A21E726F68E0A2A824B38B3745F54',   # h4r6e6 (2026-12-15): h4r6e5 + highest rate by default, vsync lock, latch hold, same DpxIn contract
+           'D09CF1766BAE614DF8005BE0463C933A3FE318DAD193E1049879EB517F245630',   # h4r6e7 (2026-12-15): h4r6e6 + vsync lock fix, fast present path, priority 20, same DpxIn contract
+           'F3031B31221F245AA7C60FE71B39435755F7249357F96E11FEA065C679529770',   # h4r6e8 (2026-12-15): h4r6e7 + every mode with the highest rate preferred, scaling on target 2, same DpxIn contract
+           '684860D488CFB355CDB7D9061C8FE7230A5ACDFB11DA3C0435DE440A6FDD4E37')   # h4r6e10 (2026-12-16): h4r6e8 + non-identity scaling cofunc modes, deduplicated 1080p120, nearest-Hz commit fallback, ModeIdx link retrain, same DpxIn contract
 $ProbeSha = 'CC1848F7B26980EA2277E62E9F7A434147937B91FCC89191A06B02EC13D38361'
 $AuditedSpmi = '214F60FB300BE751F708A11A954248680B1CA5A644D449648A29568BF521D888'
 $RailsUntil = 600
@@ -87,8 +110,10 @@ $pdOff = Test-Path -LiteralPath (Join-Path $dir 'pdlog-disabled')
 $pdState = @('CcStat', 'CcStatus0', 'OtgOn', 'Chgin', 'ChgIntOk', 'Cnfg00', 'Cnfg02', 'Cnfg09', 'Dtls00', 'Dtls02', 'BcStatus',
              'PdStatus0', 'PdStatus1', 'PdMsgHist', 'SinkDfp', 'SinkIdN', 'AltState', 'AltErr', 'AltHpd', 'AltPin', 'AltKeep',
              'HrCount', 'OtgHi', 'IlimOurs', 'IlimHub', 'IlimSet', 'IlimRestore', 'VbusOnCount', 'VbusOffCount', 'OffReason',
-             'OnTries', 'RecoverCount', 'ComUsbTx', 'ChgIntAcc')
-$pdHex = @('CcStatus0', 'ChgIntOk', 'Cnfg00', 'Cnfg02', 'Cnfg09', 'Dtls00', 'Dtls02', 'BcStatus', 'PdStatus0', 'PdStatus1', 'PdMsgHist', 'ChgIntAcc', 'ChgInt')
+             'OnTries', 'RecoverCount', 'ComUsbTx', 'ChgIntAcc',
+             'PdoState', 'PdoErr', 'PdoCaps', 'PdoCur', 'PdoPos', 'PdoMv', 'PdoMa', 'PdoIlim', 'PdoOurs', 'PdoSet', 'PdoDrop', 'PdoLost',
+             'PdoReqTx', 'PdoRes', 'PdoHot', 'PdoOff', 'Pdo1', 'Pdo2', 'Pdo3', 'Pdo4')   # ev3: q2qbatt 0.3.23 pd9v
+$pdHex = @('CcStatus0', 'ChgIntOk', 'Cnfg00', 'Cnfg02', 'Cnfg09', 'Dtls00', 'Dtls02', 'BcStatus', 'PdStatus0', 'PdStatus1', 'PdMsgHist', 'ChgIntAcc', 'ChgInt', 'PdoCaps', 'PdoIlim', 'PdoRes', 'Pdo1', 'Pdo2', 'Pdo3', 'Pdo4')
 # counters (change alone = at most one line per 5 s)
 $pdCount = @('ChgIntN', 'BypIN', 'ChginIN', 'AiclIN', 'BypDtlsPolls', 'Errors')
 $script:pdLastState = $null; $script:pdLastCount = $null; $script:pdCountAt = 0.0; $script:pdActive = $false
@@ -160,6 +185,25 @@ function PdWait($sec, $wake) {
         elseif ($r -eq 1) { if ($script:pdActive) { Start-Sleep -Milliseconds 100 }; if ($wake) { PdLog; return } }
     }
 }
+# ev4: the KMD's external-path values (h4r6e2: Services\Q2qA660Pnp\Live Ext*), one line per call (2 s while the monitor is up)
+$extLog = Join-Path $logDir 'extlog.log'
+$extNames = @('ExtUp', 'ExtW', 'ExtH', 'ExtKhz', 'ExtHzX100', 'ExtModes', 'ExtRate', 'ExtLanes', 'ExtFlips', 'ExtEflips', 'ExtHwFrames', 'ExtHw',
+              'ExtDirect', 'ExtStaged', 'ExtAdopted', 'ExtAdoptFails', 'ExtForced', 'ExtLatAvgUs', 'ExtLatMaxUs')
+function ExtLog {
+    if ($pdOff) { return }
+    try {
+        $k = $hk.OpenSubKey('SYSTEM\CurrentControlSet\Services\Q2qA660Pnp\Live'); if (-not $k) { return }
+        $names = @($extNames) + @($k.GetValueNames() | Where-Object { ($_ -like 'Ext*' -or $_ -like 'Int*') -and $extNames -notcontains $_ })   # ev7
+        $t = (($names | ForEach-Object { $v = $k.GetValue($_); "$_=" + $(if ($null -eq $v) { '-' } else { PdU32 $v }) }) -join ' ')
+        $k.Close()
+        $q = $hk.OpenSubKey($liveKey)   # ev7: q2qbatt's hot-plug times (0.3.24)
+        if ($q) { $t += ' |' + ((@($q.GetValueNames() | Where-Object { $_ -like 'Alt*Ms' -or $_ -eq 'AltFastTicks' }) | ForEach-Object { ' ' + $_ + '=' + (PdU32 $q.GetValue($_)) }) -join ''); $q.Close() }
+        if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Force $logDir | Out-Null }
+        if ((Test-Path -LiteralPath $extLog) -and (Get-Item -LiteralPath $extLog).Length -gt 1048576) { Move-Item -LiteralPath $extLog -Destination (Join-Path $logDir 'extlog.1.log') -Force }
+        $line = (Get-Date -Format o) + ' up ' + (Up) + ' ext | ' + $t + "`r`n"
+        $fs = [System.IO.File]::Open($extLog, 'Append', 'Write', 'Read'); $b = [System.Text.Encoding]::UTF8.GetBytes($line); $fs.Write($b, 0, $b.Length); $fs.Flush($true); $fs.Close()
+    } catch { }
+}
 function PdOnly($why) {
     # the DP part does nothing in this boot: keep only the change log (until the kill switch)
     Note "$why; pdlog continues"
@@ -181,7 +225,7 @@ Note "start: DpxChild=[$child] DpxTrial=[$trial] kmd=$(if ($kmd.Length -ge 8) { 
 PdLog
 if ($child -ne 2) { PdOnly 'DpxChild is not 2: the KMD has no external child in this boot; nothing done' }
 if ($null -ne $trial -and $trial -ne 0) { PdOnly 'DpxTrial is set: a DP trial thread owns the DP in this boot; nothing done' }
-if ($KmdOk -notcontains $kmd) { PdOnly 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2 / h4r6cv / h4r6cv2): nothing done' }
+if ($KmdOk -notcontains $kmd) { PdOnly 'the installed KMD is not a known DpxIn reader (h4r6 / h4r6ab / h4r6it2 / h4r6cv / h4r6cv2 / h4r6cv2bo / h4r6e1 / h4r6e2 / h4r6e3 / h4r6e4 / h4r6e5 / h4r6e6 / h4r6e7 / h4r6e8 / h4r6e10): nothing done' }
 
 # ---- the volatile DpxIn key. A DpxIn that is persistent (left by an old trial) is refused: DpxRails must never survive a boot ----
 function DpxInSet($name, [int]$value) {
@@ -339,15 +383,25 @@ while ($true) {
         $rn = RotNow
         if ($rn -ne $rotSent) { if (DpxInSet 'DpxRot' $rn) { Note "DpxRot $rotSent -> $rn"; $rotSent = $rn } }
     }
-    if ($up) { PdWait 2 } else { PdWait 30 $true }   # ev1: monitor up = 2 s (DpxRot); else woken by any Q2qLive change, 30 s at most
+    if ($up) { ExtLog; PdWait 2 } else { PdWait 30 $true }   # ev4: + ExtLog   # ev1: monitor up = 2 s (DpxRot); else woken by any Q2qLive change, 30 s at most
 }
 
+
+
+
+
+
+
+
+
+
+
 
 # SIG # Begin signature block
 # MIIHVwYJKoZIhvcNAQcCoIIHSDCCB0QCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBPV29wgBPGiPiZ
-# nAz4KDMmwzJEXWXXPkKB8TQK9LBcn6CCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCehjSNO7+fYdsY
+# ArlVv1ooN5WrWLK+HwOMo5FNWrrB16CCBDYwggQyMIICmqADAgECAhAXqm8TaXXe
 # rUbzsct30wuEMA0GCSqGSIb3DQEBCwUAMDExLzAtBgNVBAMMJlEycVNpZ25pbmdQ
 # cm9iZS0yMDI2MTAxM1QxNzM3NDkwMDIzOTFaMB4XDTI2MTAxMjE0MzAwMloXDTI3
 # MTAxMzE1NDE1MVowMTEvMC0GA1UEAwwmUTJxU2lnbmluZ1Byb2JlLTIwMjYxMDEz
@@ -374,14 +428,14 @@ while ($true) {
 # MTNUMTczNzQ5MDAyMzkxWgIQF6pvE2l13q1G87HLd9MLhDANBglghkgBZQMEAgEF
 # AKCBhDAYBgorBgEEAYI3AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgor
 # BgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3
-# DQEJBDEiBCC3q1H1yVHltDqGObulwvocBr4qA5UfXlSt+4h2/qKw8DANBgkqhkiG
-# 9w0BAQEFAASCAYCRMoQJCTqT+a8lJMTbB6R7NLJUGGU+kNeVrlOxtxKU1aHl2yQ7
-# V5rG4Ly66n03uZ+nPfVmWyKQeIz/JZRt6LNDloeaZ7rEreLZ+XxbMbkoJQfVISyA
-# XiAVmX/ijCz4zrXz8XfrTe8XukuJV0fav61M8sJ0Bk1HahUFiUERLDyLrh5/oTdT
-# 30/2VTZAuNjbSmeQamh5AmHeZAmEpJlDKAB4G9kc/7UENKsRV2Jq4N4IUJNWMT8g
-# TfCKDpFs721g8lhl7vPuhrQEBK4B2+wSpnI5J4w9ZA6jxC6GQzoMfwO7RNzl3LR8
-# UKDgoBGteSx10uLUu7pbEVba5ybcYMBrOXS8m5eRHkEYcOAJQV//9HNsoCKq567B
-# jVjufvrltKtuiAEmiToD53oDUWrmjhOeEJdKpxzBJ8KXvL3KEXPl5EQ1EXp43RtI
-# ekyqI22oviUxEiZw/5oL3ulqncjNXqKxj8XrO/u64PCGs7CxSVrf6cAimlXShUmm
-# L9UFDArkvaOupMg=
+# DQEJBDEiBCD0+BLOLF58mZi5/vhpLEhpd0lF0neXrd1azw18VQ7v7TANBgkqhkiG
+# 9w0BAQEFAASCAYCir/9HejyV4vpLIFqiZtv7LN82YxyWKaWpP6X1oQI4u0BaQFQT
+# I6zyKEIejghSjyJYtqy9+iobB9uOq16JVb+4fToaOFY+jYvJdso7EnzNCir5t7wg
+# vRSbmw88xeadM5ND0MnNMwCOGCTb9H8wQY2avRo/VlIRjG+UfeZaxe3meCNfsNSq
+# I/Lt8oEROpYNTZqW7WsUlqWXS/9uCIErH5wCXgiMnfliT4V/Mf5gK+Wa+V1M+jQY
+# 9Beqx4LeEXl3yX0CEf01A+4MukfeFAaSN0wJLNCMK3fEFlWy28ADAU0pkvYS9j53
+# IZB4l1O1Qr5XEV9KbEZUrLILuPHv7DSvUm+YOyyxWvkavsplReGlkPVCocK3xcM6
+# AZCr6zhDMiFTOwEXAzp5PShk899+k+JffXPiyRCU8vVjb/Jsrb20HJq6vxgH6XLx
+# fMEycdnAt6eG9aj1m/XJjoaVVPD/wYRdbHg0Qkm8NQLlnFv3+8Lt9NdY+fO9gVwO
+# IiKVwnF380xdB10=
 # SIG # End signature block

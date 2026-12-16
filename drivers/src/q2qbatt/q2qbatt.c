@@ -141,6 +141,12 @@ typedef struct _Q2Q_CTX {
     BOOLEAN FromSource;     /* an external source was attached and no real detach has happened since */
     UCHAR LastInputs;       /* external inputs at the last VBUS poll */
     ULONG IdlePolls, RecoverPolls, RecoverHold, RecoverTries, RecoverCount;
+    ULONG LiteStable, LiteTicks, LiteOff, LiteWhy;   /* 0.3.22 lite: quiet full polls in a row, light ticks since the last full poll, opt-out, why not quiet */
+    ULONG PdoState, PdoErr, PdoCaps, PdoCur, PdoPos, PdoMv, PdoMa, PdoIlim, PdoOurs, PdoIlimSaved, PdoSet, PdoDrop, PdoLost;   /* 0.3.23 pd9v */
+    ULONG PdoReqTx, PdoRes, PdoReads, PdoReqN, PdoOk, PdoHot, PdoOff, PdoHr, PdoPd0, PdoWait, PdoHold, PdoCheck, Pdo[4];
+    ULONG AltFastOff, FastTicks, AltCcMs, AltDfpMs, AltIdMs, AltCfgMs, AltHpdMs;   /* 0.3.24 hp */
+    BOOLEAN FastTick, AltFastNext;
+    LONGLONG FullDueIt;
 } Q2Q_CTX, *PQ2Q_CTX;
 
 enum { VCONN_USBC = 0 };   /* 0.3: VBS0 _CRS = [0] USB-C 0x25 only */
@@ -149,6 +155,8 @@ static PQ2Q_CTX g_Bat;              /* BAT0 context while its targets are open a
 static BOOLEAN g_OtgOn;             /* boost state (changed under g_BatMx + the BAT0 bus lock) */
 static UCHAR g_SavedMode;           /* CNFG_00 bits 3:0 before the boost */
 #define Q2Q_VBUS_POLL_MS 500
+#define Q2Q_LITE_STABLE 4           /* 0.3.22: quiet full polls before light ticks start */
+#define Q2Q_LITE_FULL_EVERY 8       /* 0.3.22: a full poll at least every 8th tick (4 s) */
 #define Q2Q_REG_FAILED 0xFFFFFFFFUL
 #define Q2Q_ATTACH_POLLS 2          /* 0.3.2: attach must hold this many polls before the boost */
 #define Q2Q_DETACH_POLLS 4          /* 0.3.2: polls without attach that end the attach (tries and CHGIN result reset) */
@@ -327,6 +335,14 @@ static VOID Q2qVbusPublish(PQ2Q_CTX c)
         { L"OpR55", c->OpR55 }, { L"OpR06", c->OpR06 }, { L"ComUsbTx", c->ComUsbTx }, { L"IntNow", c->IntNow }, { L"IntLast", c->IntLast },
         { L"IntAcc", c->IntAcc }, { L"IntCount", c->IntCount }, { L"IntBad", c->IntBad }, { L"IdHdr", c->IdHdr }, { L"IdProd", c->IdProd },
         { L"AltSvids", c->AltSvids }, { L"AltPins", c->AltPins }, { L"PsrdySeen", c->PsrdySeen }, { L"AltKeep", c->AltKeep }, { L"FromSource", c->FromSource }, { L"RecoverCount", c->RecoverCount },
+        { L"Lite", (ULONG)(c->LiteStable >= Q2Q_LITE_STABLE) }, { L"LiteOff", c->LiteOff }, { L"LiteWhy", c->LiteWhy },
+        { L"PdoState", c->PdoState }, { L"PdoErr", c->PdoErr }, { L"PdoCaps", c->PdoCaps }, { L"PdoCur", c->PdoCur }, { L"PdoPos", c->PdoPos },
+        { L"PdoMv", c->PdoMv }, { L"PdoMa", c->PdoMa }, { L"PdoIlim", c->PdoIlim }, { L"PdoOurs", c->PdoOurs }, { L"PdoIlimSaved", c->PdoIlimSaved },
+        { L"PdoSet", c->PdoSet }, { L"PdoDrop", c->PdoDrop }, { L"PdoLost", c->PdoLost }, { L"PdoReqTx", c->PdoReqTx }, { L"PdoRes", c->PdoRes },
+        { L"PdoReads", c->PdoReads }, { L"PdoOk", c->PdoOk }, { L"PdoHot", c->PdoHot }, { L"PdoOff", c->PdoOff },
+        { L"Pdo1", c->Pdo[0] }, { L"Pdo2", c->Pdo[1] }, { L"Pdo3", c->Pdo[2] }, { L"Pdo4", c->Pdo[3] },
+        { L"AltFastOff", c->AltFastOff }, { L"AltFastTicks", c->FastTicks }, { L"AltCcMs", c->AltCcMs }, { L"AltDfpMs", c->AltDfpMs },
+        { L"AltIdMs", c->AltIdMs }, { L"AltCfgMs", c->AltCfgMs }, { L"AltHpdMs", c->AltHpdMs },
     };
     ULONG i;
     C_ASSERT(ARRAYSIZE(vals) <= ARRAYSIZE(((PQ2Q_CTX)0)->PubLast));
@@ -391,7 +407,8 @@ static NTSTATUS Q2qUsbDevicePresent(PBOOLEAN present)
 
 /* ---- 0.3.9 pdinit candidate: AP-side MAX77705 USB-C/PD init as Linux + DP alt-mode entry. OFF unless the gate is on. ---- */
 #define Q2Q_ALT_STOPPED 15
-#define Q2Q_ALT_RETRIES 20          /* polls (10 s) per step */
+#define Q2Q_ALT_RETRIES (c->AltFastOff ? 20u : 60u)   /* polls per step: 20 = 10 s at 500 ms (0.3.23); 0.3.24 hp: 60 with the 150 ms alt ticks */
+static ULONG Q2qMs(VOID) { return (ULONG)(KeQueryInterruptTime() / 10000ULL); }   /* 0.3.24 hp */
 #define Q2Q_INI_READY 4
 #define Q2Q_INI_FAILED 5
 /* 0.3.10 pdinit2: HPD follows the PD_INT Attention / DP Status bits once configured */
@@ -409,6 +426,8 @@ static BOOLEAN Q2qAltAllowed(const UCHAR *m, ULONG len)
     if (len == 2 && m[0] == 0x06 && m[1] == 0x09) return TRUE;   /* COMMAND_CONTROL1 = COM_USB (com_to_usb_ap) */
     if (len == 2 && m[0] == 0x37 && m[1] == 0x01) return TRUE;   /* 0.3.13: swap request, DR_Swap (opt-in, see Q2qAltStep) */
     if (len == 2 && m[0] == 0x4B && (m[1] == 0x01 || m[1] == 0x02 || m[1] == 0x03 || m[1] == 0x04 || m[1] == 0x06 || m[1] == 0x10 || m[1] == 0x11)) return TRUE;
+    if (len == 1 && m[0] == 0x30) return TRUE;                                  /* 0.3.23: OPCODE_CURRENT_SRCCAP (read) */
+    if (len == 2 && m[0] == 0x32 && m[1] >= 1 && m[1] <= 7) return TRUE;        /* 0.3.23: OPCODE_SRCCAP_REQUEST, PDO position */
     if (len == 6 && RtlCompareMemory(m, g_AltEnter, 6) == 6) return TRUE;
     if (len == 6 && RtlCompareMemory(m, g_DiscId, 6) == 6) return TRUE;   /* 0.3.15 */
     if (len == 10 && m[0] == 0x48 && m[1] == 0x0A && m[2] == 0x11 && m[3] == 0x81 && m[4] == 0x01 && m[5] == 0xFF && m[6] == 0x06 &&
@@ -496,7 +515,7 @@ static NTSTATUS Q2qAltReadResp(PQ2Q_CTX c, PUCHAR out, ULONG len)
     ULONG_PTR done = 0;
     UCHAR address = 0x51;
     NTSTATUS st;
-    if (c->Role != 1 || c->ConnCount <= VCONN_USBC || !c->Target[VCONN_USBC] || len == 0 || len > 20) return STATUS_ACCESS_DENIED;
+    if (c->Role != 1 || c->ConnCount <= VCONN_USBC || !c->Target[VCONN_USBC] || len == 0 || len > 32) return STATUS_ACCESS_DENIED;
     SPB_TRANSFER_LIST_INIT(&(seq.List), 2);
     seq.List.Transfers[0] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(SpbTransferDirectionToDevice, 0, &address, 1);
     seq.List.Transfers[1] = SPB_TRANSFER_LIST_ENTRY_INIT_SIMPLE(SpbTransferDirectionFromDevice, 0, out, len);
@@ -556,10 +575,154 @@ static UCHAR Q2qAltPickPin(ULONG pins, ULONG status)
     return (pins & 0x04) ? 0x04 : (pins & 0x10) ? 0x10 : (pins & 0x08) ? 0x08 : 0;
 }
 
+/* ---- 0.3.23 pd9v: PD sink voltage as Android (max77705_check_pdo / max77705_current_pdo / max77705_select_pdo, sec_battery) ---- */
+#define Q2Q_PDO_CAPS 1      /* OPCODE_CURRENT_SRCCAP (0x30) sent */
+#define Q2Q_PDO_REQ 2       /* OPCODE_SRCCAP_REQUEST (0x32) sent */
+#define Q2Q_PDO_WAIT 3      /* request sent to the partner: wait for the new contract */
+#define Q2Q_PDO_VERIFY 4    /* 0x30 sent again: is the selected PDO the current one? */
+#define Q2Q_PDO_ACTIVE 5    /* contract on the selected PDO: CHGIN_ILIM wanted (written in the charger block of the poll) */
+#define Q2Q_PDO_DONE 6      /* nothing more on this attach */
+#define Q2Q_PDO_MAX_MV 9000         /* q2q DT battery,max_input_voltage (Samsung AVAILABLE_VOLTAGE) */
+#define Q2Q_PDO_POWER_MW 15000      /* q2q DT battery,pd_charging_charge_power: fixed-PDO input power */
+#define Q2Q_PDO_MAX_MA 3000         /* q2q DT battery,max_input_current */
+#define Q2Q_PDO_REQS 2              /* 0x32 requests per attach */
+#define Q2Q_PDO_READS 8             /* capability reads per attach (from the idle state) */
+#define Q2Q_PDO_RECHECK 20          /* ACTIVE: 0x30 every 20 polls (10 s) */
+#define Q2Q_PDO_HOT 450             /* BAT0 thermistor, 0.1 C: give the raise back */
+#define Q2Q_PDO_COOL 420            /* raise only below this */
+#ifndef Q2Q_TEMP_NONE
+#define Q2Q_TEMP_NONE ((LONG)0x80000000)   /* the same definition as the 0.3.20 btemp block further down */
+#endif
+
+/* r = response of 0x30: r[0] opcode, r[1] = current position << 3 | number of PDOs, PDOs little endian from r[2] (32 bytes read).
+ * Returns the position (1-based) of the highest fixed PDO above 5 V and up to Q2Q_PDO_MAX_MV with >= 500 mA, 0 = none. */
+static ULONG Q2qPdoPick(const UCHAR *r, ULONG *cur, ULONG *mv, ULONG *ma)
+{
+    ULONG n = r[1] & 7, i, best = 0, bmv = 0, bma = 0;
+    *cur = (r[1] >> 3) & 7;
+    for (i = 0; i < n; i++) {
+        ULONG p = (ULONG)r[2 + 4 * i] | ((ULONG)r[3 + 4 * i] << 8) | ((ULONG)r[4 + 4 * i] << 16) | ((ULONG)r[5 + 4 * i] << 24);
+        ULONG v = ((p >> 10) & 0x3FF) * 50, a = (p & 0x3FF) * 10;
+        if ((p >> 30) != 0) continue;   /* fixed supply only: no battery, variable or programmable (PPS) PDO */
+        if (v > 5000 && v <= Q2Q_PDO_MAX_MV && a >= 500 && v > bmv) { best = i + 1; bmv = v; bma = a; }
+    }
+    *mv = bmv; *ma = bma;
+    return best;
+}
+
+/* CHGIN_ILIM code (CNFG_09 6:0) for a fixed PDO: min(PDO mA, 15000 mW / V, 3000 mA), max77705_set_input_current (mA / 25 - 1) */
+static ULONG Q2qPdoIlimCode(ULONG mv, ULONG ma)
+{
+    ULONG lim;
+    if (mv == 0) return 0;
+    lim = Q2Q_PDO_POWER_MW * 1000 / mv;
+    if (ma < lim) lim = ma;
+    if (lim > Q2Q_PDO_MAX_MA) lim = Q2Q_PDO_MAX_MA;
+    return (lim >= 100) ? lim / 25 - 1 : 0;
+}
+
+/* A PDO mailbox write that fails must not stop the alt machine (Q2qAltSend stops it on a failed alt write). */
+static BOOLEAN Q2qPdoSend(PQ2Q_CTX c, UCHAR op, UCHAR arg)
+{
+    UCHAR m[2];
+    ULONG s = c->AltState, e = c->AltErr;
+    m[0] = op; m[1] = arg;
+    if (NT_SUCCESS(Q2qAltSend(c, m, (op == 0x30) ? 1 : 2))) { if (op == 0x32) c->PdoReqTx++; return TRUE; }
+    c->AltState = s; c->AltErr = e; c->AltPendOp = 0;
+    c->PdoIlim = 0; c->PdoErr = 7; c->PdoState = Q2Q_PDO_DONE;
+    return FALSE;
+}
+
+/* One PDO step per poll, before the alt steps. TRUE = a mailbox write was made (the alt machine waits for the next poll). */
+static BOOLEAN Q2qPdoStep(PQ2Q_CTX c, UCHAR op, BOOLEAN got, const UCHAR *r, BOOLEAN sinkPd, BOOLEAN sinkDfp)
+{
+    ULONG cur = 0, mv = 0, ma = 0, pos;
+    BOOLEAN settled;
+    if (c->LastCc != 1 || g_OtgOn) {   /* not a sink: the next attach starts over */
+        c->PdoState = 0; c->PdoIlim = 0; c->PdoReads = 0; c->PdoReqN = 0; c->PdoWait = 0; c->PdoHold = 0; c->PdoCheck = 0;
+        return FALSE;
+    }
+    if (c->AltState == 8) {   /* keep the alt machine's HPD requests: its case 8 reads the same IntNow bits (OR is idempotent) */
+        if (c->IntNow & (0x10u << 16)) c->AltWant |= 1;
+        if (c->IntNow & (0x04u << 16)) c->AltWant |= 2;
+    }
+    if (got && op == 0x30) {
+        c->PdoCaps = r[1];
+        c->Pdo[0] = Q2qLe32(r + 2); c->Pdo[1] = Q2qLe32(r + 6); c->Pdo[2] = Q2qLe32(r + 10); c->Pdo[3] = Q2qLe32(r + 14);
+    }
+    if (got && op == 0x32) c->PdoRes = r[1];
+    if (c->PdoState >= Q2Q_PDO_REQ && c->PdoState <= Q2Q_PDO_ACTIVE && c->HrCount != c->PdoHr) {
+        c->PdoIlim = 0; c->PdoErr = 4; c->PdoState = Q2Q_PDO_DONE;   /* hard reset: the 5 V contract it ends in is the source's */
+        return FALSE;
+    }
+    switch (c->PdoState) {
+    case 0:
+        if (c->PdoHold) { c->PdoHold--; return FALSE; }
+        settled = (BOOLEAN)(sinkPd && c->SinkPolls >= 6 && !c->HrHold &&
+                            (!(sinkDfp || c->AltKeep) || (c->AltState == 8 && (c->AltHpd || c->AltFastOff || Q2qMs() - c->AltCfgMs >= 6000)) ||   /* 0.3.25: after HPD */
+                             c->AltState == Q2Q_ALT_STOPPED || c->SinkPolls >= 120));
+        if (c->PdoOff || !settled || c->AltWant) return FALSE;
+        if (c->PdoReads >= Q2Q_PDO_READS) { c->PdoErr = 5; c->PdoState = Q2Q_PDO_DONE; return FALSE; }
+        c->PdoReads++;
+        if (Q2qPdoSend(c, 0x30, 0)) { c->PdoState = Q2Q_PDO_CAPS; return TRUE; }
+        return FALSE;
+    case Q2Q_PDO_CAPS:
+        if (op != 0x30 || !got) { c->PdoErr = 1; c->PdoState = 0; c->PdoHold = 4; return FALSE; }
+        pos = Q2qPdoPick(r, &cur, &mv, &ma);
+        c->PdoCur = cur;
+        if (!pos) { c->PdoErr = 2; c->PdoState = Q2Q_PDO_DONE; return FALSE; }   /* no fixed PDO above 5 V up to 9 V */
+        c->PdoPos = pos; c->PdoMv = mv; c->PdoMa = ma;
+        if (cur == pos) {
+            c->PdoIlim = Q2qPdoIlimCode(mv, ma); c->PdoHr = c->HrCount; c->PdoPd0 = c->LastPd0; c->PdoCheck = 0; c->PdoOk++;
+            c->PdoState = Q2Q_PDO_ACTIVE;
+            return FALSE;
+        }
+        if (c->PdoReqN >= Q2Q_PDO_REQS) { c->PdoErr = 3; c->PdoState = Q2Q_PDO_DONE; return FALSE; }
+        if (!sinkPd || c->AltWant || c->PdoOff) { c->PdoState = 0; c->PdoHold = 2; return FALSE; }
+        c->PdoReqN++; c->PdoHr = c->HrCount;
+        if (Q2qPdoSend(c, 0x32, (UCHAR)pos)) { c->PdoState = Q2Q_PDO_REQ; return TRUE; }
+        return FALSE;
+    case Q2Q_PDO_REQ:
+        if (op != 0x32 || !got) { c->PdoErr = 1; c->PdoState = 0; c->PdoHold = 4; return FALSE; }
+        if (r[1] == 0x00) { c->PdoWait = 0; c->PdoState = Q2Q_PDO_WAIT; }
+        else if (r[1] == 0xFE || r[1] == 0xFF) { c->PdoState = 0; c->PdoHold = 4; }   /* SinkTxNg / not ready: as Android, again later */
+        else { c->PdoErr = 8; c->PdoState = Q2Q_PDO_DONE; }
+        return FALSE;
+    case Q2Q_PDO_WAIT:   /* Accept + PS_RDY: tSrcTransition + tPSTransition < 1 s */
+        if (++c->PdoWait < 3 || (!sinkPd && c->PdoWait < 12) || c->AltWant) return FALSE;
+        if (Q2qPdoSend(c, 0x30, 0)) { c->PdoState = Q2Q_PDO_VERIFY; return TRUE; }
+        return FALSE;
+    case Q2Q_PDO_VERIFY:
+        if (op != 0x30 || !got) { c->PdoIlim = 0; c->PdoErr = 1; c->PdoState = 0; c->PdoHold = 2; return FALSE; }
+        (VOID)Q2qPdoPick(r, &cur, &mv, &ma);
+        c->PdoCur = cur;
+        if (cur != c->PdoPos || !c->PdoMv) { c->PdoIlim = 0; c->PdoErr = 9; c->PdoState = 0; c->PdoHold = 2; return FALSE; }
+        c->PdoIlim = Q2qPdoIlimCode(c->PdoMv, c->PdoMa); c->PdoPd0 = c->LastPd0; c->PdoCheck = 0; c->PdoOk++;
+        c->PdoState = Q2Q_PDO_ACTIVE;
+        return FALSE;
+    case Q2Q_PDO_ACTIVE:
+        if (!sinkPd || c->PdoOff) { c->PdoIlim = 0; c->PdoErr = 6; c->PdoState = 0; c->PdoHold = 4; return FALSE; }
+        if (c->LastPd0 != c->PdoPd0) {
+            c->PdoPd0 = c->LastPd0;
+            if (c->LastPd0 == 0x0B || c->LastPd0 == 0x01) {   /* new Source_Capabilities / PS_RDY: a new contract, check it first */
+                c->PdoIlim = 0; c->PdoErr = 10; c->PdoState = 0; c->PdoHold = 1;
+                return FALSE;
+            }
+        }
+        if (++c->PdoCheck >= Q2Q_PDO_RECHECK && !c->AltWant) {
+            c->PdoCheck = 0;
+            if (Q2qPdoSend(c, 0x30, 0)) { c->PdoState = Q2Q_PDO_VERIFY; return TRUE; }
+        }
+        return FALSE;
+    default:
+        return FALSE;
+    }
+}
+
 /* One step per 500 ms poll: interrupts, the response of the previous request (if any), then at most one write. PASSIVE_LEVEL, no lock. */
 static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
 {
-    UCHAR r[20], m[10], op, id;
+    UCHAR r[32], m[10], op, id;
     ULONG hdr = 0, vdo = 0, cmd = 0, type = 0, svid = 0, i, pins;
     BOOLEAN ready, got = FALSE, sinkPd, sinkDfp;   /* 0.3.13 */
     RtlZeroMemory(r, sizeof(r));
@@ -569,7 +732,7 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
     op = c->AltPendOp; id = c->AltPendId;
     if (op) {
         c->AltPendOp = 0;
-        if (!NT_SUCCESS(Q2qAltReadResp(c, r, (op == 0x4B && (id == 0x01 || id == 0x02)) ? 20 : 12))) {
+        if (!NT_SUCCESS(Q2qAltReadResp(c, r, (op == 0x30) ? 31 : (op == 0x4B && (id == 0x01 || id == 0x02)) ? 20 : 12))) {
             c->AltRxBad++;
         } else {
             c->AltResp0 = Q2qLe32(r); c->AltResp1 = Q2qLe32(r + 4); c->AltResp2 = Q2qLe32(r + 8);
@@ -614,7 +777,9 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
     c->AltCcPrev = c->LastCc;
     /* 0.3.15 sinkalt3: PD hard reset (PD_STATUS0 0x16 received / 0x19 sent) -> sequence back to state 1, held 10 polls (5 s).
      * sk1: with the charger just unplugged the hub hard-reset right after Configure twice; the restart 1.5 s later failed too. */
-    if ((c->LastPd0 == 0x16 || c->LastPd0 == 0x19) && c->PrevPd0 != c->LastPd0) { c->HrCount++; c->HrHold = 10; c->AltKeep = 0; }
+    if ((c->LastPd0 == 0x16 || c->LastPd0 == 0x19) && c->PrevPd0 != c->LastPd0) {   /* 0.3.24 hp: not before the first request */
+        c->HrCount++; c->HrHold = (!c->AltFastOff && c->AltState <= 1 && !c->SinkIdN && !c->IdDone) ? 0 : 10; c->AltKeep = 0;
+    }
     c->PrevPd0 = c->LastPd0;
     /* 0.3.13 sinkalt1: PD sink with an explicit contract (PSRDY); DFP = data role bit 7 of PD_STATUS1.
      * 0.3.14 sinkalt2: bit 6 is NOT the power role (h4d10: 0xD7 as sink, 0x47 / 0xC7 detached); sink = CcStat 1 + boost off. */
@@ -623,7 +788,10 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
     else if (c->SinkPolls < 100000) c->SinkPolls++;
     if (c->SinkDrTx && c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x10) && (c->LastPd1 & 0x40) && !(c->LastPd1 & 0x80)) { c->SinkDrBad = 1; c->SinkDrOn = 0; }
     sinkDfp = (BOOLEAN)(sinkPd && (c->LastPd1 & 0x80));
+    if (sinkDfp && !c->SinkDfp) { c->AltDfpMs = Q2qMs(); c->AltIdMs = 0; c->AltCfgMs = 0; c->AltHpdMs = 0; }   /* 0.3.24 hp */
+    if (!sinkDfp) c->FastTicks = 0;
     c->SinkDfp = sinkDfp ? 1 : 0;
+    if (Q2qPdoStep(c, op, got, r, sinkPd, sinkDfp)) return;   /* 0.3.23 pd9v: a PDO mailbox write this poll */
     if (sinkPd && !sinkDfp && !c->AltKeep && c->SinkDrOn && !c->SinkDrBad && c->SinkPolls >= 6 && (c->SinkPolls % 6) == 0 && c->SinkDrTries < 3) {
         m[0] = 0x37; m[1] = 0x01;
         c->SinkDrTries++;
@@ -645,7 +813,7 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
         return;
     }
     if (c->AltState == 0) c->AltState = 1;   /* the gate was switched off and on again */
-    ready = (BOOLEAN)(c->AltKeep || (sinkDfp && c->ComUsbSent && c->SinkPolls >= 4) || (attach && g_OtgOn && c->ComUsbSent &&   /* 0.3.13: + DFP sink */
+    ready = (BOOLEAN)(c->AltKeep || (sinkDfp && c->ComUsbSent && c->SinkPolls >= (c->AltFastOff ? 4u : 2u)) || (attach && g_OtgOn && c->ComUsbSent &&   /* 0.3.13: + DFP sink */
                       (c->PsrdySeen || (c->LastPd1 != Q2Q_REG_FAILED && (c->LastPd1 & 0x10)))));
     if (!ready) {
         if (c->AltState != 0) c->AltState = 1;      /* idle again; a stopped machine restarts on the next attach */
@@ -653,17 +821,18 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
         return;
     }
     if (c->HrHold) {   /* 0.3.15: after a hard reset, wait; then the whole sequence again (a stopped one too) */
-        c->HrHold--; c->AltState = 1; c->AltStable = 0; c->AltTries = 0; c->AltHpd = 0; c->AltPin = 0; c->AltSvid = 0;
+        if (!c->FastTick) c->HrHold--;   /* 0.3.24 hp: 500 ms polls only */ c->AltState = 1; c->AltStable = 0; c->AltTries = 0; c->AltHpd = 0; c->AltPin = 0; c->AltSvid = 0;
         c->AltFlip = 0; c->IdDone = 0; c->AltWant = 0; c->SinkIdN = 0;
         return;
     }
     if (c->AltState == Q2Q_ALT_STOPPED) return;
-    if (c->AltStable < 4) { c->AltStable++; c->AltErr = 0; return; }
+    if (c->AltStable < (c->AltFastOff ? 4u : 1u)) { c->AltStable++; c->AltErr = 0; return; }   /* 0.3.24 hp: 1 */
     switch (c->AltState) {
     case 1:     /* Discover Identity (telemetry only, up to 4 tries), then the stored Discover SVIDs response: is 0xFF01 there? */
         /* 0.3.15 sinkalt3: as a DFP SINK the firmware does not start discovery (sk1: VDM_INT 0, no SVIDs ACK in 21 reads); Linux
          * sends the Discover Identity request 300 ms after becoming DFP as sink (max77705_pd.c -> send_identity_work). */
         if (c->SinkDfp && !c->AltKeep && c->SinkIdN == 0) {
+            c->AltIdMs = Q2qMs();   /* 0.3.24 hp */
             RtlCopyMemory(m, g_DiscId, 6);
             c->SinkIdN++; c->AltTries = 0; c->IdDone = 0;
             if (NT_SUCCESS(Q2qAltSend(c, m, 6))) c->SinkIdTx++;
@@ -715,6 +884,7 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
     case 5:     /* DP Status Update or Attention with Port_Connected != 0, then the pin and Configure (max77705_vdm_dp_status_update) */
         if (got && (id == 0x10 || id == 0x06) && svid == 0xFF01 && type != 2 && (vdo & 3) != 0) {
             c->AltStatus = vdo; c->AltHpd = (vdo >> 7) & 1;
+            if (c->AltHpd && !c->AltHpdMs) c->AltHpdMs = Q2qMs();   /* 0.3.24 hp */
             c->AltPin = Q2qAltPickPin(c->AltPins, vdo);
             if (!c->AltPin) { Q2qAltStop(c, 2); break; }
             c->AltState = 6; c->AltTries = 0;
@@ -728,7 +898,7 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
         break;
     case 7:     /* Configure sent: wait for the stored DP Configure response */
         if (got && id == 0x11 && cmd == 0x11 && svid == 0xFF01) {
-            if (type == 1) { c->AltState = 8; c->AltTries = 0; Q2qAltRequest(c, 0x06); break; }
+            if (type == 1) { c->AltState = 8; c->AltTries = 0; c->AltCfgMs = Q2qMs(); Q2qAltRequest(c, 0x06); break; }   /* 0.3.24 hp: time */
             if (type == 2) { Q2qAltStop(c, 5); break; }
         }
         if (++c->AltTries > Q2Q_ALT_RETRIES) { Q2qAltStop(c, 5); break; }
@@ -739,6 +909,7 @@ static VOID Q2qAltStep(PQ2Q_CTX c, BOOLEAN attach)
         if (got && (id == 0x10 || id == 0x06) && svid == 0xFF01 && type != 2 && (vdo & 3) != 0) {
             if (vdo & 0x100) c->AltHpdIrq++;
             c->AltStatus = vdo; c->AltHpd = (vdo >> 7) & 1;
+            if (c->AltHpd && !c->AltHpdMs) c->AltHpdMs = Q2qMs();   /* 0.3.24 hp */
         }
         if (c->IntNow & (0x10u << 16)) c->AltWant |= 1;
         if (c->IntNow & (0x04u << 16)) c->AltWant |= 2;
@@ -758,6 +929,7 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
     ULONG pin;
     BOOLEAN attach, present = FALSE, recycle = FALSE;
     PQ2Q_CTX bat;
+    ULONG liteErr0;
     {   /* 0.3.15: cover-case hall = TLMM gpio26 IN (active low = case closed), READ ONLY (PAGE_READONLY), the pin and convention
          * of the miniport's wddm120 poll; published as Q2qLive CaseClosed (0 open, 1 closed, 0xFFFFFFFF not mapped) for q2qfold */
         PHYSICAL_ADDRESS hpa;
@@ -769,11 +941,21 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
     }
     if (!NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x0A, &cc0))) {   /* own USB-C target */
         c->VbusErrors++;
+        c->LiteStable = 0;
         Q2qVbusPublish(c);
         return;
     }
+    /* 0.3.22 lite: the port was quiet for Q2Q_LITE_STABLE full polls and CC_STATUS0 did not change: nothing else is read on
+     * this tick (hall above, as always). Any CC change runs the full poll now; one full poll every Q2Q_LITE_FULL_EVERY ticks. */
+    if (c->LiteStable >= Q2Q_LITE_STABLE && !c->LiteOff && cc0 == c->LastCc0 && ++c->LiteTicks < Q2Q_LITE_FULL_EVERY) {
+        Q2qVbusPublish(c);
+        return;
+    }
+    c->LiteTicks = 0;
+    liteErr0 = c->VbusErrors;
     c->LastCc0 = cc0;
     cc = cc0 & 7;
+    if (cc != 0 && c->LastCc == 0) c->AltCcMs = Q2qMs();   /* 0.3.24 hp: CC attach */
     c->LastCc = cc;
     /* 0.3.2: read-only telemetry; a failed read is published as such and decides nothing */
     c->LastCc1 = NT_SUCCESS(Q2qRead8(c, NULL, 0, 0x0B, &t)) ? t : Q2Q_REG_FAILED;
@@ -791,6 +973,7 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
     } else c->LastPd0 = Q2Q_REG_FAILED;
     /* 0.3.9 pdinit: after the telemetry, before any lock; decides nothing about the boost */
     Q2qAltStep(c, (BOOLEAN)(cc == 2 || (cc == 0 && (cc0 & 0x08) && (((cc0 >> 6) & 3) == 1 || ((cc0 >> 6) & 3) == 2))));
+    if (c->FastTick) { Q2qVbusPublish(c); return; }   /* 0.3.24 hp: an alt tick ends here */
     /* 0.3.2: CCPinStat 7:6 (1 CC1, 2 CC2), CCVcnStat bit 3 */
     pin = (cc0 >> 6) & 3;
     attach = (BOOLEAN)(cc == 2 || (cc == 0 && (cc0 & 0x08) && (pin == 1 || pin == 2)));
@@ -850,6 +1033,33 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
             }
             c->CcOff = (co == 1) ? 1 : 0;
         }
+        {   /* 0.3.22 lite: Q2qLiteOff = 1 -> every tick is a full poll (0.3.21 behaviour) */
+            ULONG lo = 0;
+            DECLARE_CONST_UNICODE_STRING(loName, L"Q2qLiteOff");
+            if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+                if (!NT_SUCCESS(WdfRegistryQueryULong(key, &loName, &lo))) lo = 0;
+                WdfRegistryClose(key);
+            }
+            c->LiteOff = (lo == 1) ? 1 : 0;
+        }
+        {   /* 0.3.23 pd9v: Q2qPdoOff = 1 -> no PDO selection, our CHGIN_ILIM given back (0.3.22 behaviour) */
+            ULONG po = 0;
+            DECLARE_CONST_UNICODE_STRING(poName, L"Q2qPdoOff");
+            if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+                if (!NT_SUCCESS(WdfRegistryQueryULong(key, &poName, &po))) po = 0;
+                WdfRegistryClose(key);
+            }
+            c->PdoOff = (po == 1) ? 1 : 0;
+        }
+        {   /* 0.3.24 hp: Q2qAltFastOff = 1 -> the 0.3.23 alt-mode timings */
+            ULONG fo = 0;
+            DECLARE_CONST_UNICODE_STRING(foName, L"Q2qAltFastOff");
+            if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+                if (!NT_SUCCESS(WdfRegistryQueryULong(key, &foName, &fo))) fo = 0;
+                WdfRegistryClose(key);
+            }
+            c->AltFastOff = (fo == 1) ? 1 : 0;
+        }
     }
     if (cc != 1) { c->IlimDone = 0; c->IlimSettle = 0; }
     else if (c->IlimSettle < 100000) c->IlimSettle++;   /* 0.3.16: polls of this sink connection */
@@ -902,7 +1112,7 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
         if (ok09 && !g_OtgOn && chgin && cc == 1 && !c->IlimDone && !c->IlimOff && c->IlimSettle >= 8 && hubSink) {
             c->IlimDone = 1; c->IlimHub++;   /* 0.3.16: hub with its charger: CHGIN_ILIM left as it is */
         }
-        if (ok09 && !g_OtgOn && chgin && cc == 1 && !c->IlimDone && !c->IlimOff && c->IlimSettle >= 8 && !hubSink && c->LastBc != Q2Q_REG_FAILED &&
+        if (ok09 && !g_OtgOn && chgin && cc == 1 && !c->IlimDone && !c->IlimOff && c->IlimSettle >= 8 && !hubSink && !c->PdoOurs && c->LastBc != Q2Q_REG_FAILED &&
             (((c->LastBc & 0x80) && ((c->LastBc & 3) == 2 || (c->LastBc & 3) == 3)) ||
              ((c->LastCc0 >> 4) & 3) == 3)) {   /* 0.3.14: or Type-C Rp 3.0 A (CC_STATUS0 CCIStat 3), e.g. a hub with its charger */
             c->IlimDone = 1;
@@ -910,6 +1120,35 @@ static VOID Q2qVbusPoll(PQ2Q_CTX c)
                 c->IlimSet++; c->IlimOurs = 1; c->IlimSaved = c09 & 0x7F;   /* 0.3.16: remembered for the give-back */
             }
         }
+    }
+    {   /* 0.3.23 pd9v: CHGIN_ILIM for the PDO contract the VBS0 PD step verified (fresh CNFG_09 read, bits 6:0 only).
+         * Given back (the value before the raise) as soon as the step drops it, on detach, OTG, opt-out or a hot battery. */
+        UCHAR cp = 0;
+        BOOLEAN want;
+        if (cc != 1) c->PdoIlim = 0;
+        if (bat->TempOk && bat->TempMain != Q2Q_TEMP_NONE) {
+            if (bat->TempMain >= Q2Q_PDO_HOT) c->PdoHot = 1;
+            else if (bat->TempMain < Q2Q_PDO_COOL) c->PdoHot = 0;
+        }
+        want = (BOOLEAN)(c->PdoIlim && cc == 1 && chgin && !g_OtgOn && !c->PdoOff && !c->IlimOff && c->AltMode == 1 && !c->PdoHot);
+        if (NT_SUCCESS(Q2qRead8(c, bat, 1, 0xC0, &cp))) {
+            if (c->PdoOurs && !want) {
+                if (NT_SUCCESS(Q2qChgWrite(c, bat, 0xC0, (UCHAR)((cp & 0x80) | (c->PdoIlimSaved & 0x7F))))) { c->PdoOurs = 0; c->PdoDrop++; }
+                else c->VbusErrors++;
+            } else if (c->PdoOurs && (ULONG)(cp & 0x7F) != (c->PdoIlim & 0x7F)) {   /* changed under us (firmware): at most 3 rewrites */
+                if (++c->PdoLost <= 3) {
+                    if (!NT_SUCCESS(Q2qChgWrite(c, bat, 0xC0, (UCHAR)((cp & 0x80) | (c->PdoIlim & 0x7F))))) c->VbusErrors++;
+                } else if (NT_SUCCESS(Q2qChgWrite(c, bat, 0xC0, (UCHAR)((cp & 0x80) | (c->PdoIlimSaved & 0x7F))))) {
+                    c->PdoOurs = 0; c->PdoDrop++; c->PdoIlim = 0; c->PdoErr = 11; c->PdoState = Q2Q_PDO_DONE;
+                }
+            } else if (!c->PdoOurs && want && bat->TempOk && bat->TempMain != Q2Q_TEMP_NONE && c->PdoLost <= 3) {
+                ULONG saved = c->IlimOurs ? (c->IlimSaved & 0x7F) : (ULONG)(cp & 0x7F);   /* 0.3.16's raise is handed over */
+                if (NT_SUCCESS(Q2qChgWrite(c, bat, 0xC0, (UCHAR)((cp & 0x80) | (c->PdoIlim & 0x7F))))) {
+                    c->PdoIlimSaved = saved; c->PdoOurs = 1; c->IlimOurs = 0; c->PdoSet++;
+                } else c->VbusErrors++;
+            }
+        } else c->VbusErrors++;
+        if (cc != 1) c->PdoLost = 0;
     }
     {   /* 0.3.18 chgcc: fast-charge current 1800 mA as a charging sink (Android/TWRP value on this cable when warm; boot
          * leaves 900 mA). Input current untouched. Given back on detach, OTG or Q2qCcOff = 1. */
@@ -984,6 +1223,30 @@ out:
     WdfWaitLockRelease(bat->Lock);
 unlocked:
     ExReleaseFastMutex(&g_BatMx);
+    {   /* 0.3.22 lite: was this full poll quiet? (bat linked, nothing on CC, no boost / sink / limit of ours / recovery, no new
+         * USB-C interrupt, PD/alt machine idle or not in use, no bus error in this poll) */
+        BOOLEAN altIdle = (BOOLEAN)(c->AltMode != 1 || c->Ini == Q2Q_INI_FAILED ||
+                                    (c->Ini >= Q2Q_INI_READY && c->AltState == 1 && !c->AltPendOp && !c->AltKeep));
+        /* HrHold is not checked: it only counts down on the ready path (bl2: a PC cable left 10 after one hard reset at attach,
+         * PD_STATUS0 0x19, with the machine not ready); a ready machine is not in state 1 for 16 polls */
+        BOOLEAN common = (BOOLEAN)(c->BatLinked && altIdle && c->IntNow == 0 && c->VbusErrors == liteErr0 && !g_OtgOn &&
+                                   !c->RecoverHold && !c->OtgHi && !(c->LastCc0 & 0x08) &&
+                                   !c->PdoOurs && (c->PdoState == 0 || c->PdoState == Q2Q_PDO_DONE));   /* 0.3.23 */
+        /* nothing attached, and the detach bookkeeping (tries, recovery, our limits given back) finished */
+        BOOLEAN idle = (BOOLEAN)(c->LastCc == 0 && c->LastChgin == 0 && !c->FromSource && !c->CcOurs && !c->IlimOurs &&
+                                 c->NoAttachPolls >= Q2Q_DETACH_POLLS && c->IdlePolls >= Q2Q_DETACH_POLLS);
+        /* steady charging sink (PC cable / charger) whose input / charge-current decisions are long made (8 polls) */
+        BOOLEAN sink = (BOOLEAN)(c->LastCc == 1 && c->LastChgin == 1 && c->IlimSettle >= 16);
+        BOOLEAN quiet = (BOOLEAN)(common && (idle || sink));
+        c->LiteWhy = (c->BatLinked ? 0 : 1u) | (altIdle ? 0 : 2u) | (c->IntNow ? 4u : 0) | (c->VbusErrors != liteErr0 ? 8u : 0) |
+                     (g_OtgOn ? 0x10u : 0) | (c->RecoverHold ? 0x20u : 0) | (c->OtgHi ? 0x40u : 0) | ((c->LastCc0 & 0x08) ? 0x80u : 0) |
+                     ((idle || sink) ? 0 : 0x100u) | (c->AltMode != 1 ? 0x200u : 0) | (c->AltPendOp ? 0x400u : 0) | (c->HrHold ? 0x800u : 0) |
+                     (c->AltKeep ? 0x1000u : 0) | (c->AltState != 1 ? 0x2000u : 0) | (c->Ini < Q2Q_INI_READY ? 0x4000u : 0) |
+                     (c->IlimSettle < 16 ? 0x8000u : 0) | (c->FromSource ? 0x10000u : 0) |
+                     ((c->PdoOurs || (c->PdoState != 0 && c->PdoState != Q2Q_PDO_DONE)) ? 0x20000u : 0);   /* diagnostics only */
+        if (!quiet) c->LiteStable = 0;
+        else if (c->LiteStable < Q2Q_LITE_STABLE) c->LiteStable++;
+    }
     Q2qVbusPublish(c);
 }
 
@@ -1358,12 +1621,30 @@ static NTSTATUS Q2qSetInformation(PVOID Context, ULONG BatteryTag, BATTERY_SET_I
 }
 
 /* ---- WDF plumbing ---- */
+/* 0.3.24 hp: alt ticks (150 ms) while the alt mode of a DFP sink comes up; the full poll stays every 500 ms */
+static BOOLEAN Q2qAltFastWanted(PQ2Q_CTX c)
+{
+    if (c->AltFastOff || c->AltMode != 1 || c->Ini < Q2Q_INI_READY || g_OtgOn || c->HrHold || c->FastTicks >= 200) return FALSE;
+    if (!c->SinkDfp || c->AltKeep) return FALSE;
+    if (c->AltState >= 1 && c->AltState <= 7) return TRUE;
+    return (BOOLEAN)(c->AltState == 8 && !c->AltHpd && c->AltPendOp);
+}
+
 static VOID Q2qTimer(WDFTIMER Timer)
 {
     PQ2Q_CTX c = Q2qGetCtx(WdfTimerGetParentObject(Timer));
     if (c->Role == 1) {
+        LONGLONG now = (LONGLONG)KeQueryInterruptTime(), left;
+        c->FastTick = (BOOLEAN)(c->AltFastNext && now < c->FullDueIt);
+        if (!c->FastTick) c->FullDueIt = now + (LONGLONG)Q2Q_VBUS_POLL_MS * 10000LL;
+        else c->FastTicks++;
         Q2qVbusPoll(c);
-        WdfTimerStart(Timer, WDF_REL_TIMEOUT_IN_MS(Q2Q_VBUS_POLL_MS));
+        c->FastTick = FALSE;
+        c->AltFastNext = Q2qAltFastWanted(c);
+        left = (c->FullDueIt - (LONGLONG)KeQueryInterruptTime()) / 10000LL;
+        if (left < 1) left = 1;
+        if (c->AltFastNext && left > 150) left = 150;
+        WdfTimerStart(Timer, WDF_REL_TIMEOUT_IN_MS(left));
         return;
     }
     Q2qRefresh(c, TRUE);

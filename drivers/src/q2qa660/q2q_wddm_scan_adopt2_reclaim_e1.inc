@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * h4r6e1 (2026-12-15): 12 pool entries (4 inner + 3 cover + 3 external DP primaries; scripts/derive/make_wddm136port_h4r6e1.py).
  * reclaim (2026-11-29): q2q_wddm_scan_adopt2.inc + three entry fields (msm handle, kind 1 = inner adoption, last scan time),
  *   set at an inner adoption and cleared whenever the entry is committed or freed; q2q_scan_reclaim
  *   (q2q_wddm_disp_w34_reclaim.inc) uses them to free an idle inner entry. Lines added only.
@@ -21,7 +22,7 @@
  * freed. q2q_scan_bo_destroy (msm destroy) returns an adopted buffer's entry; any other buffer goes to
  * Q2qGpuBoDestroyLive unchanged. No register access.
  */
-#define Q2Q_SCAN_POOL 8
+#define Q2Q_SCAN_POOL 12 /* h4r6e1: was 8 */
 #define Q2Q_SCAN_RESERVED ((PVOID)(ULONG_PTR)1)
 static volatile SIZE_T Q2qScanWantBytes;
 static volatile LONG Q2qScanContigMade, Q2qScanContigMiss, Q2qScanPoolReleased;

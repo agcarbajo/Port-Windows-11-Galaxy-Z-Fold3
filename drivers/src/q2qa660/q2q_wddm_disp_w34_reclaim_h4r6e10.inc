@@ -1,4 +1,24 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * wddm136port_h4r6e10 (2026-12-16): h4r6e8 + non-identity scaling cofunc modes on target 2, deduplicated 1080p120 EDID mode,
+ * nearest-Hz commit fallback, and ModeIdx link retrain for same-Khz rate changes (scripts/derive/make_wddm136port_h4r6e10.py)
+ * wddm136port_h4r6e8 (2026-12-15): h4r6e7 + every external mode offered with the highest rate preferred (Q2qExtForceHz = the
+ * preferred rate, Q2qExtOnlyHz = the old forced set), scaling support on target 2 (scripts/derive/make_wddm136port_h4r6e8.py)
+ * wddm136port_h4r6e7 (2026-12-15): h4r6e6 + vsync lock without skipped panel vsyncs, fast source-2 present path without the
+ * engine lock, q2q_ext_thread at priority 20 (scripts/derive/make_wddm136port_h4r6e7.py)
+ * wddm136port_h4r6e6 (2026-12-15): h4r6e5 + highest external rate by default (Q2qExtForceHz absent; 1 = every mode), panels'
+ * software vsync locked to the external frame start, source-2 vsync held until DMA0 latches (scripts/derive/make_wddm136port_h4r6e6.py)
+ * wddm136port_h4r6e5 (2026-12-15): h4r6e4 + mode-change trace without caps (per plug), hot-plug timeline in Live, 50 ms state
+ * poll while the alt mode comes up, MAINLINK_READY polled, 34 ms border check, present cadence counters
+ * (scripts/derive/make_wddm136port_h4r6e5.py)
+ * wddm136port_h4r6e4 (2026-12-15): h4r6e3 + source-2 period in 100 ns units, mode-change rows, Parameters Q2qExtForceHz,
+ * DP branch / downstream-port capabilities (scripts/derive/make_wddm136port_h4r6e4.py)
+ * wddm136port_h4r6e3 (2026-12-15): h4r6e2 + external modes from EDID block 0 and the CEA extension (DTDs, short video
+ * descriptors, 1080p120), inside the EDID range limits; both EDID blocks served (scripts/derive/make_wddm136port_h4r6e3.py)
+ * wddm136port_h4r6e2 (2026-12-15 night): h4r6e1 + external modes from the EDID (DTDs the link carries), source-2 vsync and
+ * flip completion on the INTF0 frame counter / DMA0 flush (E4), q2q_ext_thread at priority 15 (E3) and per-second stats in
+ * Services\Q2qA660Pnp\Live (scripts/derive/make_wddm136port_h4r6e2.py)
+ * wddm136port_h4r6e1 (2026-12-15): h4r6cv + E1, direct scanout of the external monitor: a source-2 primary that is not
+ * contiguous is adopted into one of 3 own scan pool entries and fetched by DMA0 directly (scripts/derive/make_wddm136port_h4r6e1.py)
  * wddm136port_h4r6cv (2026-12-06): h4r6it2 + Parameters Q2qFoldKeep = 1 keeps the inner child connected while folded, and the
  * cover commit / first flip stamped for the published fold state (scripts/derive/make_wddm136port_h4r6cv.py)
  * wddm136port_h4r6it2 (2026-12-03 night): h4r6it + Parameters Q2qItOff = 1 keeps the 0.5 ms tick (in-boot A/B; scripts/derive/make_wddm136port_h4r6it2.py)
@@ -114,7 +134,8 @@ static Q2Q_WA_ALLOC *volatile Q2qExtScanCur;
 static PHYSICAL_ADDRESS Q2qExtScanPa, Q2qExtShownPa;
 static LONG64 Q2qExtNextVsync;
 static volatile LONG64 Q2qExtLastVsync;
-static UCHAR Q2qExtEdid[128];
+static UCHAR Q2qExtEdid[256]; /* h4r6e3: block 0 + the CEA extension */
+static ULONG Q2qExtEdidLen = 128;
 static volatile LONG Q2qExtCommitFlips; /* h4 rev 2: flips at the path commit, and when (0 = no pending check) */
 static volatile LONG64 Q2qExtCommitAt;
 /* h4 rev 3 (H4c): scanout of source 2 through DMA0 -> LM4 -> PP4 -> INTF0 (CTL2) over the trained DP link. All DP / MDP register
@@ -128,6 +149,8 @@ static Q2Q_DPX_MDP_CTX Q2qExtMdp;
 static Q2Q_WA_ALLOC *volatile Q2qExtDirectAlloc; /* the primary DMA0 fetches itself (NULL = an own buffer or nothing) */
 #define Q2Q_EXT_STAGE_BYTES (1920U * 1080U * 4U)
 static PUCHAR Q2qExtStage[2];
+static volatile LONG Q2qExtAdoptOff, Q2qExtAdopted, Q2qExtAdoptFails, Q2qExtAdoptEvents; /* h4r6e1 */
+#define Q2Q_EXT_POOL_WANT 0x900000U /* h4r6e1: pool entries for source-2 primaries of up to 9 MiB (+ a quarter) */
 static ULONG Q2qExtStagePa[2];
 static VOID q2q_extc_event(const char *stage, NTSTATUS status, ULONGLONG value)
 {
@@ -155,6 +178,14 @@ static VOID q2q_ext_clone_summary(VOID)
     if (InterlockedIncrement(&Q2qExtCloneRows) <= 200)
         q2q_wddm_event("h4_ext_clone_refusals_01_21", STATUS_SUCCESS, ((ULONGLONG)(ULONG)Q2qExtClone01 << 32) | (ULONG)Q2qExtClone21);
 }
+/* h4r6e5: mode-change trace, hot-plug timeline and present cadence (Services\Q2qA660Pnp\Live; times in interrupt-time ms) */
+static volatile LONG Q2qE5SupRows, Q2qE5PinRows, Q2qE5Sup22N, Q2qE5Sup22Ref, Q2qE5Pin22N, Q2qE5Commit2N, Q2qE5FastOff;
+static volatile LONG Q2qE5Sup22Hz, Q2qE5Pin22Hz, Q2qE5Commit2Hz;
+static volatile LONG Q2qE5TSup22, Q2qE5TPin22, Q2qE5TCommit2, Q2qE5THpd, Q2qE5TEdid, Q2qE5TLink, Q2qE5TTrained, Q2qE5TStream, Q2qE5TShown, Q2qE5TFlip;
+static volatile ULONGLONG Q2qE5LastSup = ~0ULL, Q2qE5LastPin = ~0ULL;
+static volatile LONG Q2qE5ExtPi[3], Q2qE5IntPi[3], Q2qE5ExtPh[4];
+static volatile LONG64 Q2qE5ExtLastFlip, Q2qE5IntLastFlip;
+static LONG q2q_e5_ms(VOID) { return (LONG)(KeQueryInterruptTime() / 10000ULL); }
 /* q2q_hpd_indicate(2, ...), PASSIVE, before the indication: the rows of this plug / unplug start from zero. */
 static VOID q2q_ext_diag_reset(BOOLEAN connected)
 {
@@ -167,6 +198,8 @@ static VOID q2q_ext_diag_reset(BOOLEAN connected)
     InterlockedExchange(&Q2qExtRefCommit, 0); InterlockedExchange(&Q2qExtCommitRows, 0); InterlockedExchange(&Q2qExtChildRows, 0);
     InterlockedExchange(&Q2qExtMonModeRows, 0); InterlockedExchange(&Q2qExtRecFuncRows, 0); InterlockedExchange(&Q2qExtRecTopoRows, 0);
     Q2qExtLastSupOk = ~0ULL;
+    InterlockedExchange(&Q2qE5SupRows, 0); InterlockedExchange(&Q2qE5PinRows, 0); /* h4r6e5: rows of this plug */
+    Q2qE5LastSup = ~0ULL; Q2qE5LastPin = ~0ULL;
     Q2qExtLastCofOk = ~0ULL;
     InterlockedExchange(&Q2qExtCofTrace, 0); /* h4 rev 6 */
 }
@@ -205,8 +238,33 @@ static ULONGLONG q2q_ext_topology_list(const DXGK_VIDPNTOPOLOGY_INTERFACE *ti, D
     return list;
 }
 static volatile LONG Q2qHpdOff[3]; /* wddm131: child reported disconnected; h4: 3 children */
-#define Q2Q_EXT_PERIOD (10000000LL / 60)
-static const USHORT Q2qExtModes[2][2] = { { 1920, 1080 }, { 640, 480 } };
+/* h4r6e2: source / target 2 modes = the sink's EDID DTDs the link carries (+ 640x480 fail-safe); default = the h4 modes */
+typedef struct _Q2Q_EXT_MODE { Q2Q_DPX_MODE M; ULONG Khz, Ht, Vt; } Q2Q_EXT_MODE;
+#define Q2Q_EXT_MODES_MAX 16 /* h4r6e3: was 6 */
+static Q2Q_EXT_MODE Q2qExtTab[Q2Q_EXT_MODES_MAX] = {
+    { { 1920, 1080, 88, 44, 148, 4, 5, 36, 0, 0 }, 148500U, 2200U, 1125U },   /* = Q2qDpx1080 */
+    { { 640, 480, 16, 96, 48, 10, 2, 33, 0, 0 }, 25200U, 800U, 525U } };     /* = Q2qDpxFailSafe */
+static LONG Q2qExtTabN = 2;
+static KSPIN_LOCK Q2qExtTabLock;   /* zero = an initialised spin lock on ARM64 */
+static volatile LONG Q2qExtModeIdx, Q2qExtKhzNow = 148500, Q2qExtRefNum = 60, Q2qExtRefDen = 1, Q2qExtEdidModesOff, Q2qExtHwOff;
+static volatile LONG64 Q2qExtPeriod = 10000000LL / 60;
+#define Q2Q_EXT_PERIOD ((LONG64)Q2qExtPeriod)
+static volatile LONG Q2qExtRegUsers, Q2qExtHwFrames, Q2qExtEflips, Q2qExtForced, Q2qExtHwNow; /* h4r6e2 E4 */
+static volatile LONG Q2qExtPinRows; /* h4r6e3 */
+static volatile ULONG Q2qExtHwFrame, Q2qExtPointFrame;
+static volatile LONG64 Q2qExtFlipAt, Q2qExtLatSum, Q2qExtLatMax, Q2qExtLatN, Q2qExtHwSeenAt;
+static ULONG q2q_ext_gcd(ULONG a, ULONG b) { while (b) { ULONG t = a % b; a = b; b = t; } return a ? a : 1U; }
+static ULONG q2q_ext_tab(Q2Q_EXT_MODE *out)   /* a consistent copy of the table, any IRQL <= DISPATCH_LEVEL */
+{
+    KIRQL irql;
+    ULONG n;
+    KeAcquireSpinLock(&Q2qExtTabLock, &irql);
+    n = (ULONG)Q2qExtTabN;
+    RtlCopyMemory(out, Q2qExtTab, sizeof(Q2qExtTab));
+    KeReleaseSpinLock(&Q2qExtTabLock, irql);
+    return n;
+}
+static ULONG q2q_ext_hz100(const Q2Q_EXT_MODE *e) { return (ULONG)(((ULONGLONG)e->Khz * 100000ULL + (ULONGLONG)e->Ht * e->Vt / 2) / ((ULONGLONG)e->Ht * e->Vt)); }
 static VOID q2q_ext_event(const char *stage, NTSTATUS status, ULONGLONG value)
 {
     if (InterlockedIncrement(&Q2qExtEvents) <= 96) q2q_wddm_event(stage, status, value);
@@ -263,6 +321,45 @@ static BOOLEAN q2q_disp_vsync_sync(PVOID context)
     return TRUE;
 }
 
+/* h4r6e6: the panels' software vsync on the external's frame start (external period = 1-4 panel periods, +-0.5 %). */
+static volatile LONG Q2qE6Off, Q2qE6AutoHz, Q2qE6Defer, Q2qE6Defers, Q2qE6Late, Q2qE6LockAdj;
+static volatile LONG Q2qE7Fast, Q2qE7Miss; /* h4r6e7 */
+static VOID q2q_e6_lock_one(LONG64 now, LONG64 ip, LONG64 ep, LONG64 *next)
+{
+    LONG64 k, d;
+    if (ip <= 0 || ep <= 0) return;
+    k = (ep + ip / 2) / ip;
+    d = ep - k * ip;
+    if (d < 0) d = -d;
+    if (k < 1 || k > 4 || d * 200 > ep) return;
+    d = *next - now;   /* h4r6e7: due within half a period = this frame's vsync, not fired yet: fire it at this tick */
+    if (d <= ip / 2) { if (d > 5000) InterlockedIncrement(&Q2qE6LockAdj); *next = now; return; }
+    if (d - ip < -5000 || d - ip > 5000) InterlockedIncrement(&Q2qE6LockAdj);
+    *next = now + ip;
+}
+static VOID q2q_e6_lock(LONG64 now)
+{
+    if (Q2qE6Off & 1) return;
+    q2q_e6_lock_one(now, Q2Q_DISP_PERIOD, Q2Q_EXT_PERIOD, &Q2qDispNextVsync);
+    if (Q2qCovOn) q2q_e6_lock_one(now, Q2Q_COV_PERIOD, Q2Q_EXT_PERIOD, &Q2qCovNextVsync);
+}
+/* h4r6e6: the h4r6e2 completion rule of source 2 at a frame start (or at the held vsync of h4r6e6) */
+static VOID q2q_e6_complete(LONG64 now, ULONG fl, ULONG fc, BOOLEAN *eflip)
+{
+    if (Q2qExtFlipPending && ((Q2qExtScanSeq == Q2qExtScanDone && !(fl & Q2Q_DPX_FLUSH_DMA0) && fc != Q2qExtPointFrame) ||
+            ++Q2qExtFlipWait >= 6)) {
+        LONG64 lat = now - Q2qExtFlipAt;
+        if (Q2qExtFlipWait >= 6) InterlockedIncrement(&Q2qExtForced);
+        InterlockedExchange(&Q2qExtFlipPending, 0);
+        InterlockedExchange(&Q2qExtFlipWait, 0);
+        Q2qExtShownPa = Q2qExtScanPa;
+        *eflip = TRUE;
+        if (Q2qE5TShown && !Q2qE5TFlip) InterlockedCompareExchange(&Q2qE5TFlip, (LONG)(now / 10000LL), 0); /* h4r6e5 */
+        InterlockedIncrement(&Q2qExtEflips);
+        if (lat >= 0 && lat < 10000000LL) { Q2qExtLatSum += lat; ++Q2qExtLatN; if (lat > Q2qExtLatMax) Q2qExtLatMax = lat; }
+    }
+}
+
 /* DISPATCH_LEVEL, every 0.5 ms (wddm88). */
 static volatile LONG Q2qItOff; /* h4r6it2: tentative definition, the same object as in the governor include */
 static volatile LONG Q2qFoldKeep, Q2qCvCommitMs, Q2qCvFlipMs; /* h4r6cv: tentative definitions (governor / fold includes) */
@@ -290,7 +387,53 @@ static VOID q2q_disp_tick(PEX_TIMER timer, PVOID context)
         if (Q2qCovNextVsync <= now) Q2qCovNextVsync = now + Q2Q_COV_PERIOD;
         Q2qCovLastVsync = now;
     }
-    if (Q2qExtPath && now >= Q2qExtNextVsync) { /* h4: source 2 at 60 Hz; its flip completes at its own tick */
+    { /* h4r6e2 (E4): with the stream up, source 2's vsync is the INTF0 frame counter and a flip completes at the first frame
+       * start after DMA0 latched it (CTL2 FLUSH_DMA0 cleared) and after the frame of its present; else the software deadline */
+        BOOLEAN hw = FALSE;
+        if (Q2qExtPath && !Q2qExtHwOff) {
+            InterlockedIncrement(&Q2qExtRegUsers);
+            if (Q2qExtMdpLive && Q2qExtShown && Q2qExtStreaming && Q2qExtMdp.Intf0 && Q2qExtMdp.Ctl2) {
+                ULONG fc = Q2Q_DPX_RD(Q2qExtMdp.Intf0, 0x0ACU); /* INTF_FRAME_COUNT */
+                ULONG fl = Q2Q_DPX_RD(Q2qExtMdp.Ctl2, Q2Q_DPX_CTL_FLUSH);
+                if (fc != Q2qExtHwFrame) {
+                    Q2qExtHwFrame = fc;
+                    Q2qExtHwSeenAt = now;
+                    Q2qExtLastVsync = now;
+                    Q2qExtNextVsync = now + Q2Q_EXT_PERIOD;
+                    InterlockedIncrement(&Q2qExtHwFrames);
+                    q2q_e6_lock(now); /* h4r6e6 */
+                    if (!(Q2qE6Off & 2) && Q2qExtFlipPending && Q2qExtScanSeq == Q2qExtScanDone && (fl & Q2Q_DPX_FLUSH_DMA0) &&
+                            fc != Q2qExtPointFrame && Q2qExtFlipWait < 5) {
+                        Q2qE6Defer = 1; /* h4r6e6: the vsync of this frame waits for the flush to clear (<= 2 ms) */
+                        InterlockedIncrement(&Q2qE6Defers);
+                    } else {
+                        Q2qE6Defer = 0;
+                        etick = TRUE;
+                        q2q_e6_complete(now, fl, fc, &eflip);
+                    }
+                } else if (Q2qE6Defer && (!(fl & Q2Q_DPX_FLUSH_DMA0) || now - Q2qExtHwSeenAt >= 20000LL)) { /* h4r6e6 */
+                    Q2qE6Defer = 0;
+                    etick = TRUE;
+                    if (!(fl & Q2Q_DPX_FLUSH_DMA0)) InterlockedIncrement(&Q2qE6Late);
+                    q2q_e6_complete(now, fl, fc, &eflip);
+                }
+                /* a counter that does not move for 3 periods (not enabled, stalled timing engine): the software deadline */
+                hw = (BOOLEAN)(now - Q2qExtHwSeenAt < 3 * Q2Q_EXT_PERIOD);
+            }
+            InterlockedDecrement(&Q2qExtRegUsers);
+        }
+        InterlockedExchange(&Q2qExtHwNow, hw ? 1 : 0);
+        if (!tick && now >= Q2qDispNextVsync) { /* h4r6e7: a panel vsync the lock made due at this tick */
+            tick = TRUE;
+            Q2qDispNextVsync = now + Q2Q_DISP_PERIOD;
+            Q2qDispLastVsync = now;
+        }
+        if (Q2qCovOn && !ctick && now >= Q2qCovNextVsync) {
+            ctick = TRUE;
+            Q2qCovNextVsync = now + Q2Q_COV_PERIOD;
+            Q2qCovLastVsync = now;
+        }
+    if (!hw && Q2qExtPath && now >= Q2qExtNextVsync) { /* h4: source 2 at 60 Hz; its flip completes at its own tick */
         etick = TRUE;
         Q2qExtNextVsync += Q2Q_EXT_PERIOD;
         if (Q2qExtNextVsync <= now) Q2qExtNextVsync = now + Q2Q_EXT_PERIOD;
@@ -300,8 +443,10 @@ static VOID q2q_disp_tick(PEX_TIMER timer, PVOID context)
             InterlockedExchange(&Q2qExtFlipWait, 0);
             Q2qExtShownPa = Q2qExtScanPa;
             eflip = TRUE;
+            InterlockedIncrement(&Q2qExtEflips); /* h4r6e2 */
         }
     }
+    } /* h4r6e2 */
     seq = Q2qDispScanSeq;
     if (seq != Q2qDispScanDone && seq != Q2qDispKicked) {
         InterlockedExchange(&Q2qDispKicked, seq);
@@ -1221,8 +1366,8 @@ static NTSTATUS q2q_disp_device_descriptor(ULONG child, PDXGK_DEVICE_DESCRIPTOR 
     ULONG count;
     if (!Q2qDispOn || !descriptor) return STATUS_NOT_SUPPORTED;
     if (child == 2 && Q2qExtOn) { /* h4: the sink's own EDID block 0, only while child 2 is connected */
-        if (Q2qHpdOff[2] || !Q2qExtEdidOk || descriptor->DescriptorOffset >= sizeof(Q2qExtEdid)) return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
-        count = sizeof(Q2qExtEdid) - descriptor->DescriptorOffset;
+        if (Q2qHpdOff[2] || !Q2qExtEdidOk || descriptor->DescriptorOffset >= Q2qExtEdidLen) return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
+        count = Q2qExtEdidLen - descriptor->DescriptorOffset; /* h4r6e3: 128 or 256 */
         if (count > descriptor->DescriptorLength) count = descriptor->DescriptorLength;
         RtlCopyMemory(descriptor->DescriptorBuffer, Q2qExtEdid + descriptor->DescriptorOffset, count);
         q2q_ext_event("h4_ext_descriptor_offset_count", STATUS_SUCCESS, ((ULONGLONG)descriptor->DescriptorOffset << 32) | count);
@@ -1313,19 +1458,19 @@ static NTSTATUS q2q_disp_add_target_mode(const DXGK_VIDPNTARGETMODESET_INTERFACE
 }
 
 /* ---- h4: source / target 2 modes. 0 = 1920x1080@60 (the sink's EDID DTD, 148.5 MHz, 2200 x 1125), 1 = 640x480@60 (25.2 MHz, 800 x 525) ---- */
-static VOID q2q_ext_signal(D3DKMDT_VIDEO_SIGNAL_INFO *signal, ULONG i)
+static VOID q2q_ext_signal(D3DKMDT_VIDEO_SIGNAL_INFO *signal, const Q2Q_EXT_MODE *e) /* h4r6e2: one table entry, exact rates */
 {
-    ULONG ht = i ? 800U : 2200U, vt = i ? 525U : 1125U, rate = i ? 25200000U : 148500000U;
+    ULONG g = q2q_ext_gcd(e->Khz * 1000U, e->Ht * e->Vt), gh = q2q_ext_gcd(e->Khz * 1000U, e->Ht);
     signal->VideoStandard = D3DKMDT_VSS_OTHER;
-    signal->TotalSize.cx = ht;
-    signal->TotalSize.cy = vt;
-    signal->ActiveSize.cx = Q2qExtModes[i][0];
-    signal->ActiveSize.cy = Q2qExtModes[i][1];
-    signal->VSyncFreq.Numerator = 60;           /* h4 rev 2: exactly 60/1, the rate DescribeAllocation gives a source 2 primary */
-    signal->VSyncFreq.Denominator = 1;
-    signal->HSyncFreq.Numerator = vt * 60U;
-    signal->HSyncFreq.Denominator = 1;
-    signal->PixelRate = rate;
+    signal->TotalSize.cx = e->Ht;
+    signal->TotalSize.cy = e->Vt;
+    signal->ActiveSize.cx = e->M.Width;
+    signal->ActiveSize.cy = e->M.Height;
+    signal->VSyncFreq.Numerator = e->Khz * 1000U / g;   /* = the DescribeAllocation rate of the committed source-2 primary */
+    signal->VSyncFreq.Denominator = e->Ht * e->Vt / g;
+    signal->HSyncFreq.Numerator = e->Khz * 1000U / gh;
+    signal->HSyncFreq.Denominator = e->Ht / gh;
+    signal->PixelRate = (SIZE_T)e->Khz * 1000U;
     signal->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
 }
 
@@ -1357,22 +1502,25 @@ static VOID q2q_ext_pinned(const DXGK_VIDPN_INTERFACE *vidpn, D3DKMDT_HVIDPN h, 
 }
 
 static NTSTATUS q2q_ext_add_source_modes(const DXGK_VIDPN_INTERFACE *vidpn, D3DKMDT_HVIDPN h,
-    const DXGK_VIDPNSOURCEMODESET_INTERFACE *interface, D3DKMDT_HVIDPNSOURCEMODESET set)
+    const DXGK_VIDPNSOURCEMODESET_INTERFACE *interface, D3DKMDT_HVIDPNSOURCEMODESET set, BOOLEAN scaled) /* h4r6e10 */
 {
     static const D3DDDIFORMAT formats[3] = { D3DDDIFMT_X8R8G8B8, D3DDDIFMT_A8R8G8B8, D3DDDIFMT_A8B8G8R8 };
-    ULONG i, f, pw, ph;
+    Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
+    ULONG i, f, pw, ph, n = q2q_ext_tab(t), j, seen; /* h4r6e2 */
     q2q_ext_pinned(vidpn, h, TRUE, 2, &pw, &ph);
-    for (i = 0; i < 2; ++i) {
-        if (pw && (pw != Q2qExtModes[i][0] || ph != Q2qExtModes[i][1])) continue;
+    for (i = 0; i < n; ++i) {
+        for (seen = 0, j = 0; j < i; ++j) if (t[j].M.Width == t[i].M.Width && t[j].M.Height == t[i].M.Height) seen = 1;
+        if (seen) continue; /* h4r6e2: one source mode per size */
+        if (pw && (scaled ? (t[i].M.Width > pw || t[i].M.Height > ph) : (pw != t[i].M.Width || ph != t[i].M.Height))) continue;
         for (f = 0; f < 3; ++f) {
             D3DKMDT_VIDPN_SOURCE_MODE *mode = NULL;
             NTSTATUS status = interface->pfnCreateNewModeInfo(set, &mode);
             if (!NT_SUCCESS(status)) return status;
             mode->Type = D3DKMDT_RMT_GRAPHICS;
-            mode->Format.Graphics.PrimSurfSize.cx = Q2qExtModes[i][0];
-            mode->Format.Graphics.PrimSurfSize.cy = Q2qExtModes[i][1];
+            mode->Format.Graphics.PrimSurfSize.cx = t[i].M.Width;
+            mode->Format.Graphics.PrimSurfSize.cy = t[i].M.Height;
             mode->Format.Graphics.VisibleRegionSize = mode->Format.Graphics.PrimSurfSize;
-            mode->Format.Graphics.Stride = Q2qExtModes[i][0] * 4U;
+            mode->Format.Graphics.Stride = t[i].M.Width * 4U;
             mode->Format.Graphics.PixelFormat = formats[f];
             mode->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
             mode->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
@@ -1387,18 +1535,22 @@ static NTSTATUS q2q_ext_add_source_modes(const DXGK_VIDPN_INTERFACE *vidpn, D3DK
 }
 
 static NTSTATUS q2q_ext_add_target_modes(const DXGK_VIDPN_INTERFACE *vidpn, D3DKMDT_HVIDPN h,
-    const DXGK_VIDPNTARGETMODESET_INTERFACE *interface, D3DKMDT_HVIDPNTARGETMODESET set, ULONG source) /* h4 rev 5: the path's source */
+    const DXGK_VIDPNTARGETMODESET_INTERFACE *interface, D3DKMDT_HVIDPNTARGETMODESET set, ULONG source, BOOLEAN scaled) /* h4 rev 5; h4r6e10: scaled */
 {
-    ULONG i, pw, ph;
+    Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
+    ULONG i, pw, ph, n = q2q_ext_tab(t); /* h4r6e2 */
+    BOOLEAN prefSet = FALSE; /* h4r6e10 */
     q2q_ext_pinned(vidpn, h, FALSE, source, &pw, &ph);
-    for (i = 0; i < 2; ++i) {
+    for (i = 0; i < n; ++i) {
         D3DKMDT_VIDPN_TARGET_MODE *mode = NULL;
         NTSTATUS status;
-        if (pw && (pw != Q2qExtModes[i][0] || ph != Q2qExtModes[i][1])) continue;
+        if (pw && (scaled ? (t[i].M.Width < pw || t[i].M.Height < ph) : (pw != t[i].M.Width || ph != t[i].M.Height))) continue;
+        if ((source & 0xffU) == 0 && q2q_ext_hz100(&t[i]) != 6000U) continue; /* h4r6e2: the clone keeps target 0 and 2 at 60 Hz */
         status = interface->pfnCreateNewModeInfo(set, &mode);
         if (!NT_SUCCESS(status)) return status;
-        q2q_ext_signal(&mode->VideoSignalInfo, i);
-        mode->Preference = i ? D3DKMDT_MP_NOTPREFERRED : D3DKMDT_MP_PREFERRED;
+        q2q_ext_signal(&mode->VideoSignalInfo, &t[i]);
+        if (!prefSet && (!pw || (t[i].M.Width == pw && t[i].M.Height == ph))) { mode->Preference = D3DKMDT_MP_PREFERRED; prefSet = TRUE; }
+        else mode->Preference = D3DKMDT_MP_NOTPREFERRED;
         status = interface->pfnAddMode(set, mode);
         if (!NT_SUCCESS(status)) {
             interface->pfnReleaseModeInfo(set, mode);
@@ -1415,12 +1567,14 @@ static NTSTATUS APIENTRY q2q_disp_recommend_monitor_modes(IN_CONST_HANDLE adapte
     D3DKMDT_MONITOR_SOURCE_MODE *mode = NULL;
     NTSTATUS status = STATUS_SUCCESS;
     ULONG i;
+    Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
+    ULONG n = (arguments->VideoPresentTargetId == 2 && Q2qExtOn) ? q2q_ext_tab(t) : 2U; /* h4r6e2: the external table */
     UNREFERENCED_PARAMETER(adapter);
-    for (i = 0; i < 2 && NT_SUCCESS(status); ++i) {
+    for (i = 0; i < n && NT_SUCCESS(status); ++i) {
     mode = NULL;
     status = arguments->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(arguments->hMonitorSourceModeSet, &mode);
     if (NT_SUCCESS(status)) {
-        if (arguments->VideoPresentTargetId == 2 && Q2qExtOn) q2q_ext_signal(&mode->VideoSignalInfo, i); /* h4: both modes at 60 Hz */
+        if (arguments->VideoPresentTargetId == 2 && Q2qExtOn) q2q_ext_signal(&mode->VideoSignalInfo, &t[i]); /* h4r6e2 */
         else q2q_disp_signal(&mode->VideoSignalInfo, rates[i], arguments->VideoPresentTargetId);
         mode->Origin = D3DKMDT_MCO_DRIVER;
         mode->Preference = i ? D3DKMDT_MP_NOTPREFERRED : D3DKMDT_MP_PREFERRED;
@@ -1488,6 +1642,7 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
         const D3DKMDT_VIDPN_TARGET_MODE *targetPinned = NULL;
         D3DKMDT_VIDPN_PRESENT_PATH local;
         BOOLEAN modified = FALSE;
+        BOOLEAN extScaled = (BOOLEAN)(path->VidPnSourceId == 2 && path->VidPnTargetId == 2 && path->ContentTransformation.Scaling != D3DKMDT_VPPS_IDENTITY && !(Q2qE6Off & 16)); /* h4r6e10 */
         if (npaths < 7) plist |= (ULONGLONG)(((path->VidPnSourceId & 0xfU) << 4) | (path->VidPnTargetId & 0xfU)) << (8 * npaths); /* h4 rev 3 */
         ++npaths;
         curPath = ((path->VidPnSourceId & 0xfU) << 4) | (path->VidPnTargetId & 0xfU); /* h4 rev 4 */
@@ -1507,7 +1662,7 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
                     &sourceSet, &sourceInterface);
                 if (NT_SUCCESS(status)) step = 4; /* h4 rev 4 */
                 if (NT_SUCCESS(status)) status = (path->VidPnSourceId == 2 || (path->VidPnSourceId == 0 && clone)) && Q2qExtOn ? /* h4; h4 rev 5: clone */
-                    q2q_ext_add_source_modes(vidpn, arguments->hConstrainingVidPn, sourceInterface, sourceSet) :
+                    q2q_ext_add_source_modes(vidpn, arguments->hConstrainingVidPn, sourceInterface, sourceSet, extScaled) :
                     q2q_disp_add_source_mode(sourceInterface, sourceSet, path->VidPnSourceId);
                 if (NT_SUCCESS(status)) {
                     step = 5; /* h4 rev 4 */
@@ -1534,14 +1689,27 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
                     &targetSet, &targetInterface);
                 if (NT_SUCCESS(status)) step = 9; /* h4 rev 4 */
                 if (NT_SUCCESS(status)) status = path->VidPnTargetId == 2 && Q2qExtOn ? /* h4 */
-                    q2q_ext_add_target_modes(vidpn, arguments->hConstrainingVidPn, targetInterface, targetSet, path->VidPnSourceId) :
+                    q2q_ext_add_target_modes(vidpn, arguments->hConstrainingVidPn, targetInterface, targetSet, path->VidPnSourceId, extScaled) :
                     q2q_disp_add_target_mode(targetInterface, targetSet, path->VidPnTargetId | (clone && path->VidPnTargetId == 0 ? 0x100U : 0U)); /* h4 rev 5 */
                 if (NT_SUCCESS(status)) {
                     step = 10; /* h4 rev 4 */
                     status = vidpn->pfnAssignTargetModeSet(arguments->hConstrainingVidPn, path->VidPnTargetId, targetSet);
                     if (NT_SUCCESS(status)) targetSet = 0;
                 }
-            } else if (targetPinned) targetInterface->pfnReleaseModeInfo(targetSet, targetPinned);
+            } else if (targetPinned) {
+                if (path->VidPnTargetId == 2 && Q2qExtOn) { /* h4r6e3; h4r6e5: counted, published, a row per change of value (2000 per plug) */
+                    ULONG pvn = targetPinned->VideoSignalInfo.VSyncFreq.Numerator, pvd = targetPinned->VideoSignalInfo.VSyncFreq.Denominator;
+                    ULONGLONG row = ((ULONGLONG)pvn << 32) | ((ULONGLONG)(pvd & 0xffffffU) << 8) | (ULONGLONG)((targetPinned->VideoSignalInfo.PixelRate / 1000000U) & 0xffU);
+                    InterlockedIncrement(&Q2qE5Pin22N);
+                    InterlockedExchange(&Q2qE5Pin22Hz, pvd ? (LONG)(((ULONGLONG)pvn * 100ULL + pvd / 2) / pvd) : 0);
+                    InterlockedExchange(&Q2qE5TPin22, q2q_e5_ms());
+                    if (row != Q2qE5LastPin && InterlockedIncrement(&Q2qE5PinRows) <= 2000) {
+                        Q2qE5LastPin = row;
+                        q2q_wddm_event("h4e3_cofunc_target2_pinned_vnum_vden_mhz", STATUS_SUCCESS, row);
+                    }
+                }
+                targetInterface->pfnReleaseModeInfo(targetSet, targetPinned);
+            }
             if (targetSet) vidpn->pfnReleaseTargetModeSet(arguments->hConstrainingVidPn, targetSet);
             if (!NT_SUCCESS(status)) break;
         }
@@ -1553,6 +1721,11 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
             RtlZeroMemory(&local.ContentTransformation.ScalingSupport, sizeof(local.ContentTransformation.ScalingSupport));
             local.ContentTransformation.ScalingSupport.Identity = 1;
             if (path->VidPnSourceId == 0 && path->VidPnTargetId == 0) local.ContentTransformation.ScalingSupport.Centered = 1; /* wddm122; h4 rev 5: not 0->2 */
+            if (path->VidPnTargetId == 2 && Q2qExtOn && !(Q2qE6Off & 16)) { /* h4r6e8: what Windows' CCD database pins (aspect-ratio-centred-max) */
+                local.ContentTransformation.ScalingSupport.Centered = 1;
+                local.ContentTransformation.ScalingSupport.Stretched = 1;
+                local.ContentTransformation.ScalingSupport.AspectRatioCenteredMax = 1;
+            }
             modified = TRUE;
         }
         if (!(arguments->EnumPivotType == D3DKMDT_EPT_ROTATION &&
@@ -1586,7 +1759,7 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
     if (Q2qExtOn) { /* h4 rev 3: every failure, and every new path list that succeeded (pivot type in bits 63:60, count in 59:56) */
         ULONGLONG v = ((ULONGLONG)((ULONG)arguments->EnumPivotType & 0xfU) << 60) | ((ULONGLONG)(npaths & 0xfU) << 56) | (plist & 0xffffffffffffffULL);
         if (!NT_SUCCESS(status)) {
-            if (InterlockedIncrement(&Q2qExtRefCof) <= 64) { /* h4 rev 4: + the step, the failing path and the pins of source / target 2 */
+            if (InterlockedIncrement(&Q2qExtRefCof) <= 400 /* h4r6e5: 64 -> 400 */) { /* h4 rev 4: + the step, the failing path and the pins of source / target 2 */
                 ULONG sw = 0, sh = 0, tw = 0, th = 0;
                 q2q_wddm_event("h4_ext_cofunc_failed_pivot_n_paths", status, v);
                 q2q_wddm_event("h4_ext_cofunc_fail_step_path", status, ((ULONGLONG)step << 32) | curPath);
@@ -1597,7 +1770,7 @@ static NTSTATUS APIENTRY q2q_disp_enum_cofunc_modality(IN_CONST_HANDLE adapter,
                 q2q_wddm_event("h4_ext_cofunc_fail_pinned_src_tgt", status,
                     ((ULONGLONG)(sw & 0xffffU) << 48) | ((ULONGLONG)(sh & 0xffffU) << 32) | ((tw & 0xffffU) << 16) | (th & 0xffffU));
             }
-        } else if ((v & 0x0fffffffffffffffULL) != Q2qExtLastCofOk && InterlockedIncrement(&Q2qExtOkCof) <= 64) {
+        } else if ((v & 0x0fffffffffffffffULL) != Q2qExtLastCofOk && InterlockedIncrement(&Q2qExtOkCof) <= 400 /* h4r6e5: 64 -> 400 */) {
             Q2qExtLastCofOk = v & 0x0fffffffffffffffULL;
             q2q_wddm_event("h4_ext_cofunc_ok_pivot_n_paths", STATUS_SUCCESS, v);
         }
@@ -1790,12 +1963,358 @@ typedef struct _Q2Q_EXT_LINK {
     Q2Q_DPX_LINK_CTX L;
     volatile ULONG *P0;
     const Q2Q_DPX_MODE *Mode;
-    ULONG Khz, W, H, Stage, Next;
+    ULONG Khz, W, H, Stage, Next, ModeIdx; /* h4r6e10: same-Khz rate change detection */
     BOOLEAN AuxOn, Streamed, Up, Force;
     BOOLEAN Clone;                                      /* h4 rev 5: this present shows source 0 (clone) */
     ULONG WantFlips, Flips;                             /* h4 rev 5: DMA0 FLIP_LR | FLIP_UD wanted / written */
+    Q2Q_DPX_MODE ModeCopy;                              /* h4r6e2: the table entry the stream runs */
 } Q2Q_EXT_LINK;
 static Q2Q_EXT_LINK Q2qExtLk;
+/* h4r6e3: CTA-861 timings of the short video descriptors the table may take (progressive, <= 1920x1080). pos: bit 0 hsync +, bit 1 vsync + */
+typedef struct _Q2Q_CEA_VIC { UCHAR Vic, Pos; USHORT W, H, Hf, Hs, Hb, Vf, Vs, Vb; ULONG Khz; } Q2Q_CEA_VIC;
+static const Q2Q_CEA_VIC Q2qCeaVics[] = {
+    { 1, 0, 640, 480, 16, 96, 48, 10, 2, 33, 25175 },     { 2, 0, 720, 480, 16, 62, 60, 9, 6, 30, 27000 },
+    { 3, 0, 720, 480, 16, 62, 60, 9, 6, 30, 27000 },      { 4, 3, 1280, 720, 110, 40, 220, 5, 5, 20, 74250 },
+    { 16, 3, 1920, 1080, 88, 44, 148, 4, 5, 36, 148500 }, { 17, 0, 720, 576, 12, 64, 68, 5, 5, 39, 27000 },
+    { 18, 0, 720, 576, 12, 64, 68, 5, 5, 39, 27000 },     { 19, 3, 1280, 720, 440, 40, 220, 5, 5, 20, 74250 },
+    { 31, 3, 1920, 1080, 528, 44, 148, 4, 5, 36, 148500 }, { 32, 3, 1920, 1080, 638, 44, 148, 4, 5, 36, 74250 },
+    { 33, 3, 1920, 1080, 528, 44, 148, 4, 5, 36, 74250 }, { 34, 3, 1920, 1080, 88, 44, 148, 4, 5, 36, 74250 },
+    { 41, 3, 1280, 720, 440, 40, 220, 5, 5, 20, 148500 }, { 47, 3, 1280, 720, 110, 40, 220, 5, 5, 20, 148500 },
+    { 63, 3, 1920, 1080, 88, 44, 148, 4, 5, 36, 297000 }, { 64, 3, 1920, 1080, 528, 44, 148, 4, 5, 36, 297000 } };
+static volatile LONG Q2qExtRangeOff, Q2qExtSynthOff;
+static volatile LONG Q2qExtSupRows, Q2qExtCommitIn; /* h4r6e4 */
+typedef struct _Q2Q_EXT_LIM { ULONG Cap, Have, Vmin, Vmax, Hmin, Hmax, MaxKhz, Refused[5]; } Q2Q_EXT_LIM;
+
+/* one candidate into t[*n]: 0 taken, 1 duplicate, 2 size / pitch, 3 link or DT maximum, 4 EDID range limits, 5 table full */
+static ULONG q2q_ext_take(Q2Q_EXT_MODE *t, ULONG *n, Q2Q_EXT_LIM *l, const Q2Q_DPX_MODE *m, ULONG khz)
+{
+    ULONG ht = m->Width + m->HFront + m->HSync + m->HBack, vt = m->Height + m->VFront + m->VSync + m->VBack, j, why = 0;
+    ULONG hz100 = (ULONG)(((ULONGLONG)khz * 100000ULL + (ULONGLONG)ht * vt / 2) / ((ULONGLONG)ht * vt)), hkhz = khz / ht;
+    for (j = 0; j < *n; ++j) if (t[j].M.Width == m->Width && t[j].M.Height == m->Height && t[j].Khz == khz && t[j].Ht == ht && t[j].Vt == vt) return 1;
+    if (!m->Width || !m->Height || m->Width > 1920U || m->Width * m->Height > 1920U * 1080U || ((m->Width * 4U) & 63U)) why = 2;
+    else if (khz < 20000U || khz > l->Cap) why = 3;
+    else if (l->Have && !Q2qExtRangeOff && (hz100 + 50U < l->Vmin * 100U || hz100 > l->Vmax * 100U + 50U || hkhz + 1U < l->Hmin ||
+            hkhz > l->Hmax || (l->MaxKhz && khz > l->MaxKhz))) why = 4;
+    else if (*n >= Q2Q_EXT_MODES_MAX - 1) why = 5;
+    if (why) { if (why < 6) ++l->Refused[why - 1]; return why; }
+    t[*n].M = *m; t[*n].Khz = khz; t[*n].Ht = ht; t[*n].Vt = vt;
+    q2q_ext_event("h4e3_mode_w_h_khz_hz100", STATUS_SUCCESS, ((ULONGLONG)m->Width << 48) | ((ULONGLONG)m->Height << 36) | ((ULONGLONG)khz << 14) | (hz100 & 0x3fffU));
+    ++*n;
+    return 0;
+}
+
+static ULONG q2q_ext_dtd(const UCHAR *d, Q2Q_DPX_MODE *m)   /* an 18-byte detailed timing -> pixel clock kHz (0 = not usable) */
+{
+    ULONG khz = ((ULONG)d[0] | ((ULONG)d[1] << 8)) * 10U, ha, hb, va, vb, hf, hs, vf, vs;
+    if (khz == 0) return 0;
+    ha = d[2] | ((ULONG)(d[4] & 0xF0) << 4); hb = d[3] | ((ULONG)(d[4] & 0x0F) << 8);
+    va = d[5] | ((ULONG)(d[7] & 0xF0) << 4); vb = d[6] | ((ULONG)(d[7] & 0x0F) << 8);
+    hf = d[8] | ((ULONG)(d[11] & 0xC0) << 2); hs = d[9] | ((ULONG)(d[11] & 0x30) << 4);
+    vf = (d[10] >> 4) | ((ULONG)(d[11] & 0x0C) << 2); vs = (d[10] & 0x0F) | ((ULONG)(d[11] & 0x03) << 4);
+    if ((d[17] & 0x80) || (d[17] & 0x18) != 0x18) return 0;          /* interlaced / not digital separate sync */
+    if (!ha || !va || !hs || !vs || hf + hs >= hb || vf + vs >= vb) return 0;
+    m->Width = ha; m->Height = va; m->HFront = hf; m->HSync = hs; m->HBack = hb - hf - hs;
+    m->VFront = vf; m->VSync = vs; m->VBack = vb - vf - vs;
+    m->HSyncNeg = (d[17] & 0x02) ? 0U : 1U; m->VSyncNeg = (d[17] & 0x04) ? 0U : 1U;
+    return khz;
+}
+
+static VOID q2q_ext_vic(UCHAR code, Q2Q_EXT_MODE *t, ULONG *n, Q2Q_EXT_LIM *l)
+{
+    ULONG v = (code >= 129 && code <= 192) ? code - 128U : code, i;
+    for (i = 0; i < sizeof(Q2qCeaVics) / sizeof(Q2qCeaVics[0]); ++i)
+        if (Q2qCeaVics[i].Vic == v) {
+            const Q2Q_CEA_VIC *c = &Q2qCeaVics[i];
+            Q2Q_DPX_MODE m;
+            m.Width = c->W; m.Height = c->H; m.HFront = c->Hf; m.HSync = c->Hs; m.HBack = c->Hb; m.VFront = c->Vf; m.VSync = c->Vs; m.VBack = c->Vb;
+            m.HSyncNeg = (c->Pos & 1) ? 0U : 1U; m.VSyncNeg = (c->Pos & 2) ? 0U : 1U;
+            (VOID)q2q_ext_take(t, n, l, &m, c->Khz);
+            return;
+        }
+}
+
+/* h4r6e3: q2q_ext_thread, a valid EDID block 0, its CEA extension (block 1) or NULL, and the sink's DPCD caps: the mode table. */
+static VOID q2q_ext_modes_from_edid(const UCHAR *e, const UCHAR *e1, const UCHAR *dpcd, ULONG lanes)
+{
+    Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
+    Q2Q_EXT_LIM l;
+    Q2Q_DPX_MODE m;
+    ULONG n = 0, k, rate, sinkLanes = dpcd[2] & 0x1FU, khz, have120 = 0;
+    KIRQL irql;
+    RtlZeroMemory(t, sizeof(t));
+    RtlZeroMemory(&l, sizeof(l));
+    rate = dpcd[1] >= 0x14 ? 540U : dpcd[1] >= 0x0A ? 270U : dpcd[1] == 0x06 ? 162U : 0U;
+    if (sinkLanes < lanes) lanes = sinkLanes;
+    l.Cap = rate * 8U * lanes * 1000U / 24U;            /* kHz of 24-bit pixels the 8b/10b payload carries */
+    if (l.Cap > 675000U) l.Cap = 675000U;               /* DT qcom,max-pclk-frequency-khz */
+    for (k = 0; k < 4; ++k) {                           /* the range limits descriptor (0xFD) */
+        const UCHAR *d = e + 54 + 18 * k;
+        if (d[0] || d[1] || d[2] || d[3] != 0xFD) continue;
+        l.Have = 1;
+        l.Vmin = d[5] + (((d[4] & 3U) == 3U) ? 255U : 0U); l.Vmax = d[6] + ((d[4] & 2U) ? 255U : 0U);
+        l.Hmin = d[7] + (((d[4] & 0xCU) == 0xCU) ? 255U : 0U); l.Hmax = d[8] + ((d[4] & 8U) ? 255U : 0U);
+        l.MaxKhz = d[9] * 10000U;
+    }
+    if (!Q2qExtEdidModesOff) {
+        for (k = 0; k < 4; ++k) if ((khz = q2q_ext_dtd(e + 54 + 18 * k, &m)) != 0) (VOID)q2q_ext_take(t, &n, &l, &m, khz);
+        if (e1 && e1[0] == 0x02 && e1[2] >= 4 && e1[2] <= 127) {
+            ULONG p = 4, end = e1[2];
+            for (k = e1[2]; k + 18 <= 127; k += 18) if ((khz = q2q_ext_dtd(e1 + k, &m)) != 0) (VOID)q2q_ext_take(t, &n, &l, &m, khz);
+            while (p < end) {                           /* data block collection: the video data blocks (tag 2) */
+                ULONG tag = e1[p] >> 5, len = e1[p] & 0x1FU, j;
+                if (p + 1 + len > end) break;
+                if (tag == 2) for (j = 0; j < len; ++j) { if ((e1[p + 1 + j] & 0x7FU) == 63) have120 = 1; q2q_ext_vic(e1[p + 1 + j], t, &n, &l); }
+                p += 1 + len;
+            }
+        }
+        for (k = 0; !have120 && k < n; ++k) { /* h4r6e10: avoid duplicate VIC 63 when EDID already provides 1080p ~120 Hz */
+            ULONG hz = (q2q_ext_hz100(&t[k]) + 50U) / 100U;
+            if (t[k].M.Width == 1920U && t[k].M.Height == 1080U && hz >= 119U && hz <= 121U) have120 = 1;
+        }
+        if (!have120 && !Q2qExtSynthOff) q2q_ext_vic(63, t, &n, &l);   /* 1080p120 (CTA timing) when the range limits and the link allow it */
+    }
+    {   /* h4r6e4: Parameters Q2qExtForceHz = N: for a size with a mode at N Hz (+-1), only that mode */
+        ULONG force = q2q_dpx_param(L"Q2qExtOnlyHz"), pref = q2q_dpx_param(L"Q2qExtForceHz"), j, k2, keep, un = 0; /* h4r6e8 */
+        Q2Q_EXT_MODE u[Q2Q_EXT_MODES_MAX];
+        if (pref == 0 && n) { /* h4r6e6/e8: absent = the highest rate (<= 144 Hz) of the largest size; 1 = EDID order */
+            ULONG area = 0, best = 0;
+            for (j = 0; j < n; ++j) if (t[j].M.Width * t[j].M.Height > area) area = t[j].M.Width * t[j].M.Height;
+            for (j = 0; j < n; ++j)
+                if (t[j].M.Width * t[j].M.Height == area) { ULONG hz = (q2q_ext_hz100(&t[j]) + 50U) / 100U; if (hz <= 144U && hz > best) best = hz; }
+            pref = best;
+        } else if (pref == 1) pref = 0;
+        InterlockedExchange(&Q2qE6AutoHz, (LONG)(force ? force : pref));
+        if (!force && pref && n) { /* h4r6e8: every mode; the largest size at the preferred rate first */
+            ULONG area = 0;
+            for (j = 0; j < n; ++j) if (t[j].M.Width * t[j].M.Height > area) area = t[j].M.Width * t[j].M.Height;
+            RtlZeroMemory(u, sizeof(u));
+            for (j = 0; j < n; ++j) { ULONG hz = (q2q_ext_hz100(&t[j]) + 50U) / 100U; if (t[j].M.Width * t[j].M.Height == area && hz + 1U >= pref && hz <= pref + 1U) u[un++] = t[j]; }
+            for (j = 0; j < n; ++j) { ULONG hz = (q2q_ext_hz100(&t[j]) + 50U) / 100U; if (!(t[j].M.Width * t[j].M.Height == area && hz + 1U >= pref && hz <= pref + 1U)) u[un++] = t[j]; }
+            RtlCopyMemory(t, u, sizeof(u));
+            q2q_ext_event("h4e8_preferred_hz_n", STATUS_SUCCESS, ((ULONGLONG)pref << 32) | n);
+            un = 0;
+        }
+        if (force && n) {
+            RtlZeroMemory(u, sizeof(u));
+            for (j = 0; j < n; ++j) { ULONG hz = (q2q_ext_hz100(&t[j]) + 50U) / 100U; if (hz + 1U >= force && hz <= force + 1U) u[un++] = t[j]; }
+            for (j = 0; j < n; ++j) {
+                ULONG hz = (q2q_ext_hz100(&t[j]) + 50U) / 100U;
+                if (hz + 1U >= force && hz <= force + 1U) continue;
+                for (keep = 1, k2 = 0; k2 < un; ++k2) if (u[k2].M.Width == t[j].M.Width && u[k2].M.Height == t[j].M.Height) keep = 0;
+                if (keep) u[un++] = t[j];
+            }
+            RtlCopyMemory(t, u, sizeof(u)); n = un;
+            q2q_ext_event("h4e4_force_hz_n", STATUS_SUCCESS, ((ULONGLONG)force << 32) | n);
+        }
+    }
+    if (n == 0) {                                       /* nothing usable: the h4 1080p60 */
+        t[0].M = Q2qDpx1080; t[0].Khz = 148500U; t[0].Ht = 2200U; t[0].Vt = 1125U; n = 1;
+    }
+    {
+        ULONG j, fs = 0;
+        for (j = 0; j < n; ++j) if (t[j].M.Width == 640 && t[j].M.Height == 480) fs = 1;
+        if (!fs) { t[n].M = Q2qDpxFailSafe; t[n].Khz = Q2Q_DPX_FAILSAFE_KHZ; t[n].Ht = 800U; t[n].Vt = 525U; ++n; }
+    }
+    KeAcquireSpinLock(&Q2qExtTabLock, &irql);
+    RtlCopyMemory(Q2qExtTab, t, sizeof(t));
+    Q2qExtTabN = (LONG)n;
+    KeReleaseSpinLock(&Q2qExtTabLock, irql);
+    q2q_ext_event("h4e3_modes_n_cap_range_vmax_hmax_mhz", STATUS_SUCCESS, ((ULONGLONG)n << 56) | ((ULONGLONG)(l.Cap / 1000U) << 44) |
+        ((ULONGLONG)l.Have << 40) | ((ULONGLONG)(l.Vmax & 0x3ffU) << 28) | ((ULONGLONG)(l.Hmax & 0x3ffU) << 16) | (l.MaxKhz / 1000U));
+    q2q_ext_event("h4e3_refused_dup_size_link_range_full", STATUS_SUCCESS, ((ULONGLONG)(l.Refused[0] & 0xffU) << 32) | ((l.Refused[1] & 0xffU) << 24) |
+        ((l.Refused[2] & 0xffU) << 16) | ((l.Refused[3] & 0xffU) << 8) | (l.Refused[4] & 0xffU));
+}
+
+/* h4r6e3: EDID block 1 (offsets 128-255) as block 0 is read (offset written before every 16-byte read). */
+static NTSTATUS q2q_ext_read_edid_block1(Q2Q_DPX_AUX_CTX *a, UCHAR edid[128])
+{
+    UCHAR offset, sum = 0;
+    ULONG i;
+    NTSTATUS st = STATUS_SUCCESS;
+    for (i = 0; NT_SUCCESS(st) && i < 128; i += 16) {
+        offset = (UCHAR)(128 + i);
+        st = q2q_dpx_aux_xfer(a, FALSE, FALSE, 0x50, &offset, 1);
+        if (NT_SUCCESS(st)) st = q2q_dpx_aux_xfer(a, FALSE, TRUE, 0x50, edid + i, 16);
+    }
+    if (!NT_SUCCESS(st)) return st;
+    for (i = 0; i < 128; ++i) sum = (UCHAR)(sum + edid[i]);
+    return sum ? STATUS_DATA_ERROR : STATUS_SUCCESS;
+}
+
+/* h4r6e2: commit of path 2 (scan lock held): the table entry of the pinned target mode becomes the committed external mode. */
+static VOID q2q_ext_commit_mode(const DXGK_VIDPN_INTERFACE *vidpn, D3DKMDT_HVIDPN h, ULONG w, ULONG hh)
+{
+    Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
+    D3DKMDT_HVIDPNTARGETMODESET set = 0;
+    const DXGK_VIDPNTARGETMODESET_INTERFACE *i = NULL;
+    const D3DKMDT_VIDPN_TARGET_MODE *m = NULL;
+    ULONG n = q2q_ext_tab(t), num = 0, den = 0, j, pick = MAXULONG;
+    if (NT_SUCCESS(vidpn->pfnAcquireTargetModeSet(h, 2, &set, &i))) {
+        if (NT_SUCCESS(i->pfnAcquirePinnedModeInfo(set, &m)) && m) {
+            num = m->VideoSignalInfo.VSyncFreq.Numerator; den = m->VideoSignalInfo.VSyncFreq.Denominator;
+            i->pfnReleaseModeInfo(set, m);
+        }
+        vidpn->pfnReleaseTargetModeSet(h, set);
+    }
+    {
+        ULONG exact = 0, bestDiff = 101U; /* h4r6e10: +-1.00 Hz nearest-rate fallback */
+        ULONG wantHz100 = den ? (ULONG)(((ULONGLONG)num * 100ULL + den / 2) / den) : 0U;
+        for (j = 0; j < n; ++j) {
+            ULONG g, en, ed, hz100, diff;
+            if (t[j].M.Width != w || t[j].M.Height != hh) continue;
+            g = q2q_ext_gcd(t[j].Khz * 1000U, t[j].Ht * t[j].Vt); en = t[j].Khz * 1000U / g; ed = t[j].Ht * t[j].Vt / g;
+            if (pick == MAXULONG) pick = j;                 /* no pinned rate: the first entry of the size */
+            if (den && (ULONGLONG)num * ed == (ULONGLONG)den * en) { pick = j; exact = 1; break; }
+            if (den && !exact) {
+                hz100 = q2q_ext_hz100(&t[j]);
+                diff = hz100 > wantHz100 ? hz100 - wantHz100 : wantHz100 - hz100;
+                if (diff < bestDiff) { bestDiff = diff; pick = j; }
+            }
+        }
+    }
+    if (pick == MAXULONG) return;
+    {
+        ULONG g = q2q_ext_gcd(t[pick].Khz * 1000U, t[pick].Ht * t[pick].Vt);
+        InterlockedExchange(&Q2qExtModeIdx, (LONG)pick);
+        InterlockedExchange(&Q2qExtRefNum, (LONG)(t[pick].Khz * 1000U / g));
+        InterlockedExchange(&Q2qExtRefDen, (LONG)(t[pick].Ht * t[pick].Vt / g));
+        InterlockedExchange64(&Q2qExtPeriod, (LONG64)t[pick].Ht * t[pick].Vt * 10000LL / t[pick].Khz); /* h4r6e4: 100 ns units (e2/e3: x10) */
+        InterlockedExchange(&Q2qExtKhzNow, (LONG)t[pick].Khz);
+    }
+    q2q_ext_event("h4e2_commit_mode_idx_khz_hz100", STATUS_SUCCESS, ((ULONGLONG)pick << 48) | ((ULONGLONG)t[pick].Khz << 16) | (q2q_ext_hz100(&t[pick]) & 0xffffU));
+    InterlockedIncrement(&Q2qE5Commit2N); InterlockedExchange(&Q2qE5Commit2Hz, (LONG)q2q_ext_hz100(&t[pick])); InterlockedExchange(&Q2qE5TCommit2, q2q_e5_ms()); /* h4r6e5 */
+}
+
+/* h4r6e2: the pixel clock q2q_ext_link_up would run now for this size (cur when the committed entry has another size). */
+static ULONG q2q_ext_want_khz(ULONG w, ULONG h, ULONG cur)
+{
+    Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
+    ULONG n = q2q_ext_tab(t), idx = (ULONG)Q2qExtModeIdx;
+    return (idx < n && t[idx].M.Width == w && t[idx].M.Height == h) ? t[idx].Khz : cur;
+}
+
+/* h4r6e5: q2q_dpx_stream_on (q2q_wddm_dp_video_dpx.inc) with the 500 ms wait after ST_SEND_VIDEO replaced by polling the bit
+ * that is read after it (Parameters Q2qExtFastOff = 1: the plain wait). Generated by scripts/derive/make_wddm136port_h4r6e5.py. */
+static BOOLEAN q2q_ext_stream_on_e5(Q2Q_DPX_LINK_CTX *l, volatile ULONG *p0, const Q2Q_DPX_MODE *m, ULONG pixelKhz, BOOLEAN wide, ULONG *step)
+{
+    static const ULONG lclk[3] = { 162, 270, 540 };
+    Q2Q_DPX_TU_IN in;
+    Q2Q_DPX_TU_OUT tu;
+    ULONG reg[3], v, cfg, i, totalH, totalV;
+
+    /* the mode has to fit: pixel clock x 24 bit against lanes x link rate x 8 bit (the 8b/10b payload) */
+    *step = 2;
+    if (!l->Trained || l->RateIndex > 2 || !pixelKhz) return FALSE;
+    if ((ULONGLONG)pixelKhz * 24 > (ULONGLONG)lclk[l->RateIndex] * 1000 * 8 * l->Lanes) return FALSE;
+
+    *step = 1;      /* dp_ctrl_enable_stream_clocks: half the rate with the wide bus */
+    if (!q2q_dpx_pixel_clk(l, wide ? (pixelKhz >> 1) : pixelKhz, TRUE)) return FALSE;
+
+    /* dp_panel_config_ctrl + dp_catalog_panel_config_ctrl */
+    cfg = (2U << 13);                                   /* LSCLK DIV: 1/4 LCLK */
+    cfg |= (1U << 8);                                   /* DP_TEST_BIT_DEPTH_8 >> 5: 8 bit per component, RGB (bits 12:11 = 0) */
+    cfg |= ((l->Lanes - 1) << 4);
+    if (l->Dpcd[0] >= 0x11 && (l->Dpcd[2] & 0x80)) cfg |= 0x40;        /* drm_dp_enhanced_frame_cap */
+    cfg |= 0x04;                                        /* progressive video */
+    cfg |= 0x03;                                        /* sync clock and static Mvid */
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_CONFIGURATION_CTRL, cfg);
+    v = Q2Q_DPX_RD(l->Link, Q2Q_DPX_MAINLINK_CTRL);
+    Q2Q_DPX_WR(p0, Q2Q_DPX_P0_ASYNC_FIFO_CONFIG, (v & 0x100U) ? 0x01U : 0x00U);
+
+    /* dp_panel_config_misc: colorimetry 0 (default RGB), bit depth 8, synchronous clock; no VSC SDP (see the header) */
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_MISC1_MISC0, (1U << 5) | 0x01U);
+
+    /* dp_panel_config_msa */
+    q2q_dpx_mvid_nvid(l, wide);
+
+    /* dp_panel_config_dsc + dp_catalog_panel_dsc_cfg with DSC off: what the kernel still writes */
+    Q2Q_DPX_WR(p0, Q2Q_DPX_P0_DSC_DTO_COUNT, 0);
+    Q2Q_DPX_WR(p0, Q2Q_DPX_P0_DSC_DTO, Q2Q_DPX_RD(p0, Q2Q_DPX_P0_DSC_DTO));
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_PPS_HB_0_3, 0x7F1000);
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_PPS_PB_0_3, 0xA22300);
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_COMPRESSION_MODE, 0);
+
+    /* dp_panel_config_tr_unit */
+    in.lclk = lclk[l->RateIndex]; in.pclk_khz = pixelKhz; in.hactive = m->Width; in.hporch = m->HBack + m->HFront + m->HSync;
+    in.nlanes = (int)l->Lanes; in.bpp = 24;
+    q2q_dpx_tu_calc(&in, &tu);
+    q2q_dpx_tu_regs(&tu, reg);
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_VALID_BOUNDARY, reg[1]);
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_TU, reg[0]);
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_VALID_BOUNDARY_2, reg[2]);
+
+    /* dp_panel_config_timing + dp_catalog_panel_timing_cfg */
+    totalH = m->Width + m->HBack + m->HFront + m->HSync;
+    totalV = m->Height + m->VBack + m->VFront + m->VSync;
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_TOTAL_HOR_VER, (totalV << 16) | totalH);
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_START_HOR_VER_SYNC, ((m->VBack + m->VSync) << 16) | (m->HBack + m->HSync));
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_HSYNC_VSYNC_WIDTH, (m->VSync << 16) | ((m->VSyncNeg & 1U) << 31) | m->HSync | ((m->HSyncNeg & 1U) << 15));
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_ACTIVE_HOR_VER, (m->Height << 16) | m->Width);
+    v = Q2Q_DPX_RD(p0, Q2Q_DPX_P0_INTF_CONFIG);
+    Q2Q_DPX_WR(p0, Q2Q_DPX_P0_INTF_CONFIG, wide ? (v | 0x10U) : (v & ~0x10U));
+
+    /* dp_catalog_panel_config_dto(ack = false) */
+    Q2Q_DPX_WR(p0, Q2Q_DPX_P0_DSC_DTO, Q2Q_DPX_RD(p0, Q2Q_DPX_P0_DSC_DTO) & ~0x2U);
+
+    /* dp_ctrl_send_video, then dp_catalog_ctrl_mainlink_ready (9 reads, 1 ms apart). The kernel also waits up to 500 ms for the
+     * "ready for video" interrupt; without an interrupt handler that is the plain wait below. */
+    Q2Q_DPX_WR(l->Link, Q2Q_DPX_STATE_CTRL, 0x80);     /* ST_SEND_VIDEO */
+    *step = 3;
+    if (Q2qE5FastOff) q2q_dpx_sleep_us(500000);
+    else {   /* h4r6e5: MAINLINK_READY (DP_MAINLINK_READY_FOR_VIDEO) polled every 1 ms up to 500 ms, after at least 20 ms */
+        q2q_dpx_sleep_us(20000);
+        for (i = 0; i < 480; i++) {
+            if (Q2Q_DPX_RD(l->Link, Q2Q_DPX_MAINLINK_READY) & 1U) { *step = 0; return TRUE; }
+            q2q_dpx_sleep_us(1000);
+        }
+    }
+    for (i = 0; i < 9; i++) {
+        if (Q2Q_DPX_RD(l->Link, Q2Q_DPX_MAINLINK_READY) & 1U) { *step = 0; return TRUE; }
+        q2q_dpx_sleep_us(1000);
+    }
+    return FALSE;
+}
+
+/* h4r6e2: q2q_ext_thread, once a second: the external path's state in the volatile key Services\Q2qA660Pnp\Live. */
+static VOID q2q_ext_live_publish(Q2Q_EXT_LINK *k)
+{
+    static const WCHAR *names[55] = { L"ExtUp", L"ExtW", L"ExtH", L"ExtKhz", L"ExtHzX100", L"ExtModes", L"ExtRate", L"ExtLanes", L"ExtFlips",
+        L"ExtEflips", L"ExtHwFrames", L"ExtHw", L"ExtDirect", L"ExtStaged", L"ExtAdopted", L"ExtAdoptFails", L"ExtForced", L"ExtLatAvgUs", L"ExtLatMaxUs",
+        L"ExtNowMs", L"ExtTHpdMs", L"ExtTEdidMs", L"ExtTCommitMs", L"ExtTLinkMs", L"ExtTTrainMs", L"ExtTStreamMs", L"ExtTShownMs", L"ExtTFlipMs", /* h4r6e5 */
+        L"ExtSup22N", L"ExtSup22Ref", L"ExtSup22Hz", L"ExtTSup22Ms", L"ExtPin22N", L"ExtPin22Hz", L"ExtTPin22Ms", L"ExtCommit2N", L"ExtCommit2Hz",
+        L"ExtPi1", L"ExtPi2", L"ExtPi3", L"ExtPh0", L"ExtPh1", L"ExtPh2", L"ExtPh3", L"IntPi1", L"IntPi2", L"IntPi3", L"ExtFastOff",
+        L"ExtAutoHz", L"ExtSyncOff", L"ExtLatchDefer", L"ExtLatchLate", L"ExtLockAdj", /* h4r6e6 */
+        L"ExtFast", L"ExtFastMiss" }; /* h4r6e7 */
+    UNICODE_STRING path = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Q2qA660Pnp\\Live");
+    OBJECT_ATTRIBUTES attributes;
+    HANDLE key = NULL;
+    ULONG v[55], i, disposition = 0;
+    LONG64 n = InterlockedExchange64(&Q2qExtLatN, 0), sum = InterlockedExchange64(&Q2qExtLatSum, 0), mx = InterlockedExchange64(&Q2qExtLatMax, 0);
+    Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
+    ULONG tn = q2q_ext_tab(t), idx = (ULONG)Q2qExtModeIdx;
+    v[0] = k->Up ? 1U : 0U; v[1] = k->W; v[2] = k->H; v[3] = k->Khz; v[4] = idx < tn ? q2q_ext_hz100(&t[idx]) : 0U; v[5] = tn;
+    v[6] = k->L.RateIndex; v[7] = k->L.Lanes; v[8] = (ULONG)Q2qExtFlips; v[9] = (ULONG)Q2qExtEflips; v[10] = (ULONG)Q2qExtHwFrames;
+    v[11] = (ULONG)Q2qExtHwNow; v[12] = (ULONG)Q2qExtPresentsDirect; v[13] = (ULONG)Q2qExtPresentsStaged; v[14] = (ULONG)Q2qExtAdopted;
+    v[15] = (ULONG)Q2qExtAdoptFails; v[16] = (ULONG)Q2qExtForced; v[17] = n ? (ULONG)(sum / n / 10) : 0U; v[18] = (ULONG)(mx / 10);
+    v[19] = (ULONG)q2q_e5_ms(); v[20] = (ULONG)Q2qE5THpd; v[21] = (ULONG)Q2qE5TEdid; v[22] = (ULONG)Q2qE5TCommit2; v[23] = (ULONG)Q2qE5TLink; /* h4r6e5 */
+    v[24] = (ULONG)Q2qE5TTrained; v[25] = (ULONG)Q2qE5TStream; v[26] = (ULONG)Q2qE5TShown; v[27] = (ULONG)Q2qE5TFlip;
+    v[28] = (ULONG)Q2qE5Sup22N; v[29] = (ULONG)Q2qE5Sup22Ref; v[30] = (ULONG)Q2qE5Sup22Hz; v[31] = (ULONG)Q2qE5TSup22; v[32] = (ULONG)Q2qE5Pin22N;
+    v[33] = (ULONG)Q2qE5Pin22Hz; v[34] = (ULONG)Q2qE5TPin22; v[35] = (ULONG)Q2qE5Commit2N; v[36] = (ULONG)Q2qE5Commit2Hz;
+    for (i = 0; i < 3; ++i) { v[37 + i] = (ULONG)Q2qE5ExtPi[i]; v[44 + i] = (ULONG)Q2qE5IntPi[i]; }
+    for (i = 0; i < 4; ++i) v[40 + i] = (ULONG)Q2qE5ExtPh[i];
+    v[47] = (ULONG)Q2qE5FastOff;
+    v[48] = (ULONG)Q2qE6AutoHz; v[49] = (ULONG)Q2qE6Off; v[50] = (ULONG)Q2qE6Defers; v[51] = (ULONG)Q2qE6Late; v[52] = (ULONG)Q2qE6LockAdj; /* h4r6e6 */
+    v[53] = (ULONG)Q2qE7Fast; v[54] = (ULONG)Q2qE7Miss; /* h4r6e7 */
+    InitializeObjectAttributes(&attributes, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateKey(&key, KEY_SET_VALUE, &attributes, 0, NULL, REG_OPTION_VOLATILE, &disposition))) return;
+    for (i = 0; i < 55; ++i) {
+        UNICODE_STRING name;
+        RtlInitUnicodeString(&name, names[i]);
+        ZwSetValueKey(key, &name, 0, REG_DWORD, &v[i], sizeof(ULONG));
+    }
+    ZwClose(key);
+}
+
 #define Q2Q_EXT_CUR(k) ((k)->Clone ? Q2qDispScanCur : Q2qExtScanCur)     /* h4 rev 5 */
 #define Q2Q_EXT_GEN(k) ((k)->Clone ? Q2qScanDestroyGen : Q2qExtGen)
 
@@ -1806,6 +2325,7 @@ static VOID q2q_ext_link_down(Q2Q_EXT_LINK *k, ULONG reason)
     KeWaitForSingleObject(&Q2qDispScanLock, Executive, KernelMode, FALSE, NULL);
     InterlockedExchange(&Q2qExtStreaming, 0);
     InterlockedExchange(&Q2qExtMdpLive, 0);
+    while (Q2qExtRegUsers) YieldProcessor(); /* h4r6e2: the tick has left the registers */
     InterlockedExchange(&Q2qExtShown, 0);
     Q2qExtDirectAlloc = NULL;
     if (Q2qExtMdp.Running) { q2q_dpx_mdp_stop(&Q2qExtMdp); stopped = TRUE; }
@@ -1839,10 +2359,17 @@ static BOOLEAN q2q_ext_link_up(Q2Q_EXT_LINK *k, ULONG pin, ULONG lanes)
     ULONG result[2] = { 0, 0 }, step = 0, maxRate, sinkLanes, out[3];
     NTSTATUS st;
     RtlZeroMemory(k, sizeof(*k));
-    k->W = Q2qExtW; k->H = Q2qExtH;
-    if (k->W == 1920 && k->H == 1080) { k->Mode = &Q2qDpx1080; k->Khz = 148500U; }
+    k->W = Q2qExtW; k->H = Q2qExtH; k->ModeIdx = MAXULONG;
+    {   /* h4r6e2/e10: the committed table entry when it has this size */
+        Q2Q_EXT_MODE t[Q2Q_EXT_MODES_MAX];
+        ULONG n = q2q_ext_tab(t), idx = (ULONG)Q2qExtModeIdx;
+        if (idx < n && t[idx].M.Width == k->W && t[idx].M.Height == k->H) { k->ModeCopy = t[idx].M; k->Mode = &k->ModeCopy; k->Khz = t[idx].Khz; k->ModeIdx = idx; }
+    }
+    if (k->Mode) { }
+    else if (k->W == 1920 && k->H == 1080) { k->Mode = &Q2qDpx1080; k->Khz = 148500U; }
     else if (k->W == 640 && k->H == 480) { k->Mode = &Q2qDpxFailSafe; k->Khz = Q2Q_DPX_FAILSAFE_KHZ; }
     else { q2q_extc_event("h4c_link_mode_not_built_w_h", STATUS_NOT_SUPPORTED, ((ULONGLONG)k->W << 32) | k->H); RtlZeroMemory(k, sizeof(*k)); return FALSE; }
+    InterlockedExchange(&Q2qE5TLink, q2q_e5_ms()); /* h4r6e5 */
     q2q_extc_event("h4c_link_up_w_h_pin_lanes", STATUS_SUCCESS, ((ULONGLONG)k->W << 48) | ((ULONGLONG)k->H << 32) | (pin << 8) | lanes);
     if (!q2q_dpx_aux_on(&k->Aux, (BOOLEAN)(pin == 2))) { q2q_extc_event("h4c_link_aux_on_failed", STATUS_DEVICE_NOT_READY, 0); RtlZeroMemory(k, sizeof(*k)); return FALSE; }
     k->AuxOn = TRUE; k->Stage = 5;
@@ -1878,13 +2405,15 @@ static BOOLEAN q2q_ext_link_up(Q2Q_EXT_LINK *k, ULONG pin, ULONG lanes)
         goto fail;
     }
     k->Stage = 9;
+    InterlockedExchange(&Q2qE5TTrained, q2q_e5_ms()); /* h4r6e5 */
     q2q_extc_event("h4c_link_trained_rate_lanes_vp", STATUS_SUCCESS, ((ULONGLONG)k->L.RateIndex << 32) | (k->L.Lanes << 8) | (k->L.VLevel << 4) | k->L.PLevel);
     k->Streamed = TRUE;
-    if (!q2q_dpx_stream_on(&k->L, k->P0, k->Mode, k->Khz, FALSE, &step)) {
+    if (!q2q_ext_stream_on_e5(&k->L, k->P0, k->Mode, k->Khz, FALSE, &step)) { /* h4r6e5 */
         q2q_extc_event("h4c_stream_failed_step", STATUS_UNSUCCESSFUL, step);
         goto fail;
     }
     k->Stage = 10;
+    InterlockedExchange(&Q2qE5TStream, q2q_e5_ms()); /* h4r6e5 */
     q2q_extc_event("h4c_stream_on_mvid_nvid", STATUS_SUCCESS, ((ULONGLONG)Q2Q_DPX_RD(k->L.Link, Q2Q_DPX_SOFTWARE_MVID) << 32) | Q2Q_DPX_RD(k->L.Link, Q2Q_DPX_SOFTWARE_NVID));
     /* the MDP blocks: Q2qExtMdpLive is 0, so nobody else touches Q2qExtMdp while it is mapped and started */
     if (!q2q_dpx_mdp_snapshot(&Q2qExtMdp)) {
@@ -1893,7 +2422,7 @@ static BOOLEAN q2q_ext_link_up(Q2Q_EXT_LINK *k, ULONG pin, ULONG lanes)
     }
     if (!q2q_dpx_mdp_start_border(&Q2qExtMdp, k->Mode, 0x800, FALSE)) { q2q_extc_event("h4c_mdp_border_refused", STATUS_UNSUCCESSFUL, 0); goto fail; }
     k->Stage = 21;
-    q2q_dpx_sleep_us(100000);
+    q2q_dpx_sleep_us(Q2qE5FastOff ? 100000 : 34000); /* h4r6e5: two 60 Hz frames (was 100 ms) */
     out[0] = Q2Q_DPX_RD(Q2qExtMdp.Ctl2, Q2Q_DPX_CTL_FLUSH);
     out[1] = Q2Q_DPX_RD(Q2qExtMdp.Intf0, Q2Q_DPX_INTF_LINE_COUNT);
     q2q_dpx_sleep_us(3000);
@@ -1929,9 +2458,11 @@ static BOOLEAN q2q_ext_point(Q2Q_EXT_LINK *k, ULONG pa, ULONG pitch)
         InterlockedExchange(&Q2qExtShown, 1);
         InterlockedExchange(&Q2qExtStreaming, 1);
         k->Stage = 22;
+        InterlockedExchange(&Q2qE5TShown, q2q_e5_ms()); /* h4r6e5 */
         q2q_extc_event("h4c_show_dma0_pa_pitch_field", STATUS_SUCCESS, ((ULONGLONG)pa << 32) | ((pitch & 0xffffU) << 8) | (f & 0xffU));
         return TRUE;
     }
+    Q2qExtPointFrame = Q2Q_DPX_RD(Q2qExtMdp.Intf0, 0x0ACU); /* h4r6e2: INTF_FRAME_COUNT before the address is written */
     if (k->Flips != k->WantFlips) { /* h4 rev 5: the inner orientation changed (taken with the DMA0 flush below) */
         Q2Q_DPX_WR(Q2qExtMdp.Dma0, 0x38, (Q2Q_DPX_RD(Q2qExtMdp.Dma0, 0x38) & ~0x6000U) | k->WantFlips);
         k->Flips = k->WantFlips;
@@ -1942,7 +2473,79 @@ static BOOLEAN q2q_ext_point(Q2Q_EXT_LINK *k, ULONG pa, ULONG pitch)
     return TRUE;
 }
 
+/* h4r6e1 (E1): q2q_ext_thread, engine lock THEN scan lock held, `alloc` still the primary of source 2. A primary of the mode size
+ * that is not physically contiguous gets a scan pool entry at its SAME GPU address (as q2q_scan_adopt / q2q_cov_lookup: last
+ * submission retired, no user view, contents copied once, Q2qGpuBoAdoptPages remap); TRUE with its scanout address. Kind stays 0:
+ * the inner reclaim never takes the entry; it goes back to the pool when the buffer is released (q2q_scan_bo_destroy). */
+static BOOLEAN q2q_ext_adopt(Q2Q_WA_ALLOC *alloc, ULONG w, ULONG h, ULONG *pa)
+{
+    Q2Q_MSM_BO *bo;
+    Q2Q_SCAN_POOL_ENTRY *entry;
+    SIZE_T need;
+    ULONG i, address = 0;
+    LONG count = Q2qScanPoolCount, n;
+    BOOLEAN fits = FALSE;
+    NTSTATUS status;
+    *pa = 0;
+    if (!Q2qScanReady || Q2qScanAdoptBroken || !alloc || !alloc->Desc.bo || alloc->Desc.width != w || alloc->Desc.height != h ||
+            alloc->Desc.pitch < w * 4U || (alloc->Desc.pitch & 63U) || alloc->Desc.pitch > 0xffffU || (alloc->Desc.bo_offset & 63U))
+        return FALSE;
+    need = (SIZE_T)alloc->Desc.bo_offset + (SIZE_T)alloc->Desc.pitch * h;
+    bo = q2q_msm_bo(alloc->Desc.bo);
+    if (!bo || bo->Zombie || !bo->Bo || !bo->Cpu || !bo->Mdl || bo->Bytes < need) return FALSE;
+    if (q2q_scan_mdl_contiguous(bo->Mdl, need, &address)) { *pa = address + alloc->Desc.bo_offset; return TRUE; }
+    if (bo->LastFence && !q2q_msm_done(bo->LastFence)) return FALSE;    /* next present */
+    for (i = 0; i < Q2Q_MSM_SHARES; ++i)
+        if (bo->Share[i].Va) {
+            if (InterlockedIncrement(&Q2qExtAdoptEvents) <= 8) q2q_extc_event("h4e1_adopt_skipped_user_view_bo", STATUS_SHARING_VIOLATION, alloc->Desc.bo);
+            return FALSE;
+        }
+    for (n = 0; n < count; ++n)   /* only an entry no larger than the external ones: never an inner primary's */
+        if (Q2qScanPool[n].Va && !Q2qScanPool[n].Bo && bo->Bytes <= Q2qScanPool[n].Bytes &&
+                Q2qScanPool[n].Bytes <= ROUND_TO_PAGES((SIZE_T)Q2Q_EXT_POOL_WANT + (Q2Q_EXT_POOL_WANT >> 2))) fits = TRUE;
+    entry = fits ? q2q_scan_pool_reserve(bo->Bytes) : NULL;
+    if (!entry) {
+        InterlockedIncrement(&Q2qExtAdoptFails);
+        if (InterlockedIncrement(&Q2qExtAdoptEvents) <= 8)
+            q2q_extc_event("h4e1_adopt_no_entry_bo_bytes", STATUS_NO_MEMORY, ((ULONGLONG)alloc->Desc.bo << 32) | (ULONG)bo->Bytes);
+        return FALSE;
+    }
+    if (!q2q_pc_copy(entry->Va + alloc->Desc.bo_offset, alloc->Desc.pitch, (PUCHAR)bo->Cpu + alloc->Desc.bo_offset,
+            alloc->Desc.pitch, alloc->Desc.pitch, (LONG)h))
+        RtlCopyMemory(entry->Va + alloc->Desc.bo_offset, (PUCHAR)bo->Cpu + alloc->Desc.bo_offset, (SIZE_T)alloc->Desc.pitch * h);
+    status = q2q_scan_pool_commit(entry, GpuBoOwner, bo->Bo);
+    if (!NT_SUCCESS(status)) {
+        InterlockedIncrement(&Q2qExtAdoptFails);
+        if (InterlockedIncrement(&Q2qExtAdoptEvents) <= 8) q2q_extc_event("h4e1_adopt_remap_failed_bo", status, alloc->Desc.bo);
+        return FALSE;
+    }
+    entry->WitnessOld = q2q_scan_witness((PUCHAR)entry->OldCpu + alloc->Desc.bo_offset, alloc->Desc.pitch, h, w * 4U);
+    entry->WitnessNew = entry->WitnessOld;
+    entry->AdoptQpc = KeQueryPerformanceCounter(NULL).QuadPart;
+    bo->Cpu = entry->Va;
+    bo->Mdl = entry->Mdl;
+    InterlockedIncrement(&Q2qExtAdopted);
+    if (InterlockedIncrement(&Q2qExtAdoptEvents) <= 8)
+        q2q_extc_event("h4e1_adopted_bo_pa", STATUS_SUCCESS, ((ULONGLONG)alloc->Desc.bo << 32) | entry->Pa);
+    if (!q2q_scan_mdl_contiguous(bo->Mdl, need, &address)) return FALSE;
+    *pa = address + alloc->Desc.bo_offset;
+    return TRUE;
+}
+
 /* h4 rev 3: the current primary of source 2 to DMA0 (thread, link up). Engine lock then scan lock for the lookup, as the copy thread. */
+/* h4r6e7: primaries of source 2 shown directly, for the fast present path (q2q_ext_thread only) */
+#define Q2Q_E7_CACHE 4
+typedef struct _Q2Q_E7_ENTRY { Q2Q_WA_ALLOC *Alloc; LONG Gen; ULONG Bo, Pa, Pitch; } Q2Q_E7_ENTRY;
+static Q2Q_E7_ENTRY Q2qE7Cache[Q2Q_E7_CACHE];
+static ULONG Q2qE7Next;
+static VOID q2q_e7_remember(Q2Q_WA_ALLOC *alloc, LONG gen, ULONG bo, ULONG pa, ULONG pitch)
+{
+    ULONG j;
+    for (j = 0; j < Q2Q_E7_CACHE; ++j) if (Q2qE7Cache[j].Alloc == alloc) break;
+    if (j == Q2Q_E7_CACHE) { j = Q2qE7Next; Q2qE7Next = (Q2qE7Next + 1U) % Q2Q_E7_CACHE; }
+    Q2qE7Cache[j].Alloc = alloc; Q2qE7Cache[j].Gen = gen; Q2qE7Cache[j].Bo = bo; Q2qE7Cache[j].Pa = pa; Q2qE7Cache[j].Pitch = pitch;
+}
+
 static VOID q2q_ext_present(Q2Q_EXT_LINK *k)
 {
     Q2Q_WA_ALLOC *alloc;
@@ -1953,6 +2556,38 @@ static VOID q2q_ext_present(Q2Q_EXT_LINK *k)
     BOOLEAN direct = FALSE, known = FALSE, copy = FALSE, done = TRUE, shown = FALSE;
     LONG seq = Q2qExtScanSeq, gen;
     if (!k->Force && seq == Q2qExtScanDone) return;
+    if (!k->Force && !(Q2qE6Off & 4) && !Q2qExtClone) { /* h4r6e7: fast path, scan lock only (+ the primary's own fence) */
+        ULONG j, fpa = 0, fpitch = 0, ffence = 0;
+        LONG fgen = 0;
+        Q2Q_WA_ALLOC *fa;
+        BOOLEAN hit = FALSE, ok = FALSE;
+        KeWaitForSingleObject(&Q2qDispScanLock, Executive, KernelMode, FALSE, NULL);
+        fa = Q2qExtVisible ? Q2qExtScanCur : NULL;
+        if (fa && Q2qExtMdpLive && fa->Desc.width == k->W && fa->Desc.height == k->H)
+            for (j = 0; j < Q2Q_E7_CACHE; ++j)
+                if (Q2qE7Cache[j].Alloc == fa && Q2qE7Cache[j].Gen == Q2qExtGen && Q2qE7Cache[j].Bo == fa->Desc.bo && Q2qE7Cache[j].Pitch == fa->Desc.pitch) {
+                    Q2Q_MSM_BO *fb = q2q_msm_bo(fa->Desc.bo);
+                    if (fb && !fb->Zombie) { hit = TRUE; fpa = Q2qE7Cache[j].Pa; fpitch = Q2qE7Cache[j].Pitch; fgen = Q2qE7Cache[j].Gen; ffence = fb->LastFence; }
+                    break;
+                }
+        KeReleaseMutex(&Q2qDispScanLock, FALSE);
+        if (hit) {
+            if (ffence && !q2q_msm_done(ffence)) (void)q2q_msm_wait_seqno(ffence, q2q_msm_after_ms(100));
+            KeWaitForSingleObject(&Q2qDispScanLock, Executive, KernelMode, FALSE, NULL);
+            if (Q2qExtScanCur == fa && Q2qExtVisible && Q2qExtGen == fgen && Q2qExtMdpLive && q2q_scan_witness_check(fa) && q2q_ext_point(k, fpa, fpitch)) {
+                Q2qExtDirectAlloc = fa;
+                ok = TRUE;
+            }
+            KeReleaseMutex(&Q2qDispScanLock, FALSE);
+            if (ok) {
+                InterlockedIncrement(&Q2qE7Fast);
+                InterlockedIncrement(&Q2qExtPresentsDirect);
+                InterlockedExchange(&Q2qExtScanDone, seq);
+                return;
+            }
+            InterlockedIncrement(&Q2qE7Miss);
+        }
+    }
     k->Force = FALSE;
     row = k->W * 4U;
     KeWaitForSingleObject(&Q2qEngineLock, Executive, KernelMode, FALSE, NULL);
@@ -1987,12 +2622,24 @@ static VOID q2q_ext_present(Q2Q_EXT_LINK *k)
     }
     if (known) { if (fence) (void)q2q_msm_wait_seqno(fence, q2q_msm_after_ms(100)); }
     else q2q_msm_wait_idle();
+    if (!direct && known && !k->Clone && !Q2qExtAdoptOff) { /* h4r6e1 (E1): adoption, engine lock then scan lock as the copy thread */
+        KeWaitForSingleObject(&Q2qEngineLock, Executive, KernelMode, FALSE, NULL);
+        KeWaitForSingleObject(&Q2qDispScanLock, Executive, KernelMode, FALSE, NULL);
+        if (Q2Q_EXT_CUR(k) == alloc && Q2Q_EXT_GEN(k) == gen) direct = q2q_ext_adopt(alloc, k->W, k->H, &pa);
+        KeReleaseMutex(&Q2qDispScanLock, FALSE);
+        KeReleaseMutex(&Q2qEngineLock, FALSE);
+    }
     if (direct) {
         KeWaitForSingleObject(&Q2qDispScanLock, Executive, KernelMode, FALSE, NULL);
-        if (Q2Q_EXT_CUR(k) == alloc && Q2Q_EXT_GEN(k) == gen && Q2qExtMdpLive && q2q_ext_point(k, pa, pitch)) { Q2qExtDirectAlloc = alloc; shown = TRUE; }
+        if (!q2q_scan_witness_check(alloc)) direct = FALSE; /* h4r6e1: adoption known broken: this present is copied below */
+        else if (Q2Q_EXT_CUR(k) == alloc && Q2Q_EXT_GEN(k) == gen && Q2qExtMdpLive && q2q_ext_point(k, pa, pitch)) {
+            Q2qExtDirectAlloc = alloc; shown = TRUE;
+            if (!k->Clone) q2q_e7_remember(alloc, gen, abo, pa, pitch); /* h4r6e7 */
+        }
         KeReleaseMutex(&Q2qDispScanLock, FALSE);
         if (shown && InterlockedIncrement(&Q2qExtPresentsDirect) <= 4) q2q_extc_event("h4c_present_direct_pa_pitch", STATUS_SUCCESS, ((ULONGLONG)pa << 32) | pitch);
-    } else if (Q2qExtStage[k->Next]) {
+    }
+    if (!direct && Q2qExtStage[k->Next]) { /* h4r6e1: also after a refused adoption */
         dst = Q2qExtStage[k->Next];
         for (y = 0; done && y < k->H; ) {                  /* bands of 120 rows: the scan lock is never held for a whole frame */
             y1 = y + 120U < k->H ? y + 120U : k->H;
@@ -2012,7 +2659,7 @@ static VOID q2q_ext_present(Q2Q_EXT_LINK *k)
                 if (Q2qExtStage[1]) k->Next ^= 1U;
             }
         }
-    } else if (InterlockedIncrement(&Q2qExtPresentsSkipped) <= 4) q2q_extc_event("h4c_present_no_stage_not_contiguous", STATUS_NO_MEMORY, abo);
+    } else if (!direct && InterlockedIncrement(&Q2qExtPresentsSkipped) <= 4) q2q_extc_event("h4c_present_no_stage_not_contiguous", STATUS_NO_MEMORY, abo);
     InterlockedExchange(&Q2qExtScanDone, seq);
 }
 
@@ -2022,17 +2669,28 @@ static VOID q2q_ext_thread(PVOID context)
     Q2Q_DPX_CLK_STATE clk;
     Q2Q_DPX_AUX_CTX aux;
     Q2Q_EXT_LINK *k = &Q2qExtLk;
-    UCHAR dpcd[16], edid[128], sum;
-    ULONG values[4] = { 0, 0, 0, 0 }, waited, tries = 0, connects = 0, st8, hpd, pin = 0, ap, lanes = 0, i, upS;
+    UCHAR dpcd[16], edid[128], sum, edid1[128]; /* h4r6e3: + block 1 */
+    UCHAR dfp[16], br[16]; /* h4r6e4: DPCD 0x80 / 0x500 */
+    BOOLEAN have1 = FALSE;
+    ULONG values[4] = { 0, 0, 0, 0 }, waited, tries = 0, connects = 0, st8 = 0, hpd, pin = 0, ap, lanes = 0, i, upS;
     ULONG linkFails = 0, bad = 0, polls = 0, relinks = 0, statusRows = 0, rotFlips = 0; /* h4 rev 5: rotFlips */
     BOOLEAN auxClk = FALSE, up = FALSE, last = FALSE, first = TRUE, gaveUp = FALSE, want;
-    LONG64 hpdAt = 0, now, nextPoll = 0, linkRetryAt = 0, lastCommit = 0;
+    LONG64 hpdAt = 0, now, nextPoll = 0, linkRetryAt = 0, lastCommit = 0, e5Pub = 0; /* h4r6e5: e5Pub */
     LARGE_INTEGER timeout;
     NTSTATUS st;
     UNREFERENCED_PARAMETER(context);
     RtlZeroMemory(k, sizeof(*k));
     q2q_dpx_sleep_us(15000000);                         /* after the display start has settled */
     q2q_ext_event("h4_ext_thread_start", STATUS_SUCCESS, (ULONG)Q2qExtOn);
+    InterlockedExchange(&Q2qExtAdoptOff, q2q_dpx_param(L"Q2qExtAdoptOff") == 1 ? 1 : 0); /* h4r6e1: opt-out (1 = copy every frame) */
+    InterlockedExchange(&Q2qExtHwOff, q2q_dpx_param(L"Q2qExtHwOff") == 1 ? 1 : 0); /* h4r6e2: 1 = software vsync */
+    InterlockedExchange(&Q2qExtEdidModesOff, q2q_dpx_param(L"Q2qExtEdidModesOff") == 1 ? 1 : 0); /* h4r6e2: 1 = the h4 modes */
+    InterlockedExchange(&Q2qExtRangeOff, q2q_dpx_param(L"Q2qExtRangeOff") == 1 ? 1 : 0); /* h4r6e3: 1 = ignore the EDID range limits */
+    InterlockedExchange(&Q2qExtSynthOff, q2q_dpx_param(L"Q2qExtSynthOff") == 1 ? 1 : 0); /* h4r6e3: 1 = no added 1080p120 */
+    InterlockedExchange(&Q2qE5FastOff, q2q_dpx_param(L"Q2qExtFastOff") == 1 ? 1 : 0); /* h4r6e5: 1 = the h4r6e4 hot-plug timings */
+    InterlockedExchange(&Q2qE6Off, (LONG)(q2q_dpx_param(L"Q2qExtSyncOff") & 31U)); /* h4r6e8: bit 4 identity scaling only on target 2 */ /* h4r6e6: bit 0 no vsync lock, bit 1 no latch hold; h4r6e7: bit 2 no fast path, bit 3 priority 15 */
+    KeSetPriorityThread(KeGetCurrentThread(), (Q2qE6Off & 8) ? 15 : 20); /* h4r6e2 (E3); h4r6e7: 20 */
+    q2q_extc_event("h4e1_adopt_off_pool_count", STATUS_SUCCESS, ((ULONGLONG)(ULONG)Q2qExtAdoptOff << 32) | (ULONG)Q2qScanPoolCount);
     RtlZeroMemory(&aux, sizeof(aux));
     RtlZeroMemory(&clk, sizeof(clk));
     if (!q2q_dpx_clk_snapshot(&clk)) { q2q_ext_event("h4_ext_clk_gate_failed", STATUS_UNSUCCESSFUL, ((ULONGLONG)clk.Stage << 32) | clk.GccDispAhb); goto done; }
@@ -2045,7 +2703,8 @@ static VOID q2q_ext_thread(PVOID context)
     while (Q2qDispOn) {
         now = (LONG64)KeQueryInterruptTime();
         if (now >= nextPoll) {
-            nextPoll = now + 2500000LL;                 /* 250 ms */
+            nextPoll = now + ((!Q2qE5FastOff && !k->Up && !gaveUp && ((st8 >= 2 && st8 < 8) || (st8 == 8 && now - hpdAt < 100000000LL))) ?
+                500000LL : 2500000LL);                  /* 250 ms; h4r6e5: 50 ms while the alt mode / link comes up */
             ++polls;
             st8 = q2q_dpx_param_at(Q2Q_LIVE_KEY, L"AltState");
             hpd = q2q_dpx_param_at(Q2Q_LIVE_KEY, L"AltHpd");
@@ -2061,6 +2720,8 @@ static VOID q2q_ext_thread(PVOID context)
                 q2q_dpx_out(L"ExtHpd", REG_DWORD, &i, sizeof(i));
                 q2q_dpx_out(L"ExtHpdUp", REG_DWORD, &upS, sizeof(upS));
                 last = up; first = FALSE; tries = 0; hpdAt = now;
+                if (up) { InterlockedExchange(&Q2qE5THpd, q2q_e5_ms()); InterlockedExchange(&Q2qE5TEdid, 0); InterlockedExchange(&Q2qE5TLink, 0); /* h4r6e5 */
+                    InterlockedExchange(&Q2qE5TTrained, 0); InterlockedExchange(&Q2qE5TStream, 0); InterlockedExchange(&Q2qE5TShown, 0); InterlockedExchange(&Q2qE5TFlip, 0); }
                 if (!up) gaveUp = FALSE;                  /* h4 rev 2: a re-plug may connect again */
                 linkFails = 0;                            /* h4 rev 3: a re-plug may train again */
             }
@@ -2078,7 +2739,8 @@ static VOID q2q_ext_thread(PVOID context)
             want = (BOOLEAN)(up && !gaveUp && !Q2qHpdOff[2] && Q2qExtEdidOk && (Q2qExtPath || Q2qExtClone)); /* h4 rev 5: or the clone */
             rotFlips = (Q2qExtClone && q2q_dpx_in(L"DpxRot") == 2) ? 0x6000U : 0U; /* h4 rev 5: 180 degrees inner = DMA0 FLIP_LR | FLIP_UD */
             if (k->Up && k->WantFlips != rotFlips) { k->WantFlips = rotFlips; k->Force = TRUE; }
-            if (k->Up && (!want || k->W != Q2qExtW || k->H != Q2qExtH)) q2q_ext_link_down(k, !want ? (up ? 2U : 3U) : 4U);
+            if (k->Up && (!want || k->W != Q2qExtW || k->H != Q2qExtH || k->Khz != q2q_ext_want_khz(k->W, k->H, k->Khz) || (!Q2qExtClone && k->ModeIdx != MAXULONG && k->ModeIdx != (ULONG)Q2qExtModeIdx))) q2q_ext_link_down(k, !want ? (up ? 2U : 3U) : 4U); /* h4r6e2/e10: + ModeIdx */
+            if (now - e5Pub >= 10000000LL) { e5Pub = now; q2q_ext_live_publish(k); } /* h4r6e2; h4r6e5: once a second by time */
             if (polls % 40 == 0) q2q_ext_clone_summary(); /* h4 rev 4 */
             if (k->Up && polls % 40 == 0) {               /* every 10 s: the sink's own lane status, and the present counters */
                 BOOLEAN ok = q2q_dpx_status(&k->L);
@@ -2087,6 +2749,7 @@ static VOID q2q_ext_thread(PVOID context)
                 if (statusRows++ < 48 || !ok)
                     q2q_extc_event("h4c_up_sink_status_staged_direct", ok ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL,
                         ((ULONGLONG)(*(ULONG UNALIGNED *)k->L.Status) << 32) | (((ULONG)Q2qExtPresentsStaged & 0xffffU) << 16) | ((ULONG)Q2qExtPresentsDirect & 0xffffU));
+                if (statusRows <= 48) q2q_extc_event("h4e1_adopted_fails", STATUS_SUCCESS, ((ULONGLONG)(ULONG)Q2qExtAdopted << 32) | (ULONG)Q2qExtAdoptFails); /* h4r6e1 */
                 if (bad >= 3 && relinks < 3) {
                     ++relinks;
                     q2q_ext_link_down(k, 5);
@@ -2099,21 +2762,35 @@ static VOID q2q_ext_thread(PVOID context)
                 if (q2q_dpx_aux_on(&aux, (BOOLEAN)(pin == 2))) {
                     st = q2q_dpx_read_dpcd_caps(&aux, dpcd);
                     if (NT_SUCCESS(st)) st = q2q_dpx_read_edid_block0(&aux, edid);
+                    have1 = (BOOLEAN)(NT_SUCCESS(st) && edid[126] && NT_SUCCESS(q2q_ext_read_edid_block1(&aux, edid1))); /* h4r6e3 */
+                    RtlZeroMemory(dfp, sizeof(dfp)); RtlZeroMemory(br, sizeof(br)); /* h4r6e4 */
+                    if (NT_SUCCESS(st)) { (VOID)q2q_dpx_aux_xfer(&aux, TRUE, TRUE, 0x80, dfp, 16); (VOID)q2q_dpx_aux_xfer(&aux, TRUE, TRUE, 0x500, br, 12); }
                     q2q_dpx_aux_off(&aux);
                 } else st = STATUS_DEVICE_NOT_READY;
                 q2q_ext_event("h4_ext_edid_try_isr", st, ((ULONGLONG)tries << 32) | aux.LastIsr);
                 if (NT_SUCCESS(st)) {
                     q2q_ext_event("h4_ext_dpcd_caps", STATUS_SUCCESS, *(ULONGLONG UNALIGNED *)dpcd);
                     q2q_ext_event("h4_ext_edid_id_ext", STATUS_SUCCESS, ((ULONGLONG)edid[8] << 40) | ((ULONGLONG)edid[9] << 32) | ((ULONG)edid[10] << 16) | ((ULONG)edid[11] << 8) | edid[126]);
-                    edid[126] = 0;                        /* block 0 only is served */
+                    edid[126] = have1 ? 1 : 0;            /* h4r6e3: block 0 + the first extension when it was read */
                     for (sum = 0, i = 0; i < 127; ++i) sum = (UCHAR)(sum + edid[i]);
                     edid[127] = (UCHAR)(0x100U - sum);
                     RtlCopyMemory(Q2qExtEdid, edid, sizeof(edid));
+                    if (have1) RtlCopyMemory(Q2qExtEdid + 128, edid1, sizeof(edid1));
+                    Q2qExtEdidLen = have1 ? 256U : 128U;
+                    q2q_ext_event("h4e3_edid_block1_tag_rev_dtd", have1 ? STATUS_SUCCESS : STATUS_NOT_FOUND, have1 ? (((ULONG)edid1[0] << 16) | ((ULONG)edid1[1] << 8) | edid1[2]) : 0U);
+                    q2q_ext_modes_from_edid(edid, have1 ? edid1 : NULL, dpcd, lanes ? lanes : 2U); /* h4r6e3 */
+                    q2q_ext_event("h4e4_dfp_caps_0_7", STATUS_SUCCESS, *(ULONGLONG UNALIGNED *)dfp); /* h4r6e4 */
+                    q2q_ext_event("h4e4_dfp_caps_8_15", STATUS_SUCCESS, *(ULONGLONG UNALIGNED *)(dfp + 8));
+                    q2q_ext_event("h4e4_branch_oui_id_0_7", STATUS_SUCCESS, *(ULONGLONG UNALIGNED *)br);
+                    q2q_ext_event("h4e4_branch_8_11", STATUS_SUCCESS, *(ULONG UNALIGNED *)(br + 8));
+                    q2q_dpx_out(L"ExtDfpCaps", REG_BINARY, dfp, 16);
+                    q2q_dpx_out(L"ExtBranch", REG_BINARY, br, 12);
                     q2q_dpx_out(L"ExtEdid", REG_BINARY, edid, sizeof(edid));
                     KeMemoryBarrier();
                     InterlockedExchange(&Q2qExtEdidOk, 1);
                     ++connects;
                     q2q_dpx_out(L"ExtConnects", REG_DWORD, &connects, sizeof(connects));
+                    InterlockedExchange(&Q2qE5TEdid, q2q_e5_ms()); /* h4r6e5 */
                     q2q_hpd_indicate(2, TRUE);
                 }
             }
@@ -2158,6 +2835,7 @@ static VOID q2q_ext_start(VOID)
         Q2qExtStage[i] = (PUCHAR)q2q_scan_contig_alloc(Q2Q_EXT_STAGE_BYTES, &Q2qExtStagePa[i]);
         if (Q2qExtStage[i]) RtlZeroMemory(Q2qExtStage[i], Q2Q_EXT_STAGE_BYTES);
     }
+    q2q_scan_pool_add(Q2Q_EXT_POOL_WANT, 3); /* h4r6e1: three scan pool entries for source-2 primaries (adoption) */
     q2q_extc_event("h4c_stage_pa0_pa1", Q2qExtStage[0] ? STATUS_SUCCESS : STATUS_NO_MEMORY, ((ULONGLONG)Q2qExtStagePa[0] << 32) | Q2qExtStagePa[1]);
     InterlockedExchange(&Q2qExtKickReady, 1);
     InitializeObjectAttributes(&attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
@@ -2209,6 +2887,9 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
     SIZE_T paths = 0;
     NTSTATUS status;
     UNREFERENCED_PARAMETER(adapter);
+    if (Q2qExtOn && InterlockedIncrement(&Q2qExtCommitIn) <= 200) /* h4r6e4: every entry, before any early return */
+        q2q_wddm_event("h4e4_commit_in_source_flags_primary", STATUS_SUCCESS, ((ULONGLONG)(arguments->AffectedVidPnSourceId & 0xffU) << 40) |
+            ((ULONGLONG)(arguments->hPrimaryAllocation ? 1U : 0U) << 32) | (ULONG)arguments->Flags.PathPowerTransition | ((ULONG)arguments->Flags.PathPoweredOff << 1));
     if (arguments->Flags.PathPowerTransition) { /* wddm132: monitor power off/on of a path */
         q2q_path_power(arguments->AffectedVidPnSourceId, arguments->Flags.PathPoweredOff ? TRUE : FALSE);
         if (arguments->Flags.PathPoweredOff) return STATUS_SUCCESS;
@@ -2267,7 +2948,7 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
             q2q_ext_pinned(vidpn, arguments->hFunctionalVidPn, TRUE, 0, &cw, &ch);
             sized = (BOOLEAN)(cw == (ULONG)pinned->Format.Graphics.PrimSurfSize.cx && ch == (ULONG)pinned->Format.Graphics.PrimSurfSize.cy &&
                 ((cw == 1920 && ch == 1080) || (cw == 640 && ch == 480)));
-            if (sized) { Q2qExtW = cw; Q2qExtH = ch; }
+            if (sized) { Q2qExtW = cw; Q2qExtH = ch; q2q_ext_commit_mode(vidpn, arguments->hFunctionalVidPn, cw, ch); } /* h4r6e2 */
         }
         if ((LONG)(clone && sized) != Q2qExtClone) {
             InterlockedExchange(&Q2qExtClone, (clone && sized) ? 1 : 0);
@@ -2284,6 +2965,7 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
             if (pinned) {
                 Q2qExtW = (ULONG)pinned->Format.Graphics.PrimSurfSize.cx;
                 Q2qExtH = (ULONG)pinned->Format.Graphics.PrimSurfSize.cy;
+                q2q_ext_commit_mode(vidpn, arguments->hFunctionalVidPn, Q2qExtW, Q2qExtH); /* h4r6e2 */
                 if (arguments->hPrimaryAllocation) { /* h4 rev 3: a new generation and a present for q2q_ext_thread */
                     Q2qExtScanCur = (Q2Q_WA_ALLOC *)arguments->hPrimaryAllocation;
                     InterlockedIncrement(&Q2qExtGen);
@@ -2357,6 +3039,23 @@ static NTSTATUS APIENTRY q2q_disp_commit_vidpn(IN_CONST_HANDLE adapter, IN_CONST
 }
 
 /* May run at device interrupt level: plain stores only; the timer does the rest. */
+/* h4r6e5: present cadence of a source: the interval since its previous flip in vsync periods (1, 2, >= 3; only below 100 ms, i.e.
+ * while something moves) and, when ph is given, the flip's phase in the frame (quarters after the last frame start). Any IRQL. */
+static VOID q2q_e5_cadence(volatile LONG *pi, volatile LONG64 *last, LONG64 period, LONG64 now, volatile LONG *ph, LONG64 vs)
+{
+    LONG64 d = now - *last;
+    *last = now;
+    if (period <= 0) return;
+    if (d > 0 && d < 1000000LL) {
+        LONG64 k = (d + period / 2) / period;
+        InterlockedIncrement(&pi[k <= 1 ? 0 : k == 2 ? 1 : 2]);
+    }
+    if (ph && vs > 0 && now >= vs) {
+        LONG64 q = ((now - vs) % period) * 4 / period;
+        InterlockedIncrement(&ph[q < 0 ? 0 : q > 3 ? 3 : q]);
+    }
+}
+
 static NTSTATUS APIENTRY q2q_disp_set_source_address(IN_CONST_HANDLE adapter,
     IN_CONST_PDXGKARG_SETVIDPNSOURCEADDRESS arguments)
 {
@@ -2364,6 +3063,8 @@ static NTSTATUS APIENTRY q2q_disp_set_source_address(IN_CONST_HANDLE adapter,
     if (arguments->VidPnSourceId == 2 && Q2qExtOn) { /* h4: recorded, completed at the source 2 vsync tick */
         Q2qExtScanCur = (Q2Q_WA_ALLOC *)arguments->hAllocation;
         Q2qExtScanPa = arguments->PrimaryAddress;
+        Q2qExtFlipAt = (LONG64)KeQueryInterruptTime(); /* h4r6e2: flip latency */
+        q2q_e5_cadence(Q2qE5ExtPi, &Q2qE5ExtLastFlip, Q2Q_EXT_PERIOD, Q2qExtFlipAt, Q2qE5ExtPh, Q2qExtLastVsync); /* h4r6e5 */
         InterlockedIncrement(&Q2qExtScanSeq); /* h4 rev 3: q2q_ext_thread points DMA0 at it (the tick kicks it) */
         InterlockedExchange(&Q2qExtFlipPending, 1);
         if (InterlockedIncrement(&Q2qExtFlips) <= 6)
@@ -2387,6 +3088,7 @@ static NTSTATUS APIENTRY q2q_disp_set_source_address(IN_CONST_HANDLE adapter,
     if (Q2qExtClone) InterlockedIncrement(&Q2qExtScanSeq); /* h4 rev 5: q2q_ext_thread shows it on the external too */
     InterlockedExchange(&Q2qDispFlipPending, 1);
     InterlockedIncrement(&Q2qDispFlips);
+    q2q_e5_cadence(Q2qE5IntPi, &Q2qE5IntLastFlip, Q2Q_DISP_PERIOD, (LONG64)KeQueryInterruptTime(), NULL, 0); /* h4r6e5 */
     q2q_disp_event(10, "wddm16_set_vidpn_source_address", STATUS_SUCCESS,
         ((ULONGLONG)arguments->Flags.Value << 48) | ((ULONGLONG)(arguments->PrimarySegment & 0xff) << 40) |
         ((ULONGLONG)arguments->PrimaryAddress.QuadPart & 0xffffffffffULL));
@@ -2444,14 +3146,41 @@ static NTSTATUS APIENTRY q2q_disp_is_supported_vidpn(IN_CONST_HANDLE adapter, IN
     }
     if (has02 && !has00) supported = FALSE; /* h4 rev 5: 0->2 only next to 0->0 */
     arguments->IsVidPnSupported = supported;
+    if (Q2qExtOn && vidpn && arguments->hDesiredVidPn && (plist & 0xffffffffffffffULL)) { /* h4r6e4; h4r6e5: no cap here, see below */
+        ULONG b, has22 = 0, vn = 0, vd = 0, sw = 0, sh = 0;
+        for (b = 0; b < (npaths < 7 ? npaths : 7); ++b) if (((plist >> (8 * b)) & 0xffU) == 0x22U) has22 = 1;
+        if (has22) {
+            D3DKMDT_HVIDPNTARGETMODESET ts = 0; const DXGK_VIDPNTARGETMODESET_INTERFACE *ti = NULL; const D3DKMDT_VIDPN_TARGET_MODE *tm = NULL;
+            D3DKMDT_HVIDPNSOURCEMODESET ss = 0; const DXGK_VIDPNSOURCEMODESET_INTERFACE *si = NULL; const D3DKMDT_VIDPN_SOURCE_MODE *sm = NULL;
+            if (NT_SUCCESS(vidpn->pfnAcquireTargetModeSet(arguments->hDesiredVidPn, 2, &ts, &ti))) {
+                if (NT_SUCCESS(ti->pfnAcquirePinnedModeInfo(ts, &tm)) && tm) { vn = tm->VideoSignalInfo.VSyncFreq.Numerator; vd = tm->VideoSignalInfo.VSyncFreq.Denominator; ti->pfnReleaseModeInfo(ts, tm); }
+                vidpn->pfnReleaseTargetModeSet(arguments->hDesiredVidPn, ts);
+            }
+            if (NT_SUCCESS(vidpn->pfnAcquireSourceModeSet(arguments->hDesiredVidPn, 2, &ss, &si))) {
+                if (NT_SUCCESS(si->pfnAcquirePinnedModeInfo(ss, &sm)) && sm) { sw = (ULONG)sm->Format.Graphics.PrimSurfSize.cx; sh = (ULONG)sm->Format.Graphics.PrimSurfSize.cy; si->pfnReleaseModeInfo(ss, sm); }
+                vidpn->pfnReleaseSourceModeSet(arguments->hDesiredVidPn, ss);
+            }
+            {   /* h4r6e5: every call with 2 -> 2 counted and published; a row per change of value (2000 per plug) */
+                ULONGLONG row = ((ULONGLONG)(vn & 0xffffffU) << 40) | ((ULONGLONG)(vd & 0xffffU) << 24) | ((ULONGLONG)(sw & 0xfffU) << 12) | (sh & 0xfffU);
+                InterlockedIncrement(&Q2qE5Sup22N);
+                if (!supported) InterlockedIncrement(&Q2qE5Sup22Ref);
+                InterlockedExchange(&Q2qE5Sup22Hz, vd ? (LONG)(((ULONGLONG)vn * 100ULL + vd / 2) / vd) : 0);
+                InterlockedExchange(&Q2qE5TSup22, q2q_e5_ms());
+                if ((row | (supported ? 0ULL : (1ULL << 63))) != Q2qE5LastSup && InterlockedIncrement(&Q2qE5SupRows) <= 2000) {
+                    Q2qE5LastSup = row | (supported ? 0ULL : (1ULL << 63));
+                    q2q_wddm_event("h4e4_issupported22_ok_vnum_vden_w_h", supported ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED, row);
+                }
+            }
+        }
+    }
     if (Q2qExtOn) { /* h4 rev 3: every refusal, and every new accepted path list (count in bits 63:56) */
         ULONGLONG v = ((ULONGLONG)(npaths & 0xffU) << 56) | (plist & 0xffffffffffffffULL);
         ULONG b0 = (ULONG)(plist & 0xffU), b1 = (ULONG)((plist >> 8) & 0xffU), lo = b0 < b1 ? b0 : b1, hi = b0 < b1 ? b1 : b0;
         if (!supported && npaths == 2 && lo == 0x00 && hi == 0x01) InterlockedIncrement(&Q2qExtClone01); /* h4 rev 4: clone {0->0, 0->1} */
         else if (!supported && npaths == 2 && lo == 0x00 && hi == 0x21) InterlockedIncrement(&Q2qExtClone21); /* clone {0->0, 2->1} */
         else if (!supported) {
-            if (InterlockedIncrement(&Q2qExtRefSup) <= 64) q2q_wddm_event("h4_ext_issupported_refused_n_paths", STATUS_NOT_SUPPORTED, v);
-        } else if (v != Q2qExtLastSupOk && InterlockedIncrement(&Q2qExtOkSup) <= 64) {
+            if (InterlockedIncrement(&Q2qExtRefSup) <= 400 /* h4r6e5: 64 -> 400 */) q2q_wddm_event("h4_ext_issupported_refused_n_paths", STATUS_NOT_SUPPORTED, v);
+        } else if (v != Q2qExtLastSupOk && InterlockedIncrement(&Q2qExtOkSup) <= 400 /* h4r6e5: 64 -> 400 */) {
             Q2qExtLastSupOk = v;
             q2q_wddm_event("h4_ext_issupported_ok_n_paths", STATUS_SUCCESS, v);
         }

@@ -1,0 +1,45 @@
+## @file
+#  q2q boot manager entry "Reboot to recovery (TWRP)": EDKII_PLATFORM_BOOT_MANAGER_PROTOCOL that adds one APP-category boot
+#  option pointing to Q2qRebootRecoveryApp in the same FV. Writes nothing itself. 2026-12-15 (bootrdy).
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = Q2qRebootRecoveryDxe
+  FILE_GUID      = 79e92adf-79f7-41a2-ad14-1d5b595449b3
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = Q2qRebootRecoveryDxeEntry
+
+[Sources]
+  Q2qRebootRecoveryDxe.c
+  Q2qOnceSnap.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  PrintLib
+  DevicePathLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+
+[Protocols]
+  gEfiLoadedImageProtocolGuid
+  gEfiDevicePathProtocolGuid
+  gEdkiiPlatformBootManagerProtocolGuid
+  gEfiBlockIoProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+
+[Guids]
+  gEfiGlobalVariableGuid
+  gEfiFileInfoGuid
+
+[Depex]
+  gEfiVariableArchProtocolGuid AND gEfiVariableWriteArchProtocolGuid

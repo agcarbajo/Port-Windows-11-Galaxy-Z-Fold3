@@ -89,3 +89,5 @@ carries the build date. `Q2QTZ` (2026-12-06) is newer than the published release
 
 Bluetooth also needs a PEP with corrected clock data for the UART (`gcc_qupv3_wrap2_s4_clk`): with the BSP PEP,
 opening the UART bug-checks (0x14E).
+
+Since 2026-12-15 the daily image (`rr4`, `3d34f21b`) also includes `drivers/Q2qRebootRecovery` (`Q2qRebootRecoveryDxe` and `Q2qRebootRecoveryApp`), which registers a `Reboot to recovery (TWRP)` entry in the firmware boot menu (via the `misc` BCB) and restores any `\q2q\*.once` markers consumed during `ReadyToBoot` before resetting into recovery.

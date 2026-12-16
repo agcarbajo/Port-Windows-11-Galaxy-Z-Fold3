@@ -1,4 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * h4r6e10 (2026-12-16): the h4r6e8 source with the display include q2q_wddm_disp_w34_reclaim_h4r6e10.inc (scripts/derive/make_wddm136port_h4r6e10.py).
+ * h4r6e8 (2026-12-15): the h4r6e7 source with the display include q2q_wddm_disp_w34_reclaim_h4r6e8.inc (scripts/derive/make_wddm136port_h4r6e8.py).
+ * h4r6e7 (2026-12-15): the h4r6e6 source with the display include q2q_wddm_disp_w34_reclaim_h4r6e7.inc (scripts/derive/make_wddm136port_h4r6e7.py).
+ * h4r6e6 (2026-12-15): the h4r6e5 source with the display include q2q_wddm_disp_w34_reclaim_h4r6e6.inc (scripts/derive/make_wddm136port_h4r6e6.py).
+ * h4r6e5 (2026-12-15): the h4r6e4 source with the display include q2q_wddm_disp_w34_reclaim_h4r6e5.inc (scripts/derive/make_wddm136port_h4r6e5.py).
+ * wddm136port_h4r6e4 (2026-12-15): h4r6e3 with the display include of scripts/derive/make_wddm136port_h4r6e4.py.
+ * wddm136port_h4r6e3 (2026-12-15): h4r6e2 with the display include of scripts/derive/make_wddm136port_h4r6e3.py.
+ * wddm136port_h4r6e2 (2026-12-15 night): h4r6e1 with the display / allocation includes of scripts/derive/make_wddm136port_h4r6e2.py.
+ * wddm136port_h4r6e1 (2026-12-15): h4r6cv2 with the display / scan pool includes of scripts/derive/make_wddm136port_h4r6e1.py (E1).
  * wddm136port_h4r6cv2 (2026-12-06): h4r6cv with the brightness include of scripts/derive/make_wddm136port_h4r6cv2.py.
  * wddm136port_h4r6cv (2026-12-06): h4r6it2 with the governor / display includes of scripts/derive/make_wddm136port_h4r6cv.py.
  * The blitts64 stream (original PIL load then auth-and-reset, ME_INIT, CP_SET_SECURE_MODE 0,
@@ -186,7 +195,7 @@ static PUCHAR RunGfx;
 #include "q2q_wddm_dsi_probe.inc"
 #include "q2q_wddm_cover_probe.inc"
 #include "q2q_wddm_sspp_probe3.inc"
-#include "q2q_wddm_scan_adopt2_reclaim.inc"
+#include "q2q_wddm_scan_adopt2_reclaim_e1.inc"
 #include "q2q_wddm_scan_mdp.inc"
 #include "q2q_wddm_scan_mdp_cover.inc"
 #include "q2q_wddm_dcvs11_covbr_ab_cv.inc"
@@ -196,6 +205,6 @@ static PUCHAR RunGfx;
 #include "q2q_wddm_brightness3_covbr_own.inc"
 #define Q2Q_DISP_REFRESH 120
 #include "q2q_wddm_msm_umd.inc"
-#include "q2q_wddm_alloc_w15_h4.inc"
+#include "q2q_wddm_alloc_w15_h4e2.inc"
 #include "q2q_wddm_dp_trial9_dpx.inc"
-#include "q2q_wddm_disp_w34_reclaim_h4r6cv.inc"
+#include "q2q_wddm_disp_w34_reclaim_h4r6e10.inc"

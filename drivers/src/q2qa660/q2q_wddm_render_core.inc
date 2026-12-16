@@ -15,7 +15,7 @@
  * them to the journal.
  */
 #define Q2Q_WDDM_TAG 'w66Q'
-#define Q2Q_WDDM_EVENTS 3072
+#define Q2Q_WDDM_EVENTS 12288
 #define Q2Q_WDDM_FIRST 12
 /* Provisional GPU address range of the aperture segment. Nothing is mapped into it in this
  * step; the range must be reconciled with the CB0 IOVA allocator before the first

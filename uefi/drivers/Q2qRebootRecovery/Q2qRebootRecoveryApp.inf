@@ -1,0 +1,38 @@
+## @file
+#  q2q "Reboot to recovery (TWRP)": misc BCB "boot-recovery" (block 0 of GPT entry 10, only when it is all zero) + cold reset.
+#  2026-12-15 (bootrdy). Same route as scripts/q2q_misc_chainload.c.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = Q2qRebootRecoveryApp
+  FILE_GUID      = c3a87ba1-429e-41db-b66d-c64c25ff8a81
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = Q2qRebootRecoveryAppEntry
+
+[Sources]
+  Q2qRebootRecoveryApp.c
+  Q2qOnceSnap.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  PrintLib
+  DevicePathLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiDevicePathProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+
+[Guids]
+  gEfiFileInfoGuid

@@ -152,6 +152,52 @@
  *   below the sensor's minimum) and, with Parameters\AccEvtSensMg (milli-g, default 0 = not set), a change sensitivity on X/Y/Z; the
  *   tick uses the newest sample it has not used yet (the same 3-sample confirmation as before, so a turn is applied after 3 samples).
  *   AccEvents = 0: GetData polling (1.4.0). The journal counts the samples received per folded period.
+ *
+ * 1.5.1 (2026-12-15, cover auto-rotation): every folded cover rotation since 2026-12-07 failed with DISP_CHANGE_FAILED (-1)
+ *   (q2qfold.log, backups/user-session-20261215d), the last success being 2026-11-27 (fold6: cover-alone set, saved to the
+ *   database). Since 2026-12-06 the miniport keeps the inner child connected while folded (Q2qFoldKeep = 1) and 1.3.0 makes the
+ *   cover the only active path with a supplied configuration NOT saved to the database; ChangeDisplaySettingsEx with
+ *   CDS_UPDATEREGISTRY then fails. Now, when it fails: the same change without the registry update (flags 0, dynamic), and if that
+ *   fails too, the CCD route (QueryDisplayConfig of the active paths, the cover path's target rotation set and its source mode
+ *   turned, SetDisplayConfig SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES, not saved). The journal line gives the
+ *   three results. Test only: Parameters\CoverRotSim = orientation + 1 (1..4) replaces the accelerometer and the lock while folded
+ *   (absent by default; read once a second; it also acts with the console display off, so a trial without a person can run it).
+ *
+ * 1.5.2 (2026-12-15, user test): with a USB-C monitor connected the folded phone is set 6 (cover + external) and the folded
+ *   behaviour (cover rotation, cover brightness, lock icon) ran only in set 2: is_folded_set() takes both (q2qfold.log of
+ *   backups/user-session-20261215e: 73 s folded in set 6 without one 'folded sample' line, rotation at once in set 2).
+ *
+ * 1.5.3 (2026-12-15, user test): folded + external + the case closed over the cover sometimes left a second display (the inner
+ *   panel) active. q2qfold.log + KMD journal of backups/user-session-20261215f: case closed -> "external only" applied (set 6), then
+ *   the miniport reports the cover disconnected (case closed) -> set 4, which had no policy; Windows then recalled its own topology
+ *   for the connected pair {inner, external} (the inner monitor stays connected while folded): a CLONE of source 0 (2208x1768) on
+ *   the inner and the external (KMD commit of source 0 with two paths). The policy now follows the fold sensor (the miniport's
+ *   published fold state), not which panels are present: folded (KMD fold 1) + an external = set 4 handled as set 6 with the case
+ *   closed (external only); open with the cover absent (set 5) = as set 7 (inner + external). While folded with an external, an
+ *   inner path that comes back later (Windows' recall after the enforcement window) re-arms the policy (at most every 10 s).
+ *   Pure mapping ext_policy_fold(); host self-tested.
+ *
+ * 1.5.4 (2026-12-15, diagnosis): the external monitor's mode change in Settings never reaches the miniport's CommitVidPn (the
+ *   modes are validated and pinned while Windows builds the list, nothing follows the user's choice). Parameters ExtModeProbe
+ *   (default 1; 0 = off): once per external connection, 5 s after its topology is in place, the agent lists the monitor's GDI
+ *   modes and tries a mode change to another rate of the same size (else another size) and back, through every route, logging
+ *   each return code and the miniport's Live counters (IsSupported 2->2, cofunctional pins, source-2 commits) before and after:
+ *   CDS_TEST, CCD SDC_VALIDATE, CCD SDC_APPLY (not saved), ChangeDisplaySettingsEx dynamic, ChangeDisplaySettingsEx
+ *   CDS_UPDATEREGISTRY. The monitor changes mode for a few seconds and goes back to the mode it had.
+ *
+ * 1.5.5 (2026-12-15, diagnosis): the 1.5.4 probe showed ChangeDisplaySettingsEx (dynamic and registry) changing the monitor's
+ *   mode through the miniport, and SetDisplayConfig with SDC_USE_SUPPLIED_DISPLAY_CONFIG failing with 31 before any miniport
+ *   call. Suspect: the paths' scaling Windows returns (aspect-ratio-centred-max from its database) against the identity-only
+ *   scaling the miniport declared. Two validate-only re-applies of the active configuration are logged: as queried, and with
+ *   every path's scaling set to identity (plus each path's source/target, scaling, rotation and refresh): once ~10 s after the
+ *   agent starts (the panels) and at the start of each monitor probe. Nothing is applied by them.
+ *
+ * 1.5.6 (2026-12-16, diagnosis, also on the sign-in screen): Parameters ExtModeProbe = 2 adds, ~12 s after the agent starts,
+ *   rate changes of the inner panel (target 0, which offers 120 and 60 Hz) through CCD in five forms, each followed by the
+ *   rate QueryDisplayConfig then reports and a return to 120 Hz (as queried before): 1 the target mode's timing set to 60 Hz with
+ *   Settings' flags (APPLY | USE_SUPPLIED | SAVE_TO_DATABASE | ALLOW_CHANGES); 2 the same without ALLOW_CHANGES; 3 the target mode
+ *   left to Windows (index invalid) with refreshRate 60; 4 as 1 with vSyncFreqDivider 1; 5 as 1 with the 60 Hz mode's
+ *   videoStandard field 0. The log lines start with "ratetest".
  */
 #pragma warning(disable: 4201 4214 4005)
 #define COBJMACROS
@@ -194,6 +240,7 @@ static DWORD p_accpoll = 1000; /* 1.2.4: folded accelerometer poll period while 
 static ULONGLONG accNextRead; /* 1.2.4 */
 static DWORD p_accevt = 1, p_accevtms = 500, p_accevtsens = 0; /* 1.5.0: accelerometer by events, report interval, change sensitivity (mg) */
 static DWORD p_foldearly = 1; /* 1.3.0: act on the miniport's published fold state */
+static DWORD p_probe; /* 1.5.4: ExtModeProbe (set by read_params, default 1) */
 static DWORD p_coveral = 1, p_alspoll = 1000, p_alsprimary = 1; /* 1.4.0: cover light sensor while folded, its poll period, primary fix */
 static const char *role = "svc";
 
@@ -258,6 +305,7 @@ static void read_params(void)
     p_alspoll = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverAlsPollMs", 1000); /* 1.4.0 */
     if (p_alspoll < 200) p_alspoll = 200;
     p_alsprimary = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverAlsPrimary", 1); /* 1.4.0 */
+    p_probe = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"ExtModeProbe", 1); /* 1.5.4 */
 }
 
 /* 1.3.0: the miniport's published fold state (KMD h4r6cv). Interrupt time in ms, the clock of the miniport's FoldMs / CoverCommitMs /
@@ -452,7 +500,48 @@ static void query_displays(DISPLAYS *d)
 }
 
 /* Display changes run on a thread attached to the input desktop, so they also work on the lock and sign-in screens. */
-typedef struct { int op; WCHAR gdi[CCHDEVICENAME]; DWORD orientation; LONG result; HDESK desk; } CALL;
+typedef struct { int op; WCHAR gdi[CCHDEVICENAME]; DWORD orientation; LONG result; HDESK desk; LONG first, dyn, ccd; } CALL; /* 1.5.1: first, dyn, ccd */
+
+/* 1.5.1: the cover's rotation through CCD (active paths only, nothing saved): target rotation of the path whose source is `gdi`,
+ * its source mode turned when the orientation changes between portrait and landscape. 0 = done; else 2000 + query error,
+ * 2100 = no such path, 3000 + SetDisplayConfig error. */
+static LONG rotate_ccd(const WCHAR *gdi, DWORD orientation)
+{
+    UINT32 np = 0, nm = 0, i, idx;
+    DISPLAYCONFIG_PATH_INFO *p = NULL;
+    DISPLAYCONFIG_MODE_INFO *m = NULL;
+    LONG rc;
+    static const DISPLAYCONFIG_ROTATION rot[4] = { DISPLAYCONFIG_ROTATION_IDENTITY, DISPLAYCONFIG_ROTATION_ROTATE90, DISPLAYCONFIG_ROTATION_ROTATE180, DISPLAYCONFIG_ROTATION_ROTATE270 };
+    if (orientation > 3) return 2100;
+    rc = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm);
+    if (rc != ERROR_SUCCESS) return 2000 + rc;
+    np += 2; nm += 4;
+    p = (DISPLAYCONFIG_PATH_INFO *)calloc(np, sizeof(*p)); m = (DISPLAYCONFIG_MODE_INFO *)calloc(nm, sizeof(*m));
+    if (!p || !m) { free(p); free(m); return 2000 + ERROR_OUTOFMEMORY; }
+    rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, p, &nm, m, NULL);
+    if (rc != ERROR_SUCCESS) { free(p); free(m); return 2000 + rc; }
+    rc = 2100;
+    for (i = 0; i < np; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME sn;
+        DISPLAYCONFIG_ROTATION old = p[i].targetInfo.rotation;
+        ZeroMemory(&sn, sizeof(sn));
+        sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof(sn);
+        sn.header.adapterId = p[i].sourceInfo.adapterId; sn.header.id = p[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&sn.header) != ERROR_SUCCESS || _wcsicmp(sn.viewGdiDeviceName, gdi)) continue;
+        p[i].targetInfo.rotation = rot[orientation];
+        idx = p[i].sourceInfo.modeInfoIdx;
+        if (old >= DISPLAYCONFIG_ROTATION_IDENTITY && old <= DISPLAYCONFIG_ROTATION_ROTATE270 && (((UINT32)old - 1) ^ orientation) & 1 &&
+                idx != DISPLAYCONFIG_PATH_MODE_IDX_INVALID && idx < nm && m[idx].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            UINT32 t = m[idx].sourceMode.width; m[idx].sourceMode.width = m[idx].sourceMode.height; m[idx].sourceMode.height = t;
+        }
+        rc = SetDisplayConfig(np, p, nm, m, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+        rc = rc == ERROR_SUCCESS ? 0 : 3000 + rc;
+        break;
+    }
+    free(p); free(m);
+    return rc;
+}
+
 
 /* 1.0.3: which of a panel's candidate paths to use. The miniport accepts a path only from source N to target N
  * (q2q_disp_is_supported_vidpn, scripts/q2q_wddm_disp_w34.inc), and QDC_ALL_PATHS also lists each panel behind the other
@@ -543,6 +632,16 @@ static int ext_policy(int set, DWORD ext, int caseClosed)
     if (set == 6 && (ext & 1)) return ((ext & 4) && !caseClosed) ? 3 : 1;
     if (set == 7 && (ext & 2)) return 2;
     return 0;
+}
+
+/* 1.5.3: the policy from the fold sensor. kmdFolded: the miniport's published fold state (1 folded, 0 open, -1 unknown).
+ * Folded with the cover absent (the case closed over it: the miniport reports the cover disconnected) = set 6 with the case closed
+ * (the external only); open with the cover absent = set 7 (the inner panel + the external). Pure; host self-tested. */
+static int ext_policy_fold(int set, int kmdFolded, DWORD ext, int caseClosed)
+{
+    if (set == 4 && kmdFolded == 1) return ext_policy(6, ext, 1);
+    if (set == 5 && kmdFolded != 1) return ext_policy(7, ext, caseClosed);
+    return ext_policy(set, ext, caseClosed);
 }
 
 /* 1.2.2: the cover-case hall as q2qbatt 0.3.15 publishes it (volatile; the agent runs with the service's SYSTEM token).
@@ -731,6 +830,208 @@ static LONG gdi_attach(int panel)
     return rc != DISP_CHANGE_SUCCESSFUL ? rc : rc2;
 }
 
+/* 1.5.5: validate-only re-apply of the active configuration, as queried and with identity scaling (see the header) */
+static void probe_reapply(const char *tag)
+{
+    ALLPATHS q;
+    UINT32 i;
+    LONG rc = query_paths(QDC_ONLY_ACTIVE_PATHS, &q), r1, r2;
+    char buf[512];
+    size_t used = 0;
+    if (rc != ERROR_SUCCESS) { logf_("reapply %s: query %ld", tag, rc); return; }
+    buf[0] = 0;
+    for (i = 0; i < q.np && used < sizeof(buf) - 64; ++i)
+        used += (size_t)sprintf_s(buf + used, sizeof(buf) - used, " [%u->%u scaling %d rotation %d refresh %u/%u tech %d]",
+            q.paths[i].sourceInfo.id, q.paths[i].targetInfo.id, (int)q.paths[i].targetInfo.scaling, (int)q.paths[i].targetInfo.rotation,
+            q.paths[i].targetInfo.refreshRate.Numerator, q.paths[i].targetInfo.refreshRate.Denominator, (int)q.paths[i].targetInfo.outputTechnology);
+    r1 = SetDisplayConfig(q.np, q.paths, q.nm, q.modes, SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG);
+    for (i = 0; i < q.np; ++i) q.paths[i].targetInfo.scaling = DISPLAYCONFIG_SCALING_IDENTITY;
+    r2 = SetDisplayConfig(q.np, q.paths, q.nm, q.modes, SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG);
+    logf_("reapply %s: %u paths%s; validate as queried = %ld, identity scaling = %ld", tag, q.np, buf, r1, r2);
+    query_free(&q);
+}
+
+/* 1.5.6: inner-panel rate changes through CCD (see the header) */
+static LONG rt_inner(ALLPATHS *q, UINT32 *pi)
+{
+    UINT32 i;
+    for (i = 0; i < q->np; ++i) if ((q->paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE) && q->paths[i].targetInfo.id == 0) { *pi = i; return 0; }
+    return -1;
+}
+static void rt_now(const char *tag)
+{
+    ALLPATHS q; UINT32 i;
+    if (query_paths(QDC_ONLY_ACTIVE_PATHS, &q) != ERROR_SUCCESS) { logf_("ratetest %s: query failed", tag); return; }
+    if (rt_inner(&q, &i) == 0 && q.paths[i].targetInfo.modeInfoIdx < q.nm) {
+        DISPLAYCONFIG_VIDEO_SIGNAL_INFO *g = &q.modes[q.paths[i].targetInfo.modeInfoIdx].targetMode.targetVideoSignalInfo;
+        logf_("ratetest %s: inner vsync %u/%u hsync %u/%u px %llu total %ux%u std 0x%x divider %u", tag, g->vSyncFreq.Numerator, g->vSyncFreq.Denominator,
+            g->hSyncFreq.Numerator, g->hSyncFreq.Denominator, (unsigned long long)g->pixelRate, g->totalSize.cx, g->totalSize.cy,
+            (unsigned)g->AdditionalSignalInfo.videoStandard, (unsigned)g->AdditionalSignalInfo.vSyncFreqDivider);
+    }
+    query_free(&q);
+}
+static LONG rt_set(UINT32 hz, int how, UINT32 flags, const char *tag)
+{
+    ALLPATHS q; UINT32 i; LONG rc;
+    if (query_paths(QDC_ONLY_ACTIVE_PATHS, &q) != ERROR_SUCCESS || rt_inner(&q, &i) != 0 || q.paths[i].targetInfo.modeInfoIdx >= q.nm) { logf_("ratetest %s: no inner path", tag); return -1; }
+    if (how == 3) {
+        q.paths[i].targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    } else {
+        DISPLAYCONFIG_VIDEO_SIGNAL_INFO *g = &q.modes[q.paths[i].targetInfo.modeInfoIdx].targetMode.targetVideoSignalInfo;
+        g->vSyncFreq.Numerator = hz; g->vSyncFreq.Denominator = 1;
+        g->hSyncFreq.Numerator = g->totalSize.cy * hz; g->hSyncFreq.Denominator = 1;
+        g->pixelRate = (UINT64)g->totalSize.cx * g->totalSize.cy * hz;
+        if (how == 4) g->AdditionalSignalInfo.vSyncFreqDivider = 1;
+        if (how == 5) g->AdditionalSignalInfo.videoStandard = 0;
+    }
+    q.paths[i].targetInfo.refreshRate.Numerator = hz; q.paths[i].targetInfo.refreshRate.Denominator = 1;
+    rc = SetDisplayConfig(q.np, q.paths, q.nm, q.modes, flags);
+    logf_("ratetest %s: SetDisplayConfig(form %d, %u Hz, flags 0x%x) = %ld", tag, how, hz, flags, rc);
+    query_free(&q);
+    Sleep(2500);
+    rt_now(tag);
+    return rc;
+}
+static void rate_test(void)
+{
+    const UINT32 settings = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES;
+    rt_now("start");
+    (void)rt_set(60, 1, settings, "1 settings-style"); (void)rt_set(120, 3, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES, "1 back");
+    (void)rt_set(60, 2, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE, "2 no ALLOW_CHANGES"); (void)rt_set(120, 3, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES, "2 back");
+    (void)rt_set(60, 3, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES, "3 refreshRate only"); (void)rt_set(120, 3, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES, "3 back");
+    (void)rt_set(60, 4, settings, "4 divider 1"); (void)rt_set(120, 3, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES, "4 back");
+    (void)rt_set(60, 5, settings, "5 videoStandard 0"); (void)rt_set(120, 3, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES, "5 back (saved)");
+}
+
+/* 1.5.4: the external monitor mode-change probe (see the header) */
+static void probe_kmd(const char *tag)
+{
+    logf_("probe %s: KMD Sup22N %lu Ref %lu Hz %lu | Pin22N %lu Hz %lu | Commit2N %lu Hz %lu | ExtHzX100 %lu ExtW %lu ExtH %lu", tag,
+        (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtSup22N", 0), (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtSup22Ref", 0),
+        (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtSup22Hz", 0), (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtPin22N", 0),
+        (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtPin22Hz", 0), (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtCommit2N", 0),
+        (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtCommit2Hz", 0), (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtHzX100", 0),
+        (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtW", 0), (unsigned long)reg_dword(HKEY_LOCAL_MACHINE, KMD_LIVE_KEY, L"ExtH", 0));
+}
+/* the active path of a monitor that is neither panel; its source's GDI name */
+static int probe_ext_path(ALLPATHS *q, WCHAR *gdi)
+{
+    UINT32 i;
+    for (i = 0; i < q->np; ++i) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tn;
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME sn;
+        if (!(q->paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE)) continue;
+        ZeroMemory(&tn, sizeof(tn));
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME; tn.header.size = sizeof(tn);
+        tn.header.adapterId = q->paths[i].targetInfo.adapterId; tn.header.id = q->paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tn.header) != ERROR_SUCCESS) continue;
+        CharUpperBuffW(tn.monitorDevicePath, (DWORD)wcsnlen(tn.monitorDevicePath, ARRAYSIZE(tn.monitorDevicePath)));
+        if (wcsstr(tn.monitorDevicePath, L"#QJQ0660#") || wcsstr(tn.monitorDevicePath, L"#QJQ0661#")) continue;
+        ZeroMemory(&sn, sizeof(sn));
+        sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof(sn);
+        sn.header.adapterId = q->paths[i].sourceInfo.adapterId; sn.header.id = q->paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&sn.header) == ERROR_SUCCESS) (void)StringCchCopyW(gdi, CCHDEVICENAME, sn.viewGdiDeviceName);
+        return (int)i;
+    }
+    return -1;
+}
+static void probe_current(const WCHAR *gdi, const char *tag)
+{
+    DEVMODEW dm;
+    ZeroMemory(&dm, sizeof(dm)); dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsExW(gdi, ENUM_CURRENT_SETTINGS, &dm, 0))
+        logf_("probe %s: current %lux%lu @ %lu Hz", tag, (unsigned long)dm.dmPelsWidth, (unsigned long)dm.dmPelsHeight, (unsigned long)dm.dmDisplayFrequency);
+    else logf_("probe %s: current mode not readable (%lu)", tag, GetLastError());
+}
+/* CCD: the external path to w x h (0 = unchanged) at hz (target mode left to Windows: modeInfoIdx invalid, refreshRate hz) */
+static LONG probe_ccd(UINT32 w, UINT32 h, UINT32 hz, UINT32 flags, const char *tag)
+{
+    ALLPATHS q;
+    WCHAR gdi[CCHDEVICENAME] = L"";
+    LONG rc = query_paths(QDC_ONLY_ACTIVE_PATHS, &q);
+    int i;
+    if (rc != ERROR_SUCCESS) { logf_("probe %s: query %ld", tag, rc); return rc; }
+    i = probe_ext_path(&q, gdi);
+    if (i < 0) { query_free(&q); logf_("probe %s: no external path", tag); return -1; }
+    if (w && h && q.paths[i].sourceInfo.modeInfoIdx < q.nm) {
+        q.modes[q.paths[i].sourceInfo.modeInfoIdx].sourceMode.width = w;
+        q.modes[q.paths[i].sourceInfo.modeInfoIdx].sourceMode.height = h;
+    }
+    q.paths[i].targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    q.paths[i].targetInfo.refreshRate.Numerator = hz; q.paths[i].targetInfo.refreshRate.Denominator = 1;
+    rc = SetDisplayConfig(q.np, q.paths, q.nm, q.modes, flags);
+    logf_("probe %s: SetDisplayConfig(%ux%u @ %u, flags 0x%x) = %ld", tag, w, h, hz, flags, rc);
+    if (rc != ERROR_SUCCESS) { /* the same with SDC_ALLOW_CHANGES */
+        rc = SetDisplayConfig(q.np, q.paths, q.nm, q.modes, flags | SDC_ALLOW_CHANGES);
+        logf_("probe %s: + SDC_ALLOW_CHANGES = %ld", tag, rc);
+    }
+    query_free(&q);
+    return rc;
+}
+static LONG probe_cds(const WCHAR *gdi, DWORD w, DWORD h, DWORD f, DWORD flags, const char *tag)
+{
+    DEVMODEW dm;
+    LONG rc;
+    ZeroMemory(&dm, sizeof(dm)); dm.dmSize = sizeof(dm);
+    dm.dmPelsWidth = w; dm.dmPelsHeight = h; dm.dmDisplayFrequency = f;
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    rc = ChangeDisplaySettingsExW(gdi, &dm, NULL, flags, NULL);
+    logf_("probe %s: ChangeDisplaySettingsEx(%lux%lu @ %lu, flags 0x%lx) = %ld", tag, (unsigned long)w, (unsigned long)h, (unsigned long)f, (unsigned long)flags, rc);
+    return rc;
+}
+static LONG ext_mode_probe(void)
+{
+    ALLPATHS q;
+    WCHAR gdi[CCHDEVICENAME] = L"";
+    DEVMODEW cur, dm;
+    DWORD i, n = 0, aw = 0, ah = 0, af = 0;
+    char list[1024];
+    size_t used = 0;
+    LONG rc = query_paths(QDC_ONLY_ACTIVE_PATHS, &q);
+    if (rc != ERROR_SUCCESS) { logf_("probe: query %ld", rc); return rc; }
+    if (probe_ext_path(&q, gdi) < 0 || !gdi[0]) { query_free(&q); logf_("probe: no external path / GDI name"); return -1; }
+    query_free(&q);
+    ZeroMemory(&cur, sizeof(cur)); cur.dmSize = sizeof(cur);
+    if (!EnumDisplaySettingsExW(gdi, ENUM_CURRENT_SETTINGS, &cur, 0)) { logf_("probe: current mode not readable"); return -2; }
+    list[0] = 0;
+    for (i = 0; ; ++i) {
+        ZeroMemory(&dm, sizeof(dm)); dm.dmSize = sizeof(dm);
+        if (!EnumDisplaySettingsExW(gdi, i, &dm, 0)) break;
+        if (dm.dmBitsPerPel != 32) continue;
+        ++n;
+        if (used < sizeof(list) - 32) used += (size_t)sprintf_s(list + used, sizeof(list) - used, " %lux%lu@%lu", (unsigned long)dm.dmPelsWidth, (unsigned long)dm.dmPelsHeight, (unsigned long)dm.dmDisplayFrequency);
+        if (dm.dmPelsWidth == cur.dmPelsWidth && dm.dmPelsHeight == cur.dmPelsHeight && dm.dmDisplayFrequency != cur.dmDisplayFrequency && !af) { aw = dm.dmPelsWidth; ah = dm.dmPelsHeight; af = dm.dmDisplayFrequency; }
+    }
+    if (!af) for (i = 0; ; ++i) { /* no other rate at this size: another size */
+        ZeroMemory(&dm, sizeof(dm)); dm.dmSize = sizeof(dm);
+        if (!EnumDisplaySettingsExW(gdi, i, &dm, 0)) break;
+        if (dm.dmBitsPerPel == 32 && (dm.dmPelsWidth != cur.dmPelsWidth || dm.dmPelsHeight != cur.dmPelsHeight)) { aw = dm.dmPelsWidth; ah = dm.dmPelsHeight; af = dm.dmDisplayFrequency; break; }
+    }
+    { char g[64]; WideCharToMultiByte(CP_UTF8, 0, gdi, -1, g, sizeof(g), NULL, NULL);
+      logf_("probe: external %s current %lux%lu @ %lu; %lu GDI modes:%s", g, (unsigned long)cur.dmPelsWidth, (unsigned long)cur.dmPelsHeight, (unsigned long)cur.dmDisplayFrequency, (unsigned long)n, list); }
+    if (!af) { logf_("probe: no other mode to try"); return -3; }
+    logf_("probe: target %lux%lu @ %lu", (unsigned long)aw, (unsigned long)ah, (unsigned long)af);
+    probe_kmd("start");
+    probe_reapply("external probe"); /* 1.5.5 */
+    (void)probe_cds(gdi, aw, ah, af, CDS_TEST, "1 CDS_TEST");
+    probe_kmd("after 1");
+    (void)probe_ccd(aw == cur.dmPelsWidth ? 0 : aw, ah == cur.dmPelsHeight ? 0 : ah, af, SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG, "2 CCD validate");
+    probe_kmd("after 2");
+    rc = probe_ccd(aw == cur.dmPelsWidth ? 0 : aw, ah == cur.dmPelsHeight ? 0 : ah, af, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG, "3 CCD apply");
+    Sleep(3000); probe_current(gdi, "after 3"); probe_kmd("after 3");
+    (void)probe_ccd(aw == cur.dmPelsWidth ? 0 : cur.dmPelsWidth, ah == cur.dmPelsHeight ? 0 : cur.dmPelsHeight, cur.dmDisplayFrequency, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG, "3b CCD back");
+    Sleep(3000); probe_current(gdi, "after 3b");
+    (void)probe_cds(gdi, aw, ah, af, 0, "4 CDS dynamic");
+    Sleep(3000); probe_current(gdi, "after 4"); probe_kmd("after 4");
+    (void)probe_cds(gdi, cur.dmPelsWidth, cur.dmPelsHeight, cur.dmDisplayFrequency, 0, "4b CDS dynamic back");
+    Sleep(3000); probe_current(gdi, "after 4b");
+    (void)probe_cds(gdi, aw, ah, af, CDS_UPDATEREGISTRY, "5 CDS registry");
+    Sleep(3000); probe_current(gdi, "after 5"); probe_kmd("after 5");
+    (void)probe_cds(gdi, cur.dmPelsWidth, cur.dmPelsHeight, cur.dmDisplayFrequency, CDS_UPDATEREGISTRY, "5b CDS registry back");
+    Sleep(2000); probe_current(gdi, "end"); probe_kmd("end");
+    return 0;
+}
+
 static DWORD WINAPI call_thread(void *param)
 {
     CALL *c = (CALL *)param;
@@ -747,6 +1048,9 @@ static DWORD WINAPI call_thread(void *param)
     else if (c->op == 10) c->result = explicit_external(1);                                              /* 1.2.0 */
     else if (c->op == 11) c->result = explicit_external(2);                                              /* 1.2.1: cover + external */
     else if (c->op == 12) c->result = cover_only_nosave();                                               /* 1.3.0 */
+    else if (c->op == 20) c->result = ext_mode_probe();                                                  /* 1.5.4 */
+    else if (c->op == 21) { probe_reapply("agent start"); c->result = 0; }                               /* 1.5.5 */
+    else if (c->op == 22) { rate_test(); c->result = 0; }                                                /* 1.5.6 */
     else if (c->op == 3) {
         DEVMODEW dm;
         ZeroMemory(&dm, sizeof(dm));
@@ -757,12 +1061,20 @@ static DWORD WINAPI call_thread(void *param)
             if ((dm.dmDisplayOrientation ^ c->orientation) & 1) { DWORD t = dm.dmPelsWidth; dm.dmPelsWidth = dm.dmPelsHeight; dm.dmPelsHeight = t; }
             dm.dmDisplayOrientation = c->orientation;
             dm.dmFields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT;
-            c->result = ChangeDisplaySettingsExW(c->gdi, &dm, NULL, CDS_UPDATEREGISTRY, NULL);
+            c->result = c->first = ChangeDisplaySettingsExW(c->gdi, &dm, NULL, CDS_UPDATEREGISTRY, NULL);
+            if (c->result != DISP_CHANGE_SUCCESSFUL) { /* 1.5.1: dynamic (no registry / database), then CCD */
+                c->result = c->dyn = ChangeDisplaySettingsExW(c->gdi, &dm, NULL, 0, NULL);
+                if (c->result != DISP_CHANGE_SUCCESSFUL) {
+                    c->ccd = rotate_ccd(c->gdi, c->orientation);
+                    if (c->ccd == 0) c->result = DISP_CHANGE_SUCCESSFUL;
+                }
+            }
         }
     }
     return 0;
 }
 
+static LONG lastFirst, lastDyn, lastCcd; /* 1.5.1: sub-results of the last rotation call */
 static LONG display_call(int op, const WCHAR *gdi, DWORD orientation)
 {
     CALL c;
@@ -775,6 +1087,7 @@ static LONG display_call(int op, const WCHAR *gdi, DWORD orientation)
     WaitForSingleObject(t, INFINITE);
     CloseHandle(t);
     if (c.desk) CloseDesktop(c.desk);
+    lastFirst = c.first; lastDyn = c.dyn; lastCcd = c.ccd; /* 1.5.1 */
     return c.result;
 }
 
@@ -1237,11 +1550,22 @@ static void lock_toggle(void)
 
 /* ---- agent ---- */
 static BOOL dirty = TRUE, displayOn = TRUE;
+/* 1.5.2: folded = the cover connected and the inner panel absent, with or without an external monitor (set 2 or 6). Until 1.5.1 only
+ * set 2 counted, so with a USB-C monitor (set 6) the cover never rotated and its brightness was not followed. */
+static int is_folded_set(int set) { return set >= 0 && (set & 3) == 2; }
+static DWORD cover_rot_sim(ULONGLONG now) /* 1.5.1: Parameters\CoverRotSim (test only), read at most once a second */
+{
+    static ULONGLONG simRead;
+    static DWORD sim;
+    if (now >= simRead) { simRead = now + 1000; sim = reg_dword(HKEY_LOCAL_MACHINE, PARAM_KEY, L"CoverRotSim", 0); }
+    return (sim >= 1 && sim <= 4) ? sim : 0;
+}
 static int lastSet = -1, pendingDefault, defaultTries, rotCand = -1, rotCount;
 static ULONGLONG lastChange, setChangeAt, nextPoll, nextSample, errSince;
 static LONG lastErr;
 static ULONGLONG zeroSince, zeroLast; /* 1.0.3: zero-path episode */
 static int caseState, caseCand, caseRawLast = -2; /* 1.2.2: debounced cover-case hall (1 closed) */
+static ULONGLONG foldExtRearm; /* 1.5.3: last re-arm of the folded + external policy */
 static ULONGLONG caseSince;
 static int zeroTries, zeroChecked, zeroNote;
 static ULONGLONG rotCheckAt; /* 1.0.5: when to compare the inner panel's rotation with the database after an unfold */
@@ -1527,7 +1851,7 @@ static void agent_tick(void)
     innerRaw = d.inner.present;
     if (p_foldearly && kmd.folded == 1) d.inner.present = FALSE; /* 1.3.1: folded, the inner panel counts as absent */
     set = (d.inner.present ? 1 : 0) | (d.cover.present ? 2 : 0) | (d.others ? 4 : 0);
-    folded = set == 2; /* 1.3.1: set counts the inner panel absent while the miniport says folded */
+    folded = is_folded_set(set); /* 1.3.1: set counts the inner panel absent while the miniport says folded; 1.5.2: + an external monitor (set 6) */
     kmdKick = 0;
     tray_set(p_tray && folded && d.cover.active ? (reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0 ? 1 : 0) : -1);
     if (set != lastSet) {
@@ -1542,7 +1866,7 @@ static void agent_tick(void)
         save_set(set);
         setChangeAt = now;
         lastChange = kmdKick ? now - SETTLE_MS : now; /* 1.3.1 */
-        pendingDefault = ((set == 3 && p_topology) || (p_topology && ext_policy(set, p_external, caseState))) ? 1 : 0; /* 1.2.0: sets 6/7 */
+        pendingDefault = ((set == 3 && p_topology) || (p_topology && ext_policy_fold(set, kmd.folded, p_external, caseState))) ? 1 : 0; /* 1.2.0: sets 6/7; 1.5.3: 4/5 */
         defaultTries = 0;
         rotCand = -1; rotCount = 0;
         if (!d.active) zeroSince = 0; /* 1.0.3: a new set still without a path starts a new episode (fresh tries) */
@@ -1595,9 +1919,14 @@ static void agent_tick(void)
             logf_("default in place: inner only, %llu ms after the set change", now - setChangeAt);
             if (rotCheckArm) { rotCheckArm = 0; rotCheckAt = now + ROTCHECK_MS; } /* 1.0.5 */
         }
-    } else if (p_topology && ext_policy(set, p_external, caseState) && now - setChangeAt < ENFORCE_MS && now - lastChange >= SETTLE_MS) {
+    } else if (p_topology && ext_policy_fold(set, kmd.folded, p_external, caseState) == 1 && kmd.folded == 1 && d.inner.active && !pendingDefault &&
+               now - lastChange >= 2000 && now - foldExtRearm >= 10000) {
+        /* 1.5.3: folded + external, the external alone wanted, and the inner panel has a path again (Windows' own recall) */
+        foldExtRearm = now; setChangeAt = now; pendingDefault = 1; defaultTries = 0;
+        logf_("folded + external: the inner panel got a path again (set %d, cover %s), external only again", set, d.cover.active ? "active" : "inactive");
+    } else if (p_topology && ext_policy_fold(set, kmd.folded, p_external, caseState) && now - setChangeAt < ENFORCE_MS && now - lastChange >= SETTLE_MS) {
         /* 1.2.0: folded or open with an external monitor (see the header) */
-        int pol = ext_policy(set, p_external, caseState); /* 1.2.2: + the case */
+        int pol = ext_policy_fold(set, kmd.folded, p_external, caseState); /* 1.2.2: + the case; 1.5.3: the fold sensor */
         const char *pn = pol == 3 ? "cover + external" : pol == 1 ? "external only" : "inner + external";
         BOOL ok = pol == 3 ? (d.cover.active && !d.inner.active && d.othersActive > 0) : /* 1.2.1 */
                   (d.cover.active == FALSE && d.othersActive > 0 && (pol == 1 ? !d.inner.active : d.inner.active));
@@ -1617,6 +1946,21 @@ static void agent_tick(void)
         pendingDefault = 0;
         logf_("default window over (inner %s, cover %s, others active %d)", d.inner.active ? "active" : "inactive", d.cover.active ? "active" : "inactive",
             d.othersActive);
+    }
+    {   /* 1.5.4: the mode-change probe, once per external connection, 5 s after the set change with no default pending */
+        static int probeArmed = 1, startCheck = 1;
+        static ULONGLONG agentAt;
+        if (!agentAt) agentAt = now;
+        if (startCheck && p_probe && now - agentAt >= 10000) { startCheck = 0; (void)display_call(21, NULL, 0); if (p_probe == 2) { (void)display_call(22, NULL, 0); lastChange = GetTickCount64(); } } /* 1.5.5; 1.5.6 */
+        if (!d.others) probeArmed = 1;
+        else if (probeArmed && p_probe && d.othersActive > 0 && !pendingDefault && now - setChangeAt >= 5000 && now - lastChange >= 3000) {
+            LONG rc;
+            probeArmed = 0;
+            logf_("probe: start (set %d)", set);
+            rc = display_call(20, NULL, 0);
+            lastChange = GetTickCount64();
+            logf_("probe: done %ld", rc);
+        }
     }
     if (diagUntil && now < diagUntil && now >= diagNext) { diagNext = now + 500; unfold_watch(&d, "every 500 ms"); } /* 1.0.7 */
     if (kmd.folded == 1 && !kmdLogged && kmd.flipMs && kmd.commitMs >= kmd.foldMs) { /* 1.3.0 */
@@ -1646,11 +1990,25 @@ static void agent_tick(void)
     if (folded && d.cover.active && displayOn && p_covbr) cover_brightness(now); /* 1.1.0; 1.3.0: folded */
     else if (covbrSent >= 0 || als) { covbrSent = -1; als_close(); covbrUser = covbrAdapt = (DWORD)-1; coverAlsAt = 0; }
     /* folded: only the cover panel is connected */
-    if (folded && d.cover.active && displayOn && p_rotation) { /* 1.3.0: folded */
+    if (folded && d.cover.active && (displayOn || cover_rot_sim(now)) && p_rotation) { /* 1.3.0: folded; 1.5.1: the test value also with the display off */
         double w[3], c[3];
         int cur = current_orientation(d.cover.gdi), want;
         BOOL locked = reg_dword(HKEY_LOCAL_MACHINE, AUTOROT_KEY, L"Enable", 1) == 0;
         if (cur < 0) return;
+        { /* 1.5.1: test only, Parameters\CoverRotSim = orientation + 1 replaces the accelerometer and the lock */
+            static ULONGLONG simNext;
+            DWORD sim = cover_rot_sim(now);
+            if (sim >= 1 && sim <= 4) {
+                if ((int)sim - 1 != cur && now >= simNext) {
+                    LONG rc = display_call(3, d.cover.gdi, sim - 1);
+                    simNext = now + 5000;
+                    logf_("cover rotation (CoverRotSim) %d -> %lu result %ld (registry %ld, dynamic %ld, ccd %ld); now %d", cur, (unsigned long)(sim - 1), rc,
+                        lastFirst, lastDyn, lastCcd, current_orientation(d.cover.gdi));
+                    lastChange = GetTickCount64();
+                }
+                return;
+            }
+        }
         if (p_accevt) { /* 1.5.0: the newest sample of the events sink, each one used once */
             LONG seq;
             if (!acc_events_on()) return;
@@ -1680,7 +2038,7 @@ static void agent_tick(void)
         if (++rotCount < 3) return;
         {
             LONG rc = display_call(3, d.cover.gdi, (DWORD)want);
-            logf_("cover rotation %d -> %d result %ld (gC=%.3f,%.3f,%.3f)", cur, want, rc, c[0], c[1], c[2]);
+            logf_("cover rotation %d -> %d result %ld (registry %ld, dynamic %ld, ccd %ld; gC=%.3f,%.3f,%.3f)", cur, want, rc, lastFirst, lastDyn, lastCcd, c[0], c[1], c[2]); /* 1.5.1 */
             rotCand = -1; rotCount = 0;
             lastChange = GetTickCount64();
         }
@@ -1970,6 +2328,9 @@ int wmain(int argc, WCHAR **argv)
             { { 0 }, { 0 }, 0, FALSE, -1 },          /* no candidate */
         };
         int i, bad = 0;
+        if (!is_folded_set(2) || !is_folded_set(6) || is_folded_set(3) || is_folded_set(7) || is_folded_set(1) || is_folded_set(5) || is_folded_set(-1)) {
+            printf("folded set: unexpected\n"); ++bad;   /* 1.5.2 */
+        }
         /* 1.1.0: cover level */
         if (cover_level_for(40, FALSE, 500) != 40 || cover_level_for(40, TRUE, -1) != 40 || cover_level_for(50, TRUE, 0) != 11 ||
                 cover_level_for(50, TRUE, 9) != 16 || cover_level_for(50, TRUE, 100) != 66 || cover_level_for(50, TRUE, 300) != 83 ||
@@ -2009,6 +2370,13 @@ int wmain(int argc, WCHAR **argv)
                 ext_policy(2, 7, 1) != 0 || ext_policy(3, 7, 1) != 0 || ext_policy(7, 7, 1) != 2 || ext_policy(7, 3, 1) != 2) {
             printf("external policy with the case: unexpected\n"); ++bad;
         }
+        /* 1.5.3: the fold sensor: folded + cover absent = external only (also with bit 2), open + cover absent = inner + external */
+        if (ext_policy_fold(4, 1, 7, 0) != 1 || ext_policy_fold(4, 1, 3, 0) != 1 || ext_policy_fold(4, 1, 2, 0) != 0 || ext_policy_fold(4, 0, 7, 0) != 0 ||
+                ext_policy_fold(4, -1, 7, 0) != 0 || ext_policy_fold(5, 0, 7, 0) != 2 || ext_policy_fold(5, -1, 3, 0) != 2 || ext_policy_fold(5, 1, 7, 0) != 0 ||
+                ext_policy_fold(5, 0, 1, 0) != 0 || ext_policy_fold(6, 1, 7, 0) != 3 || ext_policy_fold(6, 1, 7, 1) != 1 || ext_policy_fold(7, 0, 7, 1) != 2 ||
+                ext_policy_fold(2, 1, 7, 1) != 0 || ext_policy_fold(3, 0, 7, 0) != 0) {
+            printf("external policy with the fold sensor: unexpected\n"); ++bad;
+        }
         {   /* 1.2.2: debounce (600 ms): a 300 ms flap changes nothing, a steady change does, -1 counts as open */
             static const struct { int raw; ULONGLONG t; int change, state; } s[] = {
                 { 1, 0, 0, 0 }, { 1, 300, 0, 0 }, { 0, 400, 0, 0 }, { 0, 1000, 0, 0 },   /* closed 400 ms only: no change */
@@ -2022,7 +2390,7 @@ int wmain(int argc, WCHAR **argv)
                 if (ch != s[k].change || st != s[k].state) { printf("case debounce step %d: change %d state %d\n", k, ch, st); ++bad; }
             }
         }
-        printf("self-test %s (%d cases)\n", bad ? "FAILED" : "ok", (int)(ARRAYSIZE(t) + ARRAYSIZE(p) + 5));
+        printf("self-test %s (%d cases)\n", bad ? "FAILED" : "ok", (int)(ARRAYSIZE(t) + ARRAYSIZE(p) + 6));
         return bad ? 1 : 0;
     }
     if (!StartServiceCtrlDispatcherW(table)) {
