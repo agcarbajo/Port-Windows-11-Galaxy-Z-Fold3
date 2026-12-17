@@ -56,7 +56,7 @@ Geekbench 7 lists a Vulkan GPU only with these features. Details and checks in
 `q2q-turnip-a660-buffer-count.patch` (on top of the previous one): an A660 buffer descriptor counts at most 2^27
 elements. A larger binding (beyond `maxStorageBufferRange`) is clamped to that count instead of wrapping.
 
-## D3D10/11 Chromium / ANGLE CPU optimization (`v33`)
+## D3D10/11 Chromium / ANGLE CPU optimization (`v33` -> `v34`)
 
 `q2q-mesa-chrome-perf-v33.patch` (applies on top of `q2q-mesa.patch`):
 
@@ -64,23 +64,34 @@ elements. A larger binding (beyond `maxStorageBufferRange`) is clamped to that c
 - `src/gallium/drivers/freedreno/freedreno_resource.c` (`fd_resource_q2q_rename_buffer`): marks only the `fd_dirty_3d_state` bits relevant to the renamed buffer's bind flags (`CONST` / `VERTEX` / `INDEX` / `SHADER_BUFFER` / `SAMPLER_VIEW` / `STREAM_OUTPUT`, controlled by `TOPAZ_RENAMEDIRTY`, on by default) instead of dirtying all 3D pipeline state on every `MAP_WRITE_DISCARD`.
 - On-device A/B (`q2q_angle_bench`, 200 frames × 400 per-draw CB/VB renames): cuts CPU time per frame by 55.3 % (2.969 → 1.328 ms/frame, 317.9 → 748.3 fps) while preserving 100 % pixel accuracy across single-device and cross-device shared-texture compositing.
 
+`q2q-mesa-sandbox-esc-v34.patch` (applies on top of `v33`; built for **ARM64**, **ARM64EC / x64**, and **x86 / WOW64**):
+
+- **Sandbox-proof compiled-in defaults:** Chromium's restricted GPU process (`--type=gpu-process`) cannot read `C:\ProgramData\topaz\umd.env` and strips custom environment variables, so `v33` silently fell back to unoptimized defaults inside Chrome/Edge/Electron GPU processes. `v34` compiles the proven production defaults directly into the UMD (all still overridable via `=0` or env): `TOPAZ_SYNCMAP=5`, `TOPAZ_UPDFLUSH=2`, `TOPAZ_RENAME=1`, `TOPAZ_FASTCLEAR=1` (`pipe->clear()` / `fd6_clear`, avoiding an extra `u_blitter` batch and GMEM restore), `TOPAZ_RTVALID=1`, `TOPAZ_MERGESHARED=1`, and `TOPAZ_NOMARKER=1`.
+- **Zero-heap stack escapes & KMD no-op short-circuits:** `fd_wddm.c:esc()` replaces per-ioctl `calloc(1, 1040)` + `free()` with a stack-allocated `struct topazgpu_escape`, and short-circuits in user mode (unless `TOPAZ_KNOOP=1`) the three escapes that are proven no-ops in the q2q KMD (`DRM_MSM_GEM_CPU_FINI`, `DRM_MSM_GEM_MADVISE` returning `retained = 1`, and `DRM_MSM_GEM_INFO` `SET_NAME`/`SET_METADATA`, also skipping `vsnprintf` in `msm_bo_set_name`).
+- **On-device verification (`prf1`, `prf2`, `prf3`):** 0 diff pixels vs WARP on ARM64 and x64 (ARM64EC) `q2q_textest` plus `PASS` on x86 (WOW64) `q2qgathertest_x86`; cuts 5-tab Chrome settled escape rate by **93.1 %** (`250.1 → 17.3 esc/s`, down from `9 000–23 865 esc/s` in sandboxed `v33`) and keeps 5-tab Chrome settled CPU at ~2 % of the 8-core SoC (~49 °C GPU).
+
 ## Driver version (version resource)
 
 DXGI reports the file version of the DLL named in `UserModeDriverName` (the ARM64X forwarder
 `q2qa660umd.dll`) as the driver version. The forwarder has no version resource, so it is 0.0.0.0, and
 Chromium (Chrome, Edge, Electron apps, Steam) keeps GPU rasterization off: it allows it on Qualcomm
 GPUs only from 31.0.2.0 (`software_rendering_list.json`, entry 122). `q2qa660umd-version.rc`
-(31.0.2.1), linked in with the forwarder, turns it on; with this UMD it was stable but not faster in a
-repeated A/B and cost more CPU in Chrome, so it is not used yet.
+(31.0.2.1), linked in with the forwarder, turns it on; in repeated A/B testing (including with `v34`),
+Skia Ganesh GPU rasterization on FL 10_1 caused missing SVG/vector UI icons in Chrome without improving
+CPU usage, so the 0.0.0.0 forwarder remains the default.
 
 ## Runtime defaults
 
-The D3D10/11 UMD reads `C:\ProgramData\topaz\umd.env` (`NAME=VALUE` lines) in every process,
-DWM included. The defaults in use:
+Since `v34`, the production defaults below are compiled into all three UMD architectures (`ARM64`,
+`ARM64EC`, `x86`) so they apply even inside sandboxed processes that cannot read
+`C:\ProgramData\topaz\umd.env`. `umd.env` (`NAME=VALUE` lines) remains supported for runtime overrides:
 
 | Setting | Effect |
 | --- | --- |
-| `TOPAZ_RENAME=1` | Whole-buffer overwrites get new pages instead of a flush, also in DWM |
-| `TOPAZ_NOMARKER=1` | No scheduler marker before each GPU submit |
-| `TOPAZ_MERGESHARED=1` | Submits touching shared surfaces are merged globally across Chromium/ANGLE and DWM (`v33` flushes deferred submits to the KMD ring without GPU wait on `Flush()`) |
-| `TOPAZ_RTVALID=1` | Render targets are always restored into GMEM (fixes ghost icons and dotted rows in app windows) |
+| `TOPAZ_SYNCMAP=5` | Buffer rename on `MAP_WRITE_DISCARD` (default in `v34`) |
+| `TOPAZ_UPDFLUSH=2` | Flush strategy on `UpdateSubresource` (default in `v34`) |
+| `TOPAZ_RENAME=1` | Whole-buffer overwrites get new pages instead of a flush, also in DWM (default in `v34`) |
+| `TOPAZ_FASTCLEAR=1` | Fast `pipe->clear()` / `fd6_clear` path skipping `u_blitter` batch + GMEM restore (default in `v34`) |
+| `TOPAZ_NOMARKER=1` | No scheduler marker before each GPU submit (default in `v34`) |
+| `TOPAZ_MERGESHARED=1` | Submits touching shared surfaces are merged globally across Chromium/ANGLE and DWM (default in `v34`) |
+| `TOPAZ_RTVALID=1` | Render targets are always restored into GMEM (fixes ghost icons and dotted rows in app windows; default in `v34`) |

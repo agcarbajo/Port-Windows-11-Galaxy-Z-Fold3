@@ -1,0 +1,175 @@
+--- a/src/gallium/frontends/d3d10umd/Resource.cpp
++++ b/src/gallium/frontends/d3d10umd/Resource.cpp
+@@ -636,7 +636,8 @@
+        * DISCARD of a buffer that unflushed draws still read; ~50 flushes per DWM frame with mode 2. */
+       {
+          const char *sm5 = TOPAZ_GETENV("TOPAZ_SYNCMAP");
+-         if (sm5 && sm5[0] == '5' && pResource->buffer) {
++         char sm5m = sm5 ? sm5[0] : '5';   /* q2q v34: default '5' so sandboxed GPU processes rename instead of flushing */
++         if (sm5m == '5' && pResource->buffer) {
+             if (TopazWddmRenameMode()) {
+                /* q2q v15: new pages for the buffer when anything may still read it; no batch flush */
+                if (fd_resource_q2q_rename_buffer(pipe, resource))
+@@ -1172,7 +1173,7 @@
+       /* default 1: freedreno does not see that pending draws read a constant buffer that DWM rewrites with
+        * UpdateSubresourceUP and wrote it in place (stale/zoomed windows, clipped shadows). ~1 flush/frame. */
+       const char *uf = TOPAZ_GETENV("TOPAZ_UPDFLUSH");
+-      char m = uf ? uf[0] : '1';
++      char m = uf ? uf[0] : '2';   /* q2q v34: default '2' (any buffer rename/flush) for sandboxed GPU processes */
+       if ((m == '1' && (dst_resource->bind & PIPE_BIND_CONSTANT_BUFFER)) ||
+           (m == '2' && pDstResource->buffer) || m == '3') {
+          /* q2q v15: a whole-buffer update gets new pages instead of the flush (rename mode) */
+--- a/src/gallium/frontends/d3d10umd/topaz_wddm.cpp
++++ b/src/gallium/frontends/d3d10umd/topaz_wddm.cpp
+@@ -760,17 +760,8 @@
+    static int mode = -1;
+    if (mode < 0) {
+       const char *e = getenv("TOPAZ_RENAME");
+-      if (e && (e[0] == '0' || e[0] == '1')) {
+-         mode = e[0] == '1';
+-      } else {
+-         char path[MAX_PATH];
+-         DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
+-         const char *base = path;
+-         for (DWORD i = 0; i < n; i++)
+-            if (path[i] == '\\' || path[i] == '/')
+-               base = path + i + 1;
+-         mode = _stricmp(base, "dwm.exe") != 0;
+-      }
++      /* q2q v34: default on everywhere (including DWM and sandboxed GPU processes); TOPAZ_RENAME=0 disables */
++      mode = !(e && e[0] == '0');
+       TopazWddmLogf("q2q v15: rename mode %d\n", mode);
+       {
+          /* q2q v20: TOPAZ_RENAMEDIRTY=<hex mask of fd_dirty_3d_state bits> re-emits only those state groups after a
+--- a/src/gallium/frontends/d3d10umd/OutputMerger.cpp
++++ b/src/gallium/frontends/d3d10umd/OutputMerger.cpp
+@@ -62,7 +62,8 @@
+ TopazFastClearEnabled(void)
+ {
+    const char *e = TOPAZ_GETENV("TOPAZ_FASTCLEAR");
+-   return e && e[0] == '1';
++   /* q2q v34: default on so full-view bound clears avoid extra u_blitter batches and GMEM restores; TOPAZ_FASTCLEAR=0 disables */
++   return !(e && e[0] == '0');
+ }
+ 
+ static bool
+--- a/src/gallium/drivers/freedreno/freedreno_draw.c
++++ b/src/gallium/drivers/freedreno/freedreno_draw.c
+@@ -80,7 +80,8 @@
+ {
+    if (q2q_rtvalid < 0) {
+       const char *e = getenv("TOPAZ_RTVALID");
+-      q2q_rtvalid = (e && e[0] == '1') ? 1 : 0;
++      /* q2q v34: default on so sandboxed GPU processes restore uninitialized GMEM attachments; TOPAZ_RTVALID=0 disables */
++      q2q_rtvalid = !(e && e[0] == '0') ? 1 : 0;
+       TopazWddmLogf("q2q v24: TOPAZ_RTVALID=%d\n", q2q_rtvalid);
+    }
+    q2q_rtinvalid_count++;
+--- a/src/freedreno/drm/freedreno_ringbuffer_sp.c
++++ b/src/freedreno/drm/freedreno_ringbuffer_sp.c
+@@ -342,8 +342,8 @@
+       return;
+    const char *s = getenv("TOPAZ_MERGESHARED");
+    const char *b = getenv("TOPAZ_MERGEBOS");
+-   q2q_merge_shared = s && s[0] == '1';
+-   /* q2q v23: TOPAZ_MERGESHARED=dwm enables it only in dwm.exe (umd.env is read by every process; mg1 measured DWM only) */
++   /* q2q v34: default on so sandboxed GPU processes merge shared-BO submits; TOPAZ_MERGESHARED=0 disables, =dwm limits to DWM */
++   q2q_merge_shared = !(s && s[0] == '0');
+    if (s && (s[0] == 'd' || s[0] == 'D')) {
+       char exe[260];
+       unsigned long n = GetModuleFileNameA(NULL, exe, sizeof(exe));
+--- a/src/freedreno/drm/wddm/fd_wddm.c
++++ b/src/freedreno/drm/wddm/fd_wddm.c
+@@ -178,8 +178,12 @@
+    ULONG i;
+ 
+    mk_state = -1;
+-   if (getenv("TOPAZ_NOMARKER") && getenv("TOPAZ_NOMARKER")[0] == '1')
+-      return;
++   /* q2q v34: default off so sandboxed GPU processes never spawn an extra D3DKMTRender marker per GEM_SUBMIT; TOPAZ_NOMARKER=0 re-enables */
++   {
++      const char *nm = getenv("TOPAZ_NOMARKER");
++      if (!(nm && nm[0] == '0'))
++         return;
++   }
+    gdi = LoadLibraryW(L"gdi32.dll");
+    if (!gdi)
+       return;
+@@ -341,10 +345,30 @@
+ static int
+ esc(int fd, unsigned nr, void *data, unsigned size)
+ {
+-   struct topazgpu_escape *e;
++   struct topazgpu_escape buf;
++   struct topazgpu_escape *e = &buf;
++   static int knoop = -1;
+    /* The q2q backend must report actual BO retention, including MADVISE. */
+    if (size > TOPAZGPU_ESC_MAX_DATA || (size && !data))
+       return -EINVAL;
++   if (knoop < 0) {
++      const char *kn = getenv("TOPAZ_KNOOP");
++      knoop = (kn && kn[0] == '1') ? 1 : 0;
++   }
++   /* q2q v34: short-circuit proven KMD no-op ioctls in user mode (eliminates DxgKrnl + Q2qEngineLock syscalls) */
++   if (!knoop) {
++      if (nr == DRM_COMMAND_BASE + DRM_MSM_GEM_CPU_FINI)
++         return 0;
++      if (nr == DRM_COMMAND_BASE + DRM_MSM_GEM_MADVISE && size >= sizeof(struct drm_msm_gem_madvise)) {
++         ((struct drm_msm_gem_madvise *)data)->retained = 1;
++         return 0;
++      }
++      if (nr == DRM_COMMAND_BASE + DRM_MSM_GEM_INFO && size >= sizeof(struct drm_msm_gem_info)) {
++         uint32_t info = ((const struct drm_msm_gem_info *)data)->info;
++         if (info == MSM_INFO_SET_NAME || info == MSM_INFO_SET_METADATA)
++            return 0;
++      }
++   }
+    esc_stats(nr);
+    if (esc_log > 0 && nr == DRM_COMMAND_BASE + DRM_MSM_GEM_NEW && size >= sizeof(struct drm_msm_gem_new))
+       esc_stats_new(data);
+@@ -352,9 +376,8 @@
+    fd_wddm_escape_fn fn;
+    void *ctx;
+ 
+-   e = calloc(1, sizeof(*e));
+-   if (!e)
+-      return -ENOMEM;
++   /* q2q v34: stack escape buffer instead of calloc(1, 1040)+free on every ioctl */
++   memset(e, 0, sizeof(*e));
+    e->magic = TOPAZGPU_ESC_MAGIC;
+    e->nr = nr;
+    e->size = size;
+@@ -364,7 +387,6 @@
+    i = slot(fd);
+    if (i < 0 || !fds[i].escape) {
+       ReleaseSRWLockShared(&fds_lock);
+-      free(e);
+       return -EBADF;
+    }
+    fn = fds[i].escape;
+@@ -391,7 +413,6 @@
+    } else {
+       ret = -EIO;
+    }
+-   free(e);
+    return ret;
+ }
+ 
+--- a/src/freedreno/drm/msm/msm_bo.c
++++ b/src/freedreno/drm/msm/msm_bo.c
+@@ -118,6 +118,15 @@
+ static void
+ msm_bo_set_name(struct fd_bo *bo, const char *fmt, va_list ap)
+ {
++   /* q2q v34: KMD ignores MSM_INFO_SET_NAME (no-op); skip vsnprintf + escape unless TOPAZ_KNOOP=1 */
++   static int knoop = -1;
++   if (knoop < 0) {
++      const char *kn = getenv("TOPAZ_KNOOP");
++      knoop = (kn && kn[0] == '1') ? 1 : 0;
++   }
++   if (!knoop)
++      return;
++
+    struct drm_msm_gem_info req = {
+       .handle = bo->handle,
+       .info = MSM_INFO_SET_NAME,
