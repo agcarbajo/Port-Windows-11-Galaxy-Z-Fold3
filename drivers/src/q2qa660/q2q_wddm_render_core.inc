@@ -341,7 +341,7 @@ static NTSTATUS q2q_wddm_driver_caps(const DXGKARG_QUERYADAPTERINFO *info)
     caps.SchedulingCaps.MultiEngineAware = 1; /* required of every WDDM 2.x driver */
     caps.MemoryManagementCaps.PagingNode = 0;
     caps.GpuEngineTopology.NbAsymetricProcessingNodes = 1;
-    caps.WDDMVersion = DXGKDDI_WDDMv2;
+    caps.WDDMVersion = DXGKDDI_WDDMv2_4; /* h4r6e11tp2: exposes KMT_DRIVERVERSION_WDDM_2_4 (0x960) for Task Manager GPU temp */
     caps.SupportNonVGA = TRUE;
     /* wddm16, as the reference miniport: flips are SetVidPnSourceAddress latched at the timer vsync. */
     caps.SchedulingCaps.PreemptionAware = 1;
@@ -427,6 +427,52 @@ static NTSTATUS q2q_wddm_umd_private(const DXGKARG_QUERYADAPTERINFO *info)
     return STATUS_SUCCESS;
 }
 
+/* h4r6e11tp2: Task Manager GPU temperature / clock (WDDM 2.4 types). Read from the governor (q2q_wddm_dcvs11_covbr_ab_cv.inc), nothing estimated:
+ * Q2qDcvsHot = hottest VALID tsens1 sensor of gpuss-0/1 and ddr in deci-C (-1000 = none valid -> 0 = not available);
+ * Q2qDcvsLevel = governor level 0..4 -> GX 315/443/540/676/840 MHz; 0 Hz while Q2qDcvsOn is 0. */
+static volatile LONG Q2qDcvsHot, Q2qDcvsLevel, Q2qDcvsOn; /* h4r6e11tp2: tentative definitions matching governor include */
+static const ULONG Q2qTpMhz[5] = { 315, 443, 540, 676, 840 };
+static NTSTATUS q2q_wddm_tp_copy(const DXGKARG_QUERYADAPTERINFO *info, const VOID *data, ULONG size, ULONG need)
+{
+    if (!info->pOutputData || info->OutputDataSize < need) return STATUS_BUFFER_TOO_SMALL;
+    RtlZeroMemory(info->pOutputData, info->OutputDataSize);
+    RtlCopyMemory(info->pOutputData, data, info->OutputDataSize < size ? info->OutputDataSize : size);
+    return STATUS_SUCCESS;
+}
+static NTSTATUS q2q_wddm_tp_adapter_perf(const DXGKARG_QUERYADAPTERINFO *info)
+{
+    DXGK_ADAPTER_PERFDATA d;
+    LONG hot = Q2qDcvsHot;
+    RtlZeroMemory(&d, sizeof(d));
+    d.Temperature = (hot > 0 && hot < 1500) ? (ULONG)hot : 0;
+    return q2q_wddm_tp_copy(info, &d, sizeof(d), (ULONG)FIELD_OFFSET(DXGK_ADAPTER_PERFDATA, PowerStateOverride));
+}
+static NTSTATUS q2q_wddm_tp_adapter_caps(const DXGKARG_QUERYADAPTERINFO *info)
+{
+    DXGK_ADAPTER_PERFDATACAPS c;
+    RtlZeroMemory(&c, sizeof(c));
+    c.TemperatureMax = 1000;     /* 100.0 C: governor holds lowest level from here */
+    c.TemperatureWarning = 900;  /* 90.0 C: governor thermal cap starts stepping down */
+    return q2q_wddm_tp_copy(info, &c, sizeof(c), (ULONG)sizeof(c));
+}
+static NTSTATUS q2q_wddm_tp_node_perf(const DXGKARG_QUERYADAPTERINFO *info)
+{
+    DXGK_NODE_PERFDATA n;
+    LONG level = Q2qDcvsLevel;
+    RtlZeroMemory(&n, sizeof(n));
+    if (Q2qDcvsOn && level >= 0 && level < 5) n.Frequency = (ULONGLONG)Q2qTpMhz[level] * 1000000ULL;
+    n.MaxFrequency = 840000000ULL;
+    return q2q_wddm_tp_copy(info, &n, sizeof(n), (ULONG)FIELD_OFFSET(DXGK_NODE_PERFDATA, Voltage));
+}
+static NTSTATUS q2q_wddm_tp_gpu_version(const DXGKARG_QUERYADAPTERINFO *info)
+{
+    DXGK_GPUVERSION v;
+    RtlZeroMemory(&v, sizeof(v));
+    RtlStringCbCopyW(v.BiosVersion, sizeof(v.BiosVersion), L"SM8350-GMU");
+    RtlStringCbCopyW(v.GpuArchitecture, sizeof(v.GpuArchitecture), L"Adreno 660");
+    return q2q_wddm_tp_copy(info, &v, sizeof(v), (ULONG)sizeof(v));
+}
+
 static NTSTATUS q2q_wddm_query_adapter_info(const DXGKARG_QUERYADAPTERINFO *info)
 {
     NTSTATUS status;
@@ -436,6 +482,10 @@ static NTSTATUS q2q_wddm_query_adapter_info(const DXGKARG_QUERYADAPTERINFO *info
     else if (info->Type == DXGKQAITYPE_QUERYSEGMENT3) status = q2q_wddm_segments3(info);
     else if (info->Type == DXGKQAITYPE_HISTORYBUFFERPRECISION) status = q2q_wddm_history_precision(info);
     else if (info->Type == DXGKQAITYPE_UMDRIVERPRIVATE) status = q2q_wddm_umd_private(info);
+    else if (info->Type == DXGKQAITYPE_ADAPTERPERFDATA) status = q2q_wddm_tp_adapter_perf(info); /* h4r6e11tp2 */
+    else if (info->Type == DXGKQAITYPE_ADAPTERPERFDATA_CAPS) status = q2q_wddm_tp_adapter_caps(info); /* h4r6e11tp2 */
+    else if (info->Type == DXGKQAITYPE_NODEPERFDATA) status = q2q_wddm_tp_node_perf(info); /* h4r6e11tp2 */
+    else if (info->Type == DXGKQAITYPE_GPUVERSION) status = q2q_wddm_tp_gpu_version(info); /* h4r6e11tp2 */
     else status = STATUS_NOT_SUPPORTED;
     /* Not rate limited beyond the event array: the sequence of types is the evidence. */
     InterlockedIncrement(&Q2qWddmCount[Q2Q_D_QAI]);
@@ -714,6 +764,56 @@ static VOID APIENTRY q2q_wddm_set_stable_power_state(IN_CONST_HANDLE adapter,
 
 /* The render DDIs of interface version 0x5023. Every VidPN/display DDI stays NULL: with no
  * source and no child that is what classifies the adapter as render-only. */
+static volatile LONG Q2qMonLinkCalls;
+static DXGKDDI_UPDATEMONITORLINKINFO q2q_wddm_update_monitor_link_info;
+static NTSTATUS APIENTRY q2q_wddm_update_monitor_link_info(IN_CONST_HANDLE adapter,
+    INOUT_PDXGKARG_UPDATEMONITORLINKINFO link)
+{
+    LONG n;
+    UNREFERENCED_PARAMETER(adapter);
+    if (!link) return STATUS_INVALID_PARAMETER;
+    link->MonitorLinkInfo.Capabilities.Value = 0;
+    link->MonitorLinkInfo.DitheringSupport.Value = 0;
+    n = InterlockedIncrement(&Q2qMonLinkCalls);
+    if (n <= 32)
+        q2q_wddm_event("wddm24_update_monitor_link_info", STATUS_SUCCESS,
+            ((ULONGLONG)link->VideoPresentTargetId << 32) | link->MonitorLinkInfo.UsageHints.Value);
+    return STATUS_SUCCESS;
+}
+static volatile LONG Q2qMpoDisableFlips;
+static NTSTATUS APIENTRY q2q_disp_set_source_address(IN_CONST_HANDLE adapter,
+    IN_CONST_PDXGKARG_SETVIDPNSOURCEADDRESS arguments);
+static DXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY q2q_wddm_set_source_address_mpo;
+static NTSTATUS APIENTRY q2q_wddm_set_source_address_mpo(IN_CONST_HANDLE adapter,
+    IN_CONST_PDXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY mpo)
+{
+    UINT i;
+    LONG n;
+    if (!mpo) return STATUS_INVALID_PARAMETER;
+    if (mpo->pPlanes) {
+        for (i = 0; i < mpo->PlaneCount; ++i) {
+            const DXGK_MULTIPLANE_OVERLAY_PLANE *p = &mpo->pPlanes[i];
+            if (p->Enabled && p->LayerIndex == 0) {
+                DXGKARG_SETVIDPNSOURCEADDRESS sa;
+                RtlZeroMemory(&sa, sizeof(sa));
+                sa.VidPnSourceId = mpo->VidPnSourceId;
+                sa.PrimarySegment = p->AllocationSegment;
+                sa.PrimaryAddress = p->AllocationAddress;
+                sa.hAllocation = p->hAllocation;
+                sa.ContextCount = mpo->ContextCount;
+                sa.Flags = mpo->Flags;
+                sa.Duration = mpo->Duration;
+                return q2q_disp_set_source_address(adapter, &sa);
+            }
+        }
+    }
+    n = InterlockedIncrement(&Q2qMpoDisableFlips);
+    if (n <= 32)
+        q2q_wddm_event("wddm24_mpo_disable_planes_flip", STATUS_SUCCESS,
+            ((ULONGLONG)mpo->VidPnSourceId << 32) | ((ULONGLONG)mpo->Flags.Value << 16) | (mpo->PlaneCount & 0xffffU));
+    return STATUS_SUCCESS;
+}
+
 static VOID q2q_wddm_fill(DRIVER_INITIALIZATION_DATA *init)
 {
     init->DxgkDdiCreateDevice = q2q_wddm_create_device;
@@ -740,5 +840,7 @@ static VOID q2q_wddm_fill(DRIVER_INITIALIZATION_DATA *init)
     init->DxgkDdiGetNodeMetadata = q2q_wddm_get_node_metadata;
     init->DxgkDdiCalibrateGpuClock = q2q_wddm_calibrate_gpu_clock;
     init->DxgkDdiSetStablePowerState = q2q_wddm_set_stable_power_state;
+    init->DxgkDdiUpdateMonitorLinkInfo = q2q_wddm_update_monitor_link_info; /* h4r6e11tp2: mandatory for WDDM >= 2.4 */
     q2q_disp_fill(init);
+    init->DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay = q2q_wddm_set_source_address_mpo; /* h4r6e11tp2: WDDM >= 2.2 path-removal disable-planes flip */
 }

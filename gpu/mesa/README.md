@@ -56,6 +56,14 @@ Geekbench 7 lists a Vulkan GPU only with these features. Details and checks in
 `q2q-turnip-a660-buffer-count.patch` (on top of the previous one): an A660 buffer descriptor counts at most 2^27
 elements. A larger binding (beyond `maxStorageBufferRange`) is clamped to that count instead of wrapping.
 
+## D3D10/11 Chromium / ANGLE CPU optimization (`v33`)
+
+`q2q-mesa-chrome-perf-v33.patch` (applies on top of `q2q-mesa.patch`):
+
+- `src/gallium/frontends/d3d10umd/Device.cpp` (`Flush` and `DestroyDevice`): submits deferred shared-BO batches to the KMD ring via `fd_pipe_fence_submitted` without waiting for GPU completion (controlled by `TOPAZ_FLUSHSUBMIT`, on by default), allowing `TOPAZ_MERGESHARED=1` globally across Chromium/ANGLE and DWM with exact cross-device synchronization.
+- `src/gallium/drivers/freedreno/freedreno_resource.c` (`fd_resource_q2q_rename_buffer`): marks only the `fd_dirty_3d_state` bits relevant to the renamed buffer's bind flags (`CONST` / `VERTEX` / `INDEX` / `SHADER_BUFFER` / `SAMPLER_VIEW` / `STREAM_OUTPUT`, controlled by `TOPAZ_RENAMEDIRTY`, on by default) instead of dirtying all 3D pipeline state on every `MAP_WRITE_DISCARD`.
+- On-device A/B (`q2q_angle_bench`, 200 frames × 400 per-draw CB/VB renames): cuts CPU time per frame by 55.3 % (2.969 → 1.328 ms/frame, 317.9 → 748.3 fps) while preserving 100 % pixel accuracy across single-device and cross-device shared-texture compositing.
+
 ## Driver version (version resource)
 
 DXGI reports the file version of the DLL named in `UserModeDriverName` (the ARM64X forwarder
@@ -74,5 +82,5 @@ DWM included. The defaults in use:
 | --- | --- |
 | `TOPAZ_RENAME=1` | Whole-buffer overwrites get new pages instead of a flush, also in DWM |
 | `TOPAZ_NOMARKER=1` | No scheduler marker before each GPU submit |
-| `TOPAZ_MERGESHARED=dwm` | DWM submits that touch shared surfaces are merged like any other (DWM only) |
+| `TOPAZ_MERGESHARED=1` | Submits touching shared surfaces are merged globally across Chromium/ANGLE and DWM (`v33` flushes deferred submits to the KMD ring without GPU wait on `Flush()`) |
 | `TOPAZ_RTVALID=1` | Render targets are always restored into GMEM (fixes ghost icons and dotted rows in app windows) |

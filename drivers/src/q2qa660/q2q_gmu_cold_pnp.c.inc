@@ -280,6 +280,7 @@ static VOID dpc_routine(const PVOID context)
 
 static VOID unload(VOID)
 {
+    q2q_engine_stop(); /* h4r6e11tp2: StopDeviceAndReleasePostDisplayOwnership skips stop_device; quiesce engine before unmap */
     q2q_wddm_stopped("wddm_unload_events_recorded");
     trace("dxgk_ddi_unload", STATUS_SUCCESS);
     close_journal();
@@ -323,7 +324,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT object, PUNICODE_STRING path)
         close_journal();
         return status;
     }
-    init.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_0;
+    init.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_4; /* h4r6e11tp2: WDDM 2.4 for Task Manager perf data + UpdateMonitorLinkInfo */
     init.DxgkDdiAddDevice = add_device;
     init.DxgkDdiStartDevice = start_device;
     init.DxgkDdiStopDevice = stop_device;

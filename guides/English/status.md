@@ -3,7 +3,7 @@
 [Home](../../README.md) | **English** | [Español](../Spanish/status.md)
 
 - Device: **Samsung Galaxy Z Fold3 — SM-F926B / q2q**
-- Last updated: **2026-12-16**
+- Last updated: **2026-12-17**
 - Releases: none yet
 
 ✅ Working · ⚠️ Partial · ❌ Not working · ❔ Not tested
@@ -64,7 +64,7 @@ validation: it binds a 547 MiB storage buffer, and the A660 descriptors reach 25
 | Feature | Status | Notes |
 | --- | :---: | --- |
 | Battery | ✅ | Own driver for the MAX77705 fuel gauge; both packs reported as one battery; battery temperature from the PMIC ADC thermistor |
-| Temperatures | ✅ | SoC sensors (TSENS) as ACPI thermal zones: `\_TZ.CPUL`, `CPUB`, `GPUS`, `NSPS`, `DDRM`, `MDMS`, `CAMS`, `VIDS`, `AOSS` (performance counter "Thermal Zone Information", WMI `MSAcpi_ThermalZoneTemperature`). Task Manager's GPU temperature needs a WDDM 2.4 driver: not available |
+| Temperatures | ✅ | SoC sensors (TSENS) as ACPI thermal zones (`\_TZ.CPUL`, `CPUB`, `GPUS`, `NSPS`, `DDRM`, `MDMS`, `CAMS`, `VIDS`, `AOSS`); live Adreno 660 GPU temperature and clock (315–840 MHz) reported to Task Manager via WDDM 2.4 (`ADAPTERPERFDATA` / `NODEPERFDATA`) |
 | Charging | ⚠️ | Charges from the PC cable and from a powered USB-C hub |
 | Sleep / resume | ❔ | Hibernation disabled |
 

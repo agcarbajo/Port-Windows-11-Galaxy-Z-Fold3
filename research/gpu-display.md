@@ -11,12 +11,12 @@ How GPU acceleration and the displays were brought up on the Fold3: design and m
  D3D9–12 game ► DXVK / vkd3d-proton ─► turnip (Vulkan, ARM64X) ─┤
  OpenGL app ──► zink (WGL, ARM64X) ──► turnip ──────────────────┤
                                                                 ▼
-                     Q2qA660Pnp.sys — WDDM 2.0 miniport (kernel)
-                       GPU: GMU / HFI power-up, ZAP, CP ringbuffer, SMMU, fences, DCVS
+                     Q2qA660Pnp.sys — WDDM 2.4 miniport (kernel)
+                       GPU: GMU / HFI power-up, ZAP, CP ringbuffer, SMMU, fences, DCVS, Task Manager temp/clock
                        Display: MDP scanout of both panels, vsync, DSI commands
 ```
 
-- **Kernel driver.** Our own WDDM 2.0 miniport, started from the Adreno 610 driver of
+- **Kernel driver.** Our own WDDM 2.4 miniport, started from the Adreno 610 driver of
   [topaz-woa](https://github.com/MakrSas/topaz-woa) and rewritten for the A660 and the Fold3
   panels. It exposes an msm-DRM-like interface (buffer objects, submits, fences) to user mode
   through WDDM escapes, so Mesa's freedreno and turnip drivers run with small Windows backends.
@@ -52,6 +52,8 @@ How GPU acceleration and the displays were brought up on the Fold3: design and m
 | Touch keyboard drawing glitches | Missing synchronisation of mapped buffers in the UMD | Fixed |
 | GPU only after ~35 s | Early `DriverEntry` failed on a registry flush during boot; volatile key instead | GPU from the first frame |
 | Incomplete WebGL canvases in browsers | 4× MSAA support enabled by default in the UMD | WebGL renders correctly (~85–95 fps) |
+| High CPU in Chromium / ANGLE draw loops | `UMD v33` (`q2q-mesa-chrome-perf-v33.patch`): minimal `fd_dirty_3d_state` mask on buffer rename + zero-wait `fd_pipe_fence_submitted` on `Flush()` enabling `TOPAZ_MERGESHARED=1` | -55.3 % CPU ms/frame (2.35× fps) in CB/VB rename loop; 100 % pixel match across cross-device shared textures |
+| GPU temperature missing in Task Manager | `h4r6e11tp2`: WDDM 2.4 (`0x9006`/`0x2400`), `DxgkDdiUpdateMonitorLinkInfo`, DIRQL-safe `DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay` for path removal, and `ADAPTERPERFDATA` / `NODEPERFDATA` / `GPUVERSION` from live `tsens1` + DCVS | Live GPU temperature (°C) and clock (315–840 MHz) in Task Manager |
 
 ## External display (USB-C)
 

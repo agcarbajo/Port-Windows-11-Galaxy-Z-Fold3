@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-17
+
+- GPU / KMD (`h4r6e11tp2`, `drivers/src/q2qa660`, `services/Q2qDpxDaily` `ev15`):
+  - Upgraded the WDDM interface to WDDM 2.4 (`DXGKDDI_INTERFACE_VERSION_WDDM2_4`, `DXGKDDI_WDDMv2_4`) on top of `h4r6e11`, preserving all multi-posture external HDMI fixes while exposing live Adreno 660 GPU temperature and clock to Windows Task Manager (`DXGKQAITYPE_ADAPTERPERFDATA`, `DXGKQAITYPE_ADAPTERPERFDATA_CAPS` 100 °C max / 90 °C warning, `DXGKQAITYPE_NODEPERFDATA` 315–840 MHz from the DCVS governor, and `DXGKQAITYPE_GPUVERSION` `Adreno 660` / `SM8350-GMU`).
+  - Added mandatory WDDM 2.4 `DxgkDdiUpdateMonitorLinkInfo`, DIRQL-safe `DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay` (handles WDDM >= 2.2 plane-disable flips on VidPN path removal without requiring MPO caps), and `q2q_engine_stop()` in `DxgkDdiUnload`.
+  - Verified on device across multiple clean boots (`tp4`, `tp5`, `um33`, `ch1`, `ch2`): live Task Manager syscall probe (`D3DKMTQueryAdapterInfo` 13/61/62/63/64) reports WDDM 2.4 (`0x960`), idle 48–52 °C at 315 MHz rising to 67–89 °C at 676–840 MHz under D3D11 load, and clean external monitor hot-plug and unplug with zero BSODs, TDRs, or dumps.
+- Mesa D3D10/11 UMD (`v33`, `gpu/mesa/q2q-mesa-chrome-perf-v33.patch`, `gpu/mesa/README.md`):
+  - `Device.cpp` (`Flush` and `DestroyDevice`): submits deferred shared-BO batches to the KMD ring via `fd_pipe_fence_submitted` without waiting for GPU completion (`TOPAZ_FLUSHSUBMIT`, default on), enabling `TOPAZ_MERGESHARED=1` globally across Chromium/ANGLE and DWM.
+  - `freedreno_resource.c` (`fd_resource_q2q_rename_buffer`): computes a minimal `fd_dirty_3d_state` mask from buffer bind flags (`TOPAZ_RENAMEDIRTY`, default on) instead of marking all 3D state dirty on every `MAP_WRITE_DISCARD`.
+  - Verified on device via in-boot A/B (`q2q_angle_bench`): -55.3 % CPU ms/frame (`2.969 -> 1.328 ms/frame`, `317.9 -> 748.3 fps`, `16/16` pixel match) in 80,000-draw CB/VB rename loops, and `36/36` pixel match with -33 % kernel CPU in cross-device shared-texture compositing under `TOPAZ_MERGESHARED=1`.
+
 ## 2026-12-16
 
 - Display / KMD (`h4r6e11`, `drivers/src/q2qa660`, `services/Q2qDpxDaily` `ev13`):

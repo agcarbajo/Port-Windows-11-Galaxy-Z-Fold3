@@ -36,7 +36,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | GPS | ❌ | The driver loads but gets no fix |
 | USB | ✅ | Host mode: hubs, keyboard, mouse |
 | Battery | ✅ | Both packs reported as one battery; battery temperature |
-| Temperatures | ✅ | CPU, GPU, NPU, memory, modem and camera sensors as Windows thermal zones (Task Manager shows the GPU temperature as not available) |
+| Temperatures | ✅ | CPU, GPU, NPU, memory, modem and camera sensors as Windows thermal zones; live Adreno 660 GPU temperature and clock in Task Manager (WDDM 2.4) |
 | Charging | ⚠️ | From the PC cable and from a powered USB-C hub |
 | Buttons | ✅ | Power, volume up, volume down |
 | Storage (UFS) | ✅ | |

@@ -1,0 +1,92 @@
+--- a/src/gallium/frontends/d3d10umd/Device.cpp
++++ b/src/gallium/frontends/d3d10umd/Device.cpp
+@@ -45,6 +45,7 @@
+ #include "Debug.h"
+ 
+ extern "C" void fd_wddm_detach(void *ctx);   /* TopazGpu: freedreno/drm/wddm/fd_wddm.c */
++extern "C" void fd_pipe_fence_submitted(struct pipe_context *pctx, struct pipe_fence_handle *fence);   /* q2q v33 */
+ 
+ #include "util/u_sampler.h"
+ #include <stdlib.h>
+@@ -357,7 +358,14 @@
+    Device *pDevice = CastDevice(hDevice);
+    struct pipe_context *pipe = pDevice->pipe;
+ 
+-   pipe->flush(pipe, NULL, 0);
++   {
++      struct pipe_fence_handle *fence = NULL;
++      pipe->flush(pipe, &fence, 0);
++      if (fence) {
++         fd_pipe_fence_submitted(pipe, fence);   /* q2q v33: drain deferred submits before dealloc */
++         pipe->screen->fence_reference(pipe->screen, &fence, NULL);
++      }
++   }
+    TopazWddmDeallocFlush(pDevice, "destroy device");   /* q2q v32 */
+ 
+    for (i = 0; i < PIPE_MAX_SO_BUFFERS; ++i) {
+@@ -469,8 +477,23 @@
+    LOG_ENTRYPOINT();
+ 
+    struct pipe_context *pipe = CastPipeContext(hDevice);
+-
+-   pipe->flush(pipe, NULL, 0);
++   static int flush_submit = -1;
++   if (flush_submit < 0) {
++      const char *e = getenv("TOPAZ_FLUSHSUBMIT");
++      flush_submit = !(e && e[0] == '0');
++      TopazWddmLogf("q2q v33: TOPAZ_FLUSHSUBMIT %s\n", flush_submit ? "on" : "off");
++   }
++   if (flush_submit) {
++      /* q2q v33: submit deferred shared-BO batches to the KMD ring without waiting on GPU */
++      struct pipe_fence_handle *fence = NULL;
++      pipe->flush(pipe, &fence, 0);
++      if (fence) {
++         fd_pipe_fence_submitted(pipe, fence);
++         pipe->screen->fence_reference(pipe->screen, &fence, NULL);
++      }
++   } else {
++      pipe->flush(pipe, NULL, 0);
++   }
+    TopazWddmDeallocFlush(CastDevice(hDevice), "flush");   /* q2q v32 */
+ }
+ 
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -1907,11 +1907,33 @@
+       /* q2q v17: re-emit ALL state at the next draw, as the batch flush that this rename replaces did (a new batch
+        * starts all-dirty); v16's slot-0 rebind alone did not restore Super Monkey Ball (smb30) */
+       if (pctx) {
+-         /* q2q v20: TOPAZ_RENAMEDIRTY selects what is re-emitted; unset = all, as v17/v18 */
+-         if (fd_q2q_rename_dirty_mask)
++         /* q2q v33: derive minimal dirty mask from prsc->bind unless TOPAZ_RENAMEDIRTY=0/all or explicit hex mask */
++         if (fd_q2q_rename_dirty_mask) {
+             q2q_rename_dirty(fd_context(pctx), fd_q2q_rename_dirty_mask);
+-         else
+-            fd_context_all_dirty(fd_context(pctx));
++         } else {
++            static int auto_dirty = -1;
++            if (auto_dirty < 0) {
++               const char *e = getenv("TOPAZ_RENAMEDIRTY");
++               auto_dirty = !(e && (e[0] == '0' || ((e[0] == 'a' || e[0] == 'A') && (e[1] == 'l' || e[1] == 'L'))));
++            }
++            const unsigned known = PIPE_BIND_CONSTANT_BUFFER | PIPE_BIND_VERTEX_BUFFER |
++                                   PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_BUFFER |
++                                   PIPE_BIND_SHADER_IMAGE | PIPE_BIND_STREAM_OUTPUT |
++                                   PIPE_BIND_INDEX_BUFFER | PIPE_BIND_CUSTOM | PIPE_BIND_LINEAR;
++            if (auto_dirty && prsc->bind != 0 && (prsc->bind & ~known) == 0) {
++               uint32_t bind_mask = 0;
++               if (prsc->bind & PIPE_BIND_CONSTANT_BUFFER) bind_mask |= FD_DIRTY_CONST;
++               if (prsc->bind & PIPE_BIND_VERTEX_BUFFER)   bind_mask |= FD_DIRTY_VTXBUF;
++               if (prsc->bind & PIPE_BIND_SAMPLER_VIEW)    bind_mask |= FD_DIRTY_TEX;
++               if (prsc->bind & PIPE_BIND_SHADER_BUFFER)   bind_mask |= FD_DIRTY_SSBO;
++               if (prsc->bind & PIPE_BIND_SHADER_IMAGE)    bind_mask |= FD_DIRTY_IMAGE;
++               if (prsc->bind & PIPE_BIND_STREAM_OUTPUT)   bind_mask |= FD_DIRTY_STREAMOUT;
++               if (bind_mask)
++                  q2q_rename_dirty(fd_context(pctx), bind_mask);
++            } else {
++               fd_context_all_dirty(fd_context(pctx));
++            }
++         }
+       }
+       return true;
+    }
