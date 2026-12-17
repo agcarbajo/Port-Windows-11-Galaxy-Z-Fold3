@@ -10,8 +10,8 @@
 
 | Component | Purpose |
 | --- | --- |
-| `Q2qA660Pnp.sys` | WDDM 2.0 display miniport: GPU, both panels, vsync, brightness, 60/120 Hz |
-| `q2qa660umd*.dll` | Direct3D 10/11 user-mode driver (Mesa freedreno), ARM64X for ARM64 and x64 processes |
+| `Q2qA660Pnp.sys` | WDDM 2.4 display miniport: GPU, inner/cover/USB-C DisplayPort displays, vsync, brightness, 60/120 Hz, live Task Manager GPU temperature and clock |
+| `q2qa660umd*.dll` + `umd.env` | Direct3D 10/11 user-mode driver (Mesa freedreno `v33`), ARM64X for ARM64 and x64 processes, plus `C:\ProgramData\topaz\umd.env` |
 | `q2qa660vk*.dll` | Vulkan driver (Mesa turnip), ARM64X |
 | `q2qa660gl*.dll` | OpenGL 4.6 (Mesa zink over Vulkan), ARM64X |
 | `vulkan-1.dll` | Khronos Vulkan loader for ARM64 and x64 processes, copied to `System32` |
@@ -75,3 +75,28 @@ The tool changes nothing outside the game folder and needs no registry edits. Fi
 are kept in `<game>\.q2q-backup\` and restored by `-Uninstall`.
 
 32-bit x86 games are supported: the package includes x86 builds of the D3D11 and Vulkan drivers.
+
+## Browsers and desktop performance
+
+- **Generic D3D11 / ANGLE optimization (`UMD v33` + `umd.env`):** installed system-wide by `q2qa660gpu.inf` (`C:\ProgramData\topaz\umd.env` with `TOPAZ_RENAME=1`, `TOPAZ_NOMARKER=1`, `TOPAZ_MERGESHARED=1`, `TOPAZ_RTVALID=1`). Nothing is hardcoded for a specific browser: every Chromium-based browser (Chrome, Edge, Brave, Vivaldi, Opera), Electron app (VS Code, Discord, Steam), Firefox (WebRender D3D11), and DWM benefits automatically on any clean installation.
+- **Optional Windows Defender browser startup tip:** on ARM64 Windows, Defender (`MsMpEng.exe`) can spike CPU when a browser opens hundreds of internal `.pak`, cache, and extension files at startup. To keep real-time protection active on downloaded files, do **not** use process exclusions (`-ExclusionProcess`) and do **not** exclude `Downloads`. Optionally, from an elevated PowerShell prompt on any clean install, you can exclude only the installed program and profile folders of your Chromium browsers:
+
+```powershell
+$paths = @(
+  "$env:ProgramFiles\Google\Chrome",
+  "${env:ProgramFiles(x86)}\Google",
+  "$env:LOCALAPPDATA\Google\Chrome",
+  "${env:ProgramFiles(x86)}\Microsoft\Edge",
+  "$env:ProgramFiles\Microsoft\Edge",
+  "$env:LOCALAPPDATA\Microsoft\Edge",
+  "$env:ProgramFiles\BraveSoftware\Brave-Browser",
+  "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser",
+  "$env:ProgramFiles\Vivaldi",
+  "$env:LOCALAPPDATA\Vivaldi",
+  "$env:LOCALAPPDATA\Programs\Opera",
+  "$env:LOCALAPPDATA\Opera Software"
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+if ($paths.Count) { Add-MpPreference -ExclusionPath $paths }
+```
+
+To revert: `Remove-MpPreference -ExclusionPath $paths`.
