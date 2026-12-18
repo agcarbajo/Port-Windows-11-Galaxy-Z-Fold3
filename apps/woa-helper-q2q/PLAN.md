@@ -1,6 +1,6 @@
 # WOA Helper q2q: plan de arranque dual Android / Windows
 
-**Estado (2026-12-06):** instalada la **0.3.0** (sección 8): el botón diario escribe la UEFI diaria tz1 43c95c66. Historia: 0.1.0 probada en los dos sentidos el 2026-11-24; 0.2.0 (sección 7) fijaba 0bf3453a.
+**Estado (2026-12-18):** versión **0.8.0-q2q** (sección 9): el botón diario escribe la UEFI diaria `cam3` `4918dd5b` (`rr4` + `SSDT-Q2QCAMP` + `SSDT-Q2QCAM3`). Historia: 0.1.0 probada en los dos sentidos el 2026-11-24; 0.2.0 fijaba 0bf3453a; 0.3.0 fijaba tz1 43c95c66; 0.6.0 fijaba dsp1 865857e7; 0.7.1 fijaba rr4 3d34f21b.
 
 **Estado original (2026-11-24): PREPARADO SOLO EN EL PC, sin probar.** No se ha instalado nada en el teléfono, no se ha usado ADB y no se ha escrito ninguna partición. Las comprobaciones son estáticas o del host: tests del back end con dispositivos simulados por archivos, self-test x64 de la herramienta Windows y verificación de la firma del APK. Ninguna acredita el comportamiento en el teléfono.
 
@@ -211,3 +211,10 @@
 - **Back end** (SHA-256 `5fcb17b5…`): `DAILY_UEFI_SHA` = **43c95c66** (`build/q2q-release-uefi-20261206T134627Z`, l1v2 + SSDT Q2QTZ). Nada más cambia; `tests/test_backend.sh` ALL PASS (WSL).
 - **APK** `build/woa-helper-q2q-20261206T145711Z/woa-helper-q2q-0.3.0-q2q-testsigned.apk` **f5f52505**, versionCode 3, misma clave de pruebas.
 - **Instalado [A]:** `adb install -r` en Android; `/data/media/0/WOAHelperQ2Q/UEFI/daily-tz1-43c95c66.img` + `.sha256` (u0_a305:media_rw, 660, contexto como la anterior), un hash = 43c95c66. `list-uefi` del back end instalado: una sola imagen con el hash fijado. `daily-0bf3453a.img` y EU3e quedan como reserva (no coinciden con el pin diario).
+
+## 9. Versión 0.8.0-q2q (2026-12-18): UEFI diaria cam3 4918dd5b
+
+- **Motivo:** alinear el botón diario de Android con la UEFI `cam3` (`4918dd5b`, `rr4` + `SSDT-Q2QCAMP` + `SSDT-Q2QCAM3`) para conservar el menú Vol+ `Reboot to recovery (TWRP)`, la restauración automática de marcadores `\q2q\*.once` (IPA y SPSS/huella) y las tablas ACPI de cámaras al alternar entre Android y Windows.
+- **Back end:** `DAILY_UEFI_SHA` = **`4918dd5bbac6c831e73b6b9d481500b996dc77acdd10e013cf92057e0cb28a10`** (`build/q2q-release-uefi-cam3-20261217T042409Z`). `EU3E_UEFI_SHA` (`e445d308`) se conserva como reserva.
+- **App:** `versionCode="9"`, `versionName="0.8.0-q2q"`, misma clave de pruebas (`adb install -r`).
+- **Imagen en Android:** `/data/media/0/WOAHelperQ2Q/UEFI/daily-cam3-4918dd5b.img` + `.sha256`; las copias `daily-*` antiguas se archivan en `UEFI/archive/` para mantener una sola candidata diaria.

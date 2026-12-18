@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-18
+
+- Cameras (bring-up parked at a stable checkpoint; `research/cameras.md`, `uefi/acpi/ssdt/SSDT-Q2QCAMP.asl`, `SSDT-Q2QCAM3.asl`, `drivers/src/q2qcamflt`, `drivers/src/q2qcampwr`, `drivers/src/q2qisp580`, `drivers/src/q2qa660` `h4r6e11tp2cam`, `drivers/tools/make_pep_camcc.py`, `tools/camera/`, `services/Q2qDpxDaily` `ev16`):
+  - Added SM8350 (`lahaina-camcc-v2`) camera clock/GDSC/PLL/QoS patching for `qcpep8350.sys` (100 `.data` corrections) and camera ACPI SSDTs (`Q2QCAMP`, `Q2QCAM3` with 6 CSIPHYs, `JPGE`, `VFE0`, and all 5 Fold3 sensors including the inner under-display camera `CAMI`).
+  - Added KMDF upper filter `q2qcamflt` for Fold3 `s2mpb02` main/sub rails, `pca953x@22` pin 21, sensor resets, direct `CSIPHY4`/`CSIPHY5` MMIO clock gating, virtual I2C masters `4` (Tele `HI1337`) and `5` (Inner UDC `IMX374`, uncoalesced MCU SRAM writes), and `Live\UdcMaskActive` signaling.
+  - Extended `Q2qA660Pnp` (`h4r6e11tp2cam`, opt-in behind `Parameters\Q2qAvsChild` and `Parameters\Q2qUdcMask`) with the `VIDEO\QCOM_AVStream_8350` WDDM `TypeOther` child, `SCB_DXM_INTERFACE`, and inner OLED `DSI0` UDC self-mask packet control (verified live `0 -> 1 -> 0` synchronized with the inner camera).
+  - Added position-independent Titan 580 runtime translation shim `q2qisp580` (`.q2q` section, 26 ARM64 trampolines for VFE580/CSID580 MMIO, IRQs, per-PHY bus client sizing, Dual-IFE Master `PP_CLC_CAMIF` sync, and HFI `PROCESS_FRAME` ring translation) plus host builders for `Parameter Parser V2.0.0` sensor module conversion (`1910091319 -> 1909111339`), AeoB blobs, 6-PHY/`>1.5 Gbps` `MPCS`, and 5-camera AVStream exposure.
+  - Verified on device with zero crashes, BSODs, or TDRs (`Adreno 660=OK`, `sensors=2`, `10/10` camera PnP `OK`, all 5 sensors chip-ID verified over I2C and opened in Media Foundation): Cover Front (`IMX471`, `IFE2`) reaches `SOF`, `Epoch0`, `CAMIF_EOF`, `BUF_DONE` on all 3 composite groups (`composite1/3/5`), and 26 `IPE_PROCESS_FRAME` ACKs; Dual-IFE rear cameras (`IFE0`/`IFE1`) reach `SOF`, `Epoch0`, `CAMIF_EOF`, and `composite1` `BUF_DONE`. User-mode frame delivery (`ReadSample`) remains pending.
+- Dual boot (`apps/woa-helper-q2q` `0.8.0-q2q`, daily UEFI `cam3` `4918dd5b`):
+  - Updated `WOA Helper q2q` to `0.8.0-q2q` (`versionCode="9"`, `DAILY_UEFI_SHA = 4918dd5b` `cam3` = `rr4` + `Q2QCAMP` + `Q2QCAM3`), verified live on Android (`check`, backup of Magisk boot `2e6b41fd`, and `quickboot-pinned daily` readback `4918dd5b`).
+
 ## 2026-12-17
 
 - GPU / KMD (`h4r6e11tp2`, `drivers/src/q2qa660`, `services/Q2qDpxDaily` `ev15`):

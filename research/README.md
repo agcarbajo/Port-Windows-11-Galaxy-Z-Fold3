@@ -10,3 +10,4 @@ Technical summaries of the port. They describe the design and results; they are 
 | [benchmarks.md](benchmarks.md) | Geekbench 7: why it found no GPU, 8-bit storage and int8 for turnip on a6xx; CPU core placement |
 | [cellular-sim.md](cellular-sim.md) | Second SIM slot and eSIM: dual SIM layout of the modem, why Windows only uses slot 1 |
 | [sustained-load.md](sustained-load.md) | CPU throttling under load, native ARM64 JDK for Android builds, GPU thermal cap |
+| [cameras.md](cameras.md) | Spectra 580 ISP bring-up, 5-camera ACPI/PEP/filter stack, Titan 580 shim, inner OLED UDC self-mask (in progress) |

@@ -41,7 +41,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Buttons | ✅ | Power, volume up, volume down |
 | Storage (UFS) | ✅ | |
 | Audio | ❔ | |
-| Cameras | ❔ | |
+| Cameras | ⚠️ | Bring-up in progress: all 5 sensors powered/ID-verified and enumerated in Windows (`10/10` PnP `OK`), inner OLED UDC self-mask active, ISP streaming IRQs active; user-mode frame delivery still pending ([notes](research/cameras.md)) |
 | Fingerprint | ✅ | Windows Hello: enrollment from Settings and unlock, on Samsung's TrustZone app; needs an account with a PIN |
 | S Pen | ❔ | |
 | Sleep / resume | ❔ | Hibernation disabled |
@@ -70,7 +70,7 @@ The source code is in this repository; the ready-to-install driver package and i
 | [`apps/woa-helper-q2q/`](apps/woa-helper-q2q) | Dual boot: Android app and the Windows "Switch to Android" tool |
 | [`tools/`](tools) | Firmware include generator for the GPU driver |
 | [`guides/`](guides) | Status page and guides |
-| [`research/`](research) | Technical notes: GPU / display bring-up, automatic return to TWRP |
+| [`research/`](research) | Technical notes: GPU / display bring-up, cameras, fingerprint, cellular, audio, automatic return to TWRP |
 
 ## Maintainer
 

@@ -9,7 +9,8 @@ Driver set for Windows 11 ARM64 on the Galaxy Z Fold3 (`q2q`, SM-F926B).
 | `components/Touch/q2q_stm_spi` | Main display touch driver (test-signed). Source: `src/q2q_stm_spi` |
 | `components/PEP/q2q_pep_lmh` | Qualcomm PEP with the LMH interrupt mask fix. Only the INF is kept here: the binary is generated from the BSP |
 | `components/WLAN/qcwlanhsp8380` | Qualcomm Wi-Fi 1.0.4516.4000, WHQL, from the Microsoft Update Catalog (downloaded) |
-| `src/q2qa660` | Adreno 660 / display kernel driver (WDDM): GPU, inner and cover panels, USB-C DisplayPort |
+| `src/q2qa660` | Adreno 660 / display kernel driver (WDDM 2.4): GPU, inner and cover panels, USB-C DisplayPort, opt-in AVStream child and inner OLED UDC self-mask |
+| `src/q2qcamflt`, `src/q2qcampwr`, `src/q2qisp580` | Camera bring-up stack: Fold3 power/reset/virtual-I2C filter (`ACPI\QCOM1A32`), hardware probe, and Titan 580 `.q2q` ISP translation shim (in progress; see [`research/cameras.md`](../research/cameras.md)) |
 | `src/q2q_stm_spi` | Touch driver source: inner panel (SPI) and cover panel (I2C) builds, INFs in `inf/` |
 | `src/q2qbatt` | Battery and USB-C driver: fuel gauge, VBUS, USB-PD / DisplayPort alt mode |
 | `src/q2qspss` | SPU link (GLINK), secure NVM server and SPL listener for the fingerprint path (trial driver) |
@@ -19,6 +20,7 @@ Driver set for Windows 11 ARM64 on the Galaxy Z Fold3 (`q2q`, SM-F926B).
 | `inf/` | INFs of the q2q packages for the modem / IPA path (`q2qipa`, `q2qrfsfile`, `q2qmssdep`) |
 | `tools/Fetch-Dependencies.ps1` | Downloads the BSP, the Wi-Fi package and DriverUpdater (pinned hashes / commits) and generates the PEP |
 | `tools/make_pep_lmh.py` | Patches the BSP `qcpep8350.sys` (three instructions) into the LMH-fixed PEP |
+| `tools/make_pep_camcc.py` | Patches SM8350 (`lahaina-camcc-v2`) camera clock, GDSC, PLL, and QoS entries in `qcpep8350.sys` |
 | `tools/make_qcsensors_q2q.py` | Patches the BSP `qcSensors.dll`: light sensor readings, proximity events and the cover light sensor (second Windows light sensor) |
 | `tools/Install-Drivers.ps1` | Installs everything into the phone's offline Windows partition and applies the q2q defaults |
 | `tools/make_definition.py` | Regenerates `definitions/q2q.xml` from `bsp/` and `components/` |

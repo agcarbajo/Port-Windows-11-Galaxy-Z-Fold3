@@ -91,3 +91,5 @@ Bluetooth also needs a PEP with corrected clock data for the UART (`gcc_qupv3_wr
 opening the UART bug-checks (0x14E).
 
 Since 2026-12-15 the daily image (`rr4`, `3d34f21b`) also includes `drivers/Q2qRebootRecovery` (`Q2qRebootRecoveryDxe` and `Q2qRebootRecoveryApp`), which registers a `Reboot to recovery (TWRP)` entry in the firmware boot menu (via the `misc` BCB) and restores any `\q2q\*.once` markers consumed during `ReadyToBoot` before resetting into recovery.
+
+Since 2026-12-18 the daily image (`cam3`, `4918dd5b`) builds on `rr4` by adding `SSDT-Q2QCAMP` (`CAMP` `QCOM1A32`, SM8350 DT resources) and `SSDT-Q2QCAM3` (`MPCS` 6-CSIPHY, `JPGE`, `VFE0` with 23 SM8350 IRQs, and all 5 Fold3 camera sensor nodes including the inner under-display camera `CAMI`).

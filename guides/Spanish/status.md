@@ -3,7 +3,7 @@
 [Inicio](../../README.md) | [English](../English/status.md) | **Español**
 
 - Dispositivo: **Samsung Galaxy Z Fold3 — SM-F926B / q2q**
-- Última actualización: **2026-12-17**
+- Última actualización: **2026-12-18**
 - Releases: todavía ninguna
 
 ✅ Funciona · ⚠️ Parcial · ❌ No funciona · ❔ Sin probar
@@ -75,7 +75,7 @@ enlaza un búfer de almacenamiento de 547 MiB y los descriptores de la A660 lleg
 | Botones de encendido y volumen | ✅ | |
 | Almacenamiento (UFS) | ✅ | |
 | Audio | ⚠️ | El micrófono funciona (micrófono principal, driver propio sobre el ADSP, dispositivo de captura normal); altavoces aún no |
-| Cámaras | ❔ | |
+| Cámaras | ⚠️ | En desarrollo (aparcado en punto estable): los 5 sensores alimentados y verificados por ID I2C (`IMX555`, `IMX471`, `IMX374` UDC, `HI1337`, `IMX258`), `10/10` dispositivos PnP `OK`, enumerados/abiertos en Media Foundation, automáscara OLED UDC activa en `DSI0` e interrupciones de streaming activas en el ISP Spectra 580; pendiente la entrega final de fotogramas a usuario ([notas](../../research/cameras.md)) |
 | S Pen | ✅ | Pantalla interior; driver propio |
 
 ## Problemas conocidos

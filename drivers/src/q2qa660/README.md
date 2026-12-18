@@ -4,7 +4,7 @@ WDDM miniport for the Adreno 660 and the three displays of the Fold3 (inner pane
 USB-C DisplayPort). Started from the Adreno 610 driver of
 [topaz-woa](https://github.com/MakrSas/topaz-woa) and rewritten for the A660.
 
-These are the sources of the build currently in use (`h4r6e11tp2`: WDDM 2.4 interface exposing live Adreno 660 GPU temperature and clock to Windows Task Manager with `DxgkDdiUpdateMonitorLinkInfo` and DIRQL-safe `DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay` path-removal handling, 768 MiB single-buffer limit, full-EDID USB-C DisplayPort modes up to 120 Hz with hardware-locked vsync, decoupled `VidPnSourceId` -> `VidPnTargetId` routing across compacted multi-posture topologies, and Windows 11 Settings refresh/resolution switching), as one flat folder: the nine
+These are the sources of the build currently in use (`h4r6e11tp2` / `h4r6e11tp2cam`: WDDM 2.4 interface exposing live Adreno 660 GPU temperature and clock to Windows Task Manager with `DxgkDdiUpdateMonitorLinkInfo` and DIRQL-safe `DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay` path-removal handling, 768 MiB single-buffer limit, full-EDID USB-C DisplayPort modes up to 120 Hz with hardware-locked vsync, decoupled `VidPnSourceId` -> `VidPnTargetId` routing across compacted multi-posture topologies, Windows 11 Settings refresh/resolution switching, and opt-in `Parameters\Q2qAvsChild` / `Parameters\Q2qUdcMask` support for the camera AVStream child and inner OLED `DSI0` UDC self-mask in `*_h4r6e11cam.*`), as one flat folder: the nine
 compilation units and every file they include. `q2q_a660_gpu_cp_wddm136port_h4r6e11.c` is the main unit.
 Most of the driver lives in the `.inc` files it includes:
 
