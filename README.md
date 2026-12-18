@@ -19,31 +19,32 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 
 | Hardware | Status | Notes |
 | --- | :---: | --- |
-| Boot / UEFI | ✅ | Mu-Silicium UEFI in `boot`, TWRP kept in `recovery`, Volume+ boot menu includes `Reboot to recovery (TWRP)` |
-| Inner display | ✅ | 120 Hz (60/120 Hz selectable), brightness |
-| Cover display | ✅ | 120 Hz (60/120 Hz selectable), brightness; folded, the Windows brightness slider and rotation lock work |
-| External display (USB-C) | ✅ | Native DisplayPort alt mode as a third screen (up to 120 Hz, full EDID modes, resolution and refresh rate selectable in Settings); extend, duplicate, hot-plug. Folded: cover and external, or external only with the case closed |
+| Boot / UEFI | ✅ | Mu-Silicium UEFI in `boot`, TWRP in `recovery` (Volume+ menu entry) |
+| Inner display | ✅ | 60/120 Hz, brightness |
+| Cover display | ✅ | 60/120 Hz, brightness, rotation lock |
+| External display (USB-C) | ✅ | DisplayPort alt mode up to 120 Hz; extend, duplicate, hot-plug |
 | GPU (Adreno 660) | ✅ | Own WDDM driver; Direct3D 9–12, Vulkan and OpenGL |
+| NPU | ✅ | |
 | Inner touch | ✅ | |
 | Cover touch | ✅ | |
-| Fold detection | ✅ | Switches to the cover in about 0.3 s when folding |
-| Rotation | ✅ | Auto-rotation from the accelerometer / gyroscope |
-| Ambient light | ✅ | Auto-brightness on both displays, each from its own light sensor |
+| Fold detection | ✅ | Switches panels automatically (~0.3 s) |
+| Rotation | ✅ | Auto-rotation |
+| Ambient light | ✅ | Auto-brightness on both displays |
 | Proximity | ✅ | |
 | Wi-Fi | ✅ | |
 | Bluetooth | ✅ | |
-| Mobile data | ✅ | 5G / LTE, SIM in slot 1 or slot 2, picked automatically (eSIM not yet: [notes](research/cellular-sim.md)) |
-| GPS | ❌ | The driver loads but gets no fix |
-| USB | ✅ | Host mode: hubs, keyboard, mouse |
-| Battery | ✅ | Both packs reported as one battery; battery temperature |
-| Temperatures | ✅ | CPU, GPU, NPU, memory, modem and camera sensors as Windows thermal zones; live Adreno 660 GPU temperature and clock in Task Manager (WDDM 2.4) |
-| Charging | ⚠️ | From the PC cable and from a powered USB-C hub |
-| Buttons | ✅ | Power, volume up, volume down |
+| Mobile data | ✅ | 5G / LTE on SIM 1 or 2; eSIM pending ([notes](research/cellular-sim.md)) |
+| GPS | ❌ | No fix yet |
+| USB | ✅ | Host mode (hubs, peripherals) |
+| Battery | ✅ | Combined dual-pack level and temperature |
+| Temperatures | ✅ | SoC thermal zones; GPU temperature and clock in Task Manager |
+| Charging | ⚠️ | USB cable and powered USB-C hubs |
+| Buttons | ✅ | Power and volume |
 | Storage (UFS) | ✅ | |
-| Audio | ❔ | |
-| Cameras | ⚠️ | Bring-up in progress: all 5 sensors powered/ID-verified and enumerated in Windows (`10/10` PnP `OK`), inner OLED UDC self-mask active, ISP streaming IRQs active; user-mode frame delivery still pending ([notes](research/cameras.md)) |
-| Fingerprint | ✅ | Windows Hello: enrollment from Settings and unlock, on Samsung's TrustZone app; needs an account with a PIN |
-| S Pen | ❔ | |
+| Audio | ⚠️ | Microphone only; speakers not working yet |
+| Cameras | ⚠️ | In progress: all 5 sensors enumerated, no capture yet ([notes](research/cameras.md)) |
+| Fingerprint | ✅ | Windows Hello enrollment and unlock |
+| S Pen | ✅ | Inner display |
 | Sleep / resume | ❔ | Hibernation disabled |
 
 The source code is in this repository; the ready-to-install driver package and installation guide are not published yet. Details per subsystem:
