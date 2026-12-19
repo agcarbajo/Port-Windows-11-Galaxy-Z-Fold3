@@ -79,6 +79,7 @@ The source code is in this repository; the ready-to-install driver package and i
 
 ## Credits
 
+Keep in mind project has been made with the help of agentic AIs (codex and claude code), so some things might not be done in the best possible way.
 - [Project Silicium](https://github.com/Project-Silicium) — Mu-Silicium UEFI and Silicium-ACPI
 - [Project Mu](https://github.com/microsoft/mu) / [EDK2](https://github.com/tianocore/edk2) — UEFI base
 - [WOA-Project](https://github.com/WOA-Project) — Lahaina silicon drivers and DriverUpdater
