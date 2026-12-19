@@ -24,7 +24,7 @@ OpenGL; ARM64, emulated x64 and 32-bit x86).
 | Cover display | ✅ | 60/120 Hz, brightness, rotation lock |
 | External display (USB-C) | ✅ | DisplayPort alt mode up to 120 Hz; extend, duplicate, hot-plug |
 | GPU (Adreno 660) | ✅ | Own WDDM driver; Direct3D 9–12, Vulkan and OpenGL |
-| NPU | ✅ | |
+| NPU | ❌ | |
 | Inner touch | ✅ | |
 | Cover touch | ✅ | |
 | Fold detection | ✅ | Switches panels automatically (~0.3 s) |
